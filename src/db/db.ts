@@ -25,28 +25,36 @@ function runMigrations() {
     name TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
   );`);
-  const applied = new Set(
-    sqlite.prepare('SELECT name FROM _migrations').all().map((r: any) => r.name as string)
-  );
+  const applied = sqlite.prepare('SELECT 1 FROM _migrations WHERE name = ?');
+  const markApplied = sqlite.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)');
   const files = fs
     .readdirSync(migrationsDir)
     .filter((f) => f.endsWith('.sql'))
     .sort();
   for (const file of files) {
-    if (applied.has(file)) continue;
+    if (applied.get(file)) continue;
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     const statements = sql
       .split('--> statement-breakpoint')
       .map((s) => s.trim())
       .filter(Boolean);
-    const tx = sqlite.transaction(() => {
-      for (const stmt of statements) sqlite.exec(stmt);
-      sqlite
-        .prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)')
-        .run(file, Date.now());
-    });
-    tx();
-    console.log(`[migration] applied ${file}`);
+    // SQLite's table rebuild procedure keeps dependent tables intact.
+    const rebuild = file === '0016_practice.sql';
+    if (rebuild) sqlite.pragma('foreign_keys = OFF');
+    try {
+      const migrated = sqlite.transaction(() => {
+        if (applied.get(file)) return false;
+        for (const stmt of statements) sqlite.exec(stmt);
+        if (rebuild && (sqlite.pragma('foreign_key_check') as unknown[]).length > 0) {
+          throw new Error(`Foreign key check failed after ${file}`);
+        }
+        markApplied.run(file, Date.now());
+        return true;
+      }).immediate();
+      if (migrated) console.log(`[migration] applied ${file}`);
+    } finally {
+      if (rebuild) sqlite.pragma('foreign_keys = ON');
+    }
   }
 }
 

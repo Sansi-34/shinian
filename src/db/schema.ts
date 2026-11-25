@@ -33,8 +33,7 @@ export const attempts = sqliteTable(
   'attempts',
   {
     id: text('id').primaryKey(),
-    captureId: text('capture_id').notNull()
-      .references(() => captures.id, { onDelete: 'cascade' }),
+    captureId: text('capture_id').references(() => captures.id, { onDelete: 'cascade' }),
     step: text('step').notNull(),
     state: text('state').notNull().default('todo'), // todo | in_progress | done | cancelled
     resultText: text('result_text'), // 用户填写的观察（选填）
@@ -58,6 +57,14 @@ export const attempts = sqliteTable(
     sourceResearchExperimentIndex: integer('source_research_experiment_index'),
     researchSuggestedJson: text('research_suggested_json'),
     researchSourceIdsJson: text('research_source_ids_json'),
+    topicId: text('topic_id'),
+    planId: text('plan_id'),
+    planRevision: integer('plan_revision'),
+    planStepId: text('plan_step_id'),
+    problems: text('problems'),
+    openQuestions: text('open_questions'),
+    followUp: text('follow_up'),
+    evidenceJson: text('evidence_json'),
   },
   (table) => ({
     originCreatedIdx: index('attempts_origin_created_idx').on(table.origin, desc(table.createdAt)),
@@ -494,6 +501,8 @@ export const topics = sqliteTable(
     id: text('id').primaryKey(),
     title: text('title').notNull(),
     exploringQuestion: text('exploring_question'),
+    description: text('description'),
+    category: text('category'),
     continueNote: text('continue_note'),
     nextAttemptId: text('next_attempt_id').references(() => attempts.id, { onDelete: 'set null' }),
     // 固定尝试被删除/取消/移出成员后保留一次简短原因，详情页据此提示；设置新固定项时清空。
