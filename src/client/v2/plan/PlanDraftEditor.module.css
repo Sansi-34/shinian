@@ -1,0 +1,565 @@
+/* 拾念 V2 · AI 规划草案与计划编辑画布（Notion 内容优先 + Apple 克制通透） */
+
+.canvas {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--r) + 2px);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.canvasDraft {
+  border-color: var(--line-strong);
+}
+
+.headerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.headerBadges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.countMeta {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.headerTools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fieldBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fieldLabel {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.titleInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.titleInput:hover {
+  border-color: var(--line);
+}
+
+.titleInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.goalInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  padding: 10px 12px;
+  resize: vertical;
+  min-height: 68px;
+}
+
+.goalInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* AI 思路与说明折叠区（克制、非大段墙体） */
+.aiContext {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  padding: 10px 12px;
+}
+
+.aiContextSummary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+  user-select: none;
+}
+
+.aiContextSummary::-webkit-details-marker {
+  display: none;
+}
+
+.aiContextBody {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.aiNoteGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.aiNoteLabel {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.aiNoteText {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 步骤列表 */
+.stepsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stepsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stepsHeadTitle {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stepsHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.stepList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stepItem {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  padding: 10px 12px;
+  transition: border-color 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+}
+
+.stepItem:focus-within {
+  border-color: var(--line-strong);
+}
+
+.stepExcluded {
+  opacity: 0.56;
+  background: var(--surface-2);
+}
+
+.stepTopRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.checkWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.stepOrder {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 28px;
+  min-width: 18px;
+  flex-shrink: 0;
+}
+
+.stepMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stepTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stepTitleInput {
+  flex: 1;
+  min-width: 160px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 3px 6px;
+  margin-left: -6px;
+}
+
+.stepTitleInput:hover {
+  border-color: var(--line);
+}
+
+.stepTitleInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.stepTag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.stepTagAi {
+  border-color: var(--accent-soft);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.stepTagEdited {
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+
+.stepTagLocked {
+  border-color: var(--done);
+  color: var(--done);
+}
+
+.stepMetaRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.minutesWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.minutesInput {
+  width: 64px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 6px;
+  text-align: right;
+}
+
+.minutesInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.optionalToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.stepDescInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 7px 10px;
+  resize: vertical;
+  min-height: 44px;
+}
+
+.stepDescInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.stepControls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.iconBtn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .iconBtn:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--surface-2);
+    border-color: var(--line);
+  }
+}
+
+.iconBtnDanger:hover:not(:disabled) {
+  color: var(--fail);
+}
+
+/* 参考说明 */
+.resourcesSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.resourceRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.resourceInput {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+
+.resourceInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 归属主题行（手动建计划模式） */
+.topicSelectRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.select {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  max-width: 100%;
+}
+
+.select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.errorBanner {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--fail);
+  color: var(--fail);
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--surface-2);
+}
+
+.noticeBanner {
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--surface-2);
+}
+
+/* 底部动作栏 */
+.footerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.footerLeft,
+.footerRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.emptySteps {
+  padding: 18px 14px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-sm);
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .canvas {
+    padding: 14px;
+    gap: 14px;
+  }
+
+  .titleInput {
+    font-size: 18px;
+    min-height: 40px;
+  }
+
+  .stepItem {
+    padding: 10px;
+  }
+
+  .checkWrap {
+    width: 36px;
+    height: 36px;
+  }
+
+  .checkbox {
+    width: 18px;
+    height: 18px;
+  }
+
+  .iconBtn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .stepTitleInput {
+    min-width: 0;
+    width: 100%;
+    min-height: 36px;
+  }
+
+  .minutesInput {
+    width: 72px;
+    min-height: 36px;
+  }
+
+  .footerBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .footerLeft,
+  .footerRight {
+    justify-content: space-between;
+  }
+}

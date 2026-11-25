@@ -22,6 +22,7 @@ const INSIGHT: RailItem[] = [
 
 // 「更多」集中收纳低频入口与「AI 模型设置」；移动端补齐知识网络与周期回顾入口
 const MORE: Array<RailItem & { mobileOnly?: boolean }> = [
+  { to: '/plans', label: '规划', icon: 'plan' },
   { to: '/graph', label: '知识网络', icon: 'graph', mobileOnly: true },
   { to: '/review', label: '周期回顾', icon: 'refresh', mobileOnly: true },
   { to: '/experiences', label: '经验', icon: 'star' },
@@ -35,6 +36,7 @@ const ICONS = {
   home: 'M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5',
   list: 'M4 5h16M4 12h11M4 19h7',
   grid: 'M3 4h8v7H3zM13 4h8v7h-8zM3 13h18v7H3z',
+  plan: 'M5 6h14M5 12h10M5 18h7M16.5 14.5l2 2 3.5-3.5',
   chat: 'M4 5h16v11H9l-5 4z',
   graph: 'M6 7a2.4 2.4 0 1 0 0-.01M18 9a2.4 2.4 0 1 0 0-.01M11 18a2.4 2.4 0 1 0 0-.01M8.2 8.2 15.8 8.7M7.4 9.2 9.8 15.8M16.4 11.2 12.4 15.9',
   refresh: 'M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4',

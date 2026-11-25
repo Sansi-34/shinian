@@ -92,6 +92,16 @@ import type {
   TopicExportPreview,
   TopicExportPreviewInput,
   UpdateTopicInput,
+  WorkspacePage,
+  WorkspacePlan,
+  PlanStatus,
+  PlanDraftStatus,
+  PlanContent,
+  PlanStep,
+  PlanVersion,
+  PlanDraft,
+  PracticeAttempt,
+  CreatePracticeInput,
 } from './types';
 
 const API_BASE = '/api';
@@ -281,6 +291,14 @@ export function normalizeTopic(raw: any): Topic {
   return {
     id: String(topic.id ?? topic.topicId ?? ''),
     name: topicText(topic.name ?? topic.title),
+    description:
+      typeof topic.description === 'string'
+        ? topic.description
+        : null,
+    category:
+      typeof topic.category === 'string'
+        ? topic.category
+        : null,
     exploringQuestion:
       typeof topic.exploringQuestion === 'string'
         ? topic.exploringQuestion
@@ -1579,6 +1597,8 @@ export const api = {
       continueNote: input.continueNote ?? null,
       operationId: input.operationId,
     };
+    if (input.description !== undefined) body.description = input.description;
+    if (input.category !== undefined) body.category = input.category;
     const data = await request<any>('/topics', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -1602,6 +1622,8 @@ export const api = {
       operationId: input.operationId,
     };
     if (input.name !== undefined) body.title = input.name;
+    if (input.description !== undefined) body.description = input.description;
+    if (input.category !== undefined) body.category = input.category;
     const data = await request<any>(`/topics/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -1929,6 +1951,283 @@ export const api = {
       filename: topicExportFilename(disposition, id),
     };
   },
+
+  // ---------- 计划与 AI 规划草案（docs/workspace-api-contract.md） ----------
+  async listPlans(
+    options: { status?: PlanStatus; topicId?: string; limit?: number; offset?: number } = {}
+  ): Promise<WorkspacePage<WorkspacePlan>> {
+    const params = new URLSearchParams();
+    if (options.status) params.set('status', options.status);
+    if (options.topicId) params.set('topicId', options.topicId);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<WorkspacePage<WorkspacePlan>>(`/plans${qs ? `?${qs}` : ''}`);
+  },
+
+  async getPlan(id: string): Promise<{ plan: WorkspacePlan }> {
+    return request<{ plan: WorkspacePlan }>(`/plans/${encodeURIComponent(id)}`);
+  },
+
+  async createPlan(input: {
+    content: PlanContent;
+    topicId?: string | null;
+    operationId: string;
+  }): Promise<{ plan: WorkspacePlan; replayed: boolean }> {
+    return request<{ plan: WorkspacePlan; replayed: boolean }>('/plans', {
+      method: 'POST',
+      body: JSON.stringify({
+        content: sanitizePlanContent(input.content),
+        ...(input.topicId !== undefined ? { topicId: input.topicId } : {}),
+        operationId: input.operationId,
+      }),
+    });
+  },
+
+  async editPlan(
+    id: string,
+    input: {
+      content?: PlanContent;
+      topicId?: string | null;
+      revision: number;
+      operationId: string;
+    }
+  ): Promise<{ plan: WorkspacePlan; replayed: boolean }> {
+    const body: Record<string, unknown> = {
+      revision: input.revision,
+      operationId: input.operationId,
+    };
+    if (input.content !== undefined) body.content = sanitizePlanContent(input.content);
+    if (input.topicId !== undefined) body.topicId = input.topicId;
+    return request<{ plan: WorkspacePlan; replayed: boolean }>(
+      `/plans/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    );
+  },
+
+  async transitionPlan(
+    id: string,
+    input: { status: PlanStatus; revision: number; operationId: string }
+  ): Promise<{ plan: WorkspacePlan; replayed: boolean }> {
+    return request<{ plan: WorkspacePlan; replayed: boolean }>(
+      `/plans/${encodeURIComponent(id)}/transition`,
+      { method: 'POST', body: JSON.stringify(input) }
+    );
+  },
+
+  async deletePlan(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/plans/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async listPlanVersions(
+    id: string,
+    options: { limit?: number; offset?: number } = {}
+  ): Promise<WorkspacePage<PlanVersion>> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<WorkspacePage<PlanVersion>>(
+      `/plans/${encodeURIComponent(id)}/versions${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  async generatePlanDraft(
+    input: {
+      prompt: string;
+      topicId?: string | null;
+      targetPlanId?: string;
+      refs?: string[];
+      operationId: string;
+    },
+    signal?: AbortSignal
+  ): Promise<{ draft: PlanDraft; replayed: boolean }> {
+    const body: Record<string, unknown> = {
+      prompt: input.prompt,
+      operationId: input.operationId,
+    };
+    if (input.topicId !== undefined) body.topicId = input.topicId;
+    if (input.targetPlanId) body.targetPlanId = input.targetPlanId;
+    if (input.refs && input.refs.length > 0) body.refs = input.refs;
+    return request<{ draft: PlanDraft; replayed: boolean }>('/ai/plan-drafts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  async listPlanDrafts(
+    options: {
+      status?: PlanDraftStatus;
+      targetPlanId?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<WorkspacePage<PlanDraft>> {
+    const params = new URLSearchParams();
+    if (options.status) params.set('status', options.status);
+    if (options.targetPlanId) params.set('targetPlanId', options.targetPlanId);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<WorkspacePage<PlanDraft>>(`/plan-drafts${qs ? `?${qs}` : ''}`);
+  },
+
+  async getPlanDraft(id: string): Promise<{ draft: PlanDraft }> {
+    return request<{ draft: PlanDraft }>(`/plan-drafts/${encodeURIComponent(id)}`);
+  },
+
+  async editPlanDraft(
+    id: string,
+    input: { content: PlanContent; revision: number }
+  ): Promise<{ draft: PlanDraft }> {
+    return request<{ draft: PlanDraft }>(`/plan-drafts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        content: sanitizePlanContent(input.content),
+        revision: input.revision,
+      }),
+    });
+  },
+
+  async acceptPlanDraft(
+    id: string,
+    input: { content: PlanContent; revision: number; operationId: string }
+  ): Promise<{ draft: PlanDraft; plan: WorkspacePlan | null; replayed: boolean }> {
+    return request<{ draft: PlanDraft; plan: WorkspacePlan | null; replayed: boolean }>(
+      `/plan-drafts/${encodeURIComponent(id)}/accept`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content: sanitizePlanContent(input.content),
+          revision: input.revision,
+          operationId: input.operationId,
+        }),
+      }
+    );
+  },
+
+  async deferPlanDraft(
+    id: string,
+    input: { revision: number; operationId: string }
+  ): Promise<{ draft: PlanDraft; plan: null; replayed: boolean }> {
+    return request<{ draft: PlanDraft; plan: null; replayed: boolean }>(
+      `/plan-drafts/${encodeURIComponent(id)}/defer`,
+      { method: 'POST', body: JSON.stringify(input) }
+    );
+  },
+
+  async rejectPlanDraft(
+    id: string,
+    input: { revision: number; operationId: string }
+  ): Promise<{ draft: PlanDraft; plan: null; replayed: boolean }> {
+    return request<{ draft: PlanDraft; plan: null; replayed: boolean }>(
+      `/plan-drafts/${encodeURIComponent(id)}/reject`,
+      { method: 'POST', body: JSON.stringify(input) }
+    );
+  },
+
+  async deletePlanDraft(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/plan-drafts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  // ---------- 实践记录（工作区独立/计划关联实践） ----------
+  async listPractices(
+    options: { topicId?: string; planId?: string; limit?: number; offset?: number } = {}
+  ): Promise<WorkspacePage<PracticeAttempt>> {
+    const params = new URLSearchParams();
+    if (options.topicId) params.set('topicId', options.topicId);
+    if (options.planId) params.set('planId', options.planId);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<WorkspacePage<PracticeAttempt>>(`/attempts${qs ? `?${qs}` : ''}`);
+  },
+
+  async createPractice(
+    input: CreatePracticeInput
+  ): Promise<{ attempt: PracticeAttempt; replayed: boolean }> {
+    return request<{ attempt: PracticeAttempt; replayed: boolean }>('/attempts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async createTopicFromCapture(
+    captureId: string,
+    input: {
+      title: string;
+      operationId: string;
+      description?: string;
+      category?: string;
+      exploringQuestion?: string;
+      continueNote?: string;
+    }
+  ) {
+    const data = await request<any>(`/captures/${encodeURIComponent(captureId)}/topic`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return { topic: normalizeTopic(data), replayed: Boolean(data?.replayed) };
+  },
 };
+
+/** 清理 PlanContent，严格匹配后端 z.strictObject 约束，过滤空字符串与悬空依赖。 */
+export function sanitizePlanContent(raw: PlanContent): PlanContent {
+  const validIds = new Set(
+    raw.steps
+      .map((s) => s.id.trim())
+      .filter((id) => /^[a-zA-Z0-9_-]{1,200}$/.test(id))
+  );
+  const steps: PlanStep[] = raw.steps.slice(0, 30).map((s) => {
+    const clean: PlanStep = {
+      id: s.id.trim(),
+      title: s.title.trim().slice(0, 160),
+    };
+    const desc = s.description?.trim();
+    if (desc) clean.description = desc.slice(0, 1200);
+    if (
+      typeof s.estimatedMinutes === 'number' &&
+      Number.isInteger(s.estimatedMinutes) &&
+      s.estimatedMinutes >= 1 &&
+      s.estimatedMinutes <= 10080
+    ) {
+      clean.estimatedMinutes = s.estimatedMinutes;
+    }
+    if (s.dependsOn && s.dependsOn.length > 0) {
+      const deps = [...new Set(s.dependsOn.filter((d) => d !== clean.id && validIds.has(d)))];
+      if (deps.length > 0) clean.dependsOn = deps.slice(0, 30);
+    }
+    if (s.optional === true) clean.optional = true;
+    return clean;
+  });
+
+  const out: PlanContent = {
+    title: raw.title.trim().slice(0, 120),
+    goal: raw.goal.trim().slice(0, 2000),
+    steps,
+  };
+  const analysis = raw.analysis?.trim();
+  if (analysis) out.analysis = analysis.slice(0, 2000);
+  const resources = (raw.resources ?? [])
+    .map((r) => r.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+    .map((r) => r.slice(0, 500));
+  if (resources.length > 0) out.resources = resources;
+  const adjustments = raw.adjustments?.trim();
+  if (adjustments) out.adjustments = adjustments.slice(0, 1200);
+  const rationale = raw.rationale?.trim();
+  if (rationale) out.rationale = rationale.slice(0, 1200);
+  const uncertainty = raw.uncertainty?.trim();
+  if (uncertainty) out.uncertainty = uncertainty.slice(0, 1200);
+  return out;
+}
 
 export default api;

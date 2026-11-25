@@ -3,8 +3,24 @@
 // 这里能做的事：改标题与探索问题、收/移记录、固定下次继续、归档/恢复、删除。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import api from '../api';
-import type { Topic, TopicAttempt, TopicCandidate, TopicDeletePreview, TopicMember } from '../types';
+import api, { ApiError } from '../api';
+import type {
+  PlanContent,
+  PlanDraft,
+  PlanStatus,
+  Topic,
+  TopicAttempt,
+  TopicCandidate,
+  TopicDeletePreview,
+  TopicMember,
+  WorkspacePlan,
+} from '../types';
+import {
+  newOperationId,
+  PLAN_DRAFT_STATUS_LABEL,
+  PLAN_STATUS_LABEL,
+  workspacePlanErrorText,
+} from '../types';
 import { topicAwareHref, topicUrl, type TopicNavContext } from '../components/topicNav';
 import TopicExportPanel from '../components/TopicExportPanel';
 import { todayDateKey, useDisplayTimezone } from '../scheduleTime';
@@ -17,6 +33,9 @@ import Button from './ui/Button';
 import Spinner from './ui/Spinner';
 import Modal from './ui/Modal';
 import HoldConfirm from './ui/HoldConfirm';
+import PlanDraftEditor from './plan/PlanDraftEditor';
+import PlanConfirmSheet from './plan/PlanConfirmSheet';
+import PlanDraftGeneratorModal from './plan/PlanDraftGeneratorModal';
 import './shared.css';
 
 const newOpId = () => 'v2top-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
@@ -41,6 +60,19 @@ function attemptStatus(a: TopicAttempt): { kind: StatusKind; label: string } {
   return { kind: 'idle', label: '未开始' };
 }
 
+function planStatusKind(status: PlanStatus): StatusKind {
+  if (status === 'active') return 'active';
+  if (status === 'completed') return 'done';
+  if (status === 'paused') return 'partial';
+  return 'idle';
+}
+
+const EMPTY_TOPIC_PLAN: PlanContent = {
+  title: '',
+  goal: '',
+  steps: [{ id: 'step_topic_1', title: '' }],
+};
+
 type ModalKind = 'members' | 'next' | 'delete' | null;
 
 export default function TopicV2Page() {
@@ -50,12 +82,24 @@ export default function TopicV2Page() {
 
   const [topic, setTopic] = useState<Topic | null>(null);
   const [attempts, setAttempts] = useState<TopicAttempt[]>([]);
+  const [plans, setPlans] = useState<WorkspacePlan[]>([]);
+  const [drafts, setDrafts] = useState<PlanDraft[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [planNotice, setPlanNotice] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const [aiPlanOpen, setAiPlanOpen] = useState(false);
+  const [manualPlanOpen, setManualPlanOpen] = useState(false);
+  const [activeDraft, setActiveDraft] = useState<PlanDraft | null>(null);
+  const [confirmPlanState, setConfirmPlanState] = useState<{
+    draft: PlanDraft | null;
+    content: PlanContent;
+    excludedCount: number;
+  } | null>(null);
 
   const currentTopicNav: TopicNavContext = useMemo(
     () => ({ fromTopic: true, topicId, returnTo: topicUrl(topicId) }),
@@ -65,6 +109,8 @@ export default function TopicV2Page() {
   const [editing, setEditing] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [questionDraft, setQuestionDraft] = useState('');
+  const [categoryDraft, setCategoryDraft] = useState('');
+  const [descDraft, setDescDraft] = useState('');
 
   const [modal, setModal] = useState<ModalKind>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -78,14 +124,26 @@ export default function TopicV2Page() {
     setLoading(true);
     setError(null);
     try {
-      const [topicRes, attemptRes] = await Promise.all([
+      const [topicRes, attemptRes, planRes, draftRes] = await Promise.all([
         api.getTopic(topicId),
         api.listTopicAttempts(topicId, { limit: 30 }).catch(() => ({ attempts: [] as TopicAttempt[] })),
+        api.listPlans({ topicId, limit: 50 }).catch(() => ({ items: [] as WorkspacePlan[] })),
+        api.listPlanDrafts({ limit: 50 }).catch(() => ({ items: [] as PlanDraft[] })),
       ]);
       setTopic(topicRes.topic);
       setNameDraft(topicRes.topic.name);
       setQuestionDraft(topicRes.topic.exploringQuestion ?? '');
+      setCategoryDraft(topicRes.topic.category ?? '');
+      setDescDraft(topicRes.topic.description ?? '');
       setAttempts(attemptRes.attempts ?? []);
+      setPlans(planRes.items ?? []);
+      setDrafts(
+        (draftRes.items ?? []).filter(
+          (d) =>
+            d.topicId === topicId &&
+            (d.status === 'pending' || d.status === 'deferred')
+        )
+      );
     } catch (e) {
       const anyErr = e as { status?: number };
       setError(anyErr?.status === 404 ? '这个主题不存在，可能已被删除。' : errText(e, '主题加载失败，请重试。'));
@@ -99,6 +157,10 @@ export default function TopicV2Page() {
     setModal(null);
     setModalError(null);
     setActionError(null);
+    setPlanNotice(null);
+    setActiveDraft(null);
+    setManualPlanOpen(false);
+    setConfirmPlanState(null);
     setPicked([]);
     setCandQuery('');
     setDeletePreview(null);
@@ -127,6 +189,8 @@ export default function TopicV2Page() {
       const res = await api.updateTopic(topic.id, {
         name,
         exploringQuestion: questionDraft.trim() || null,
+        category: categoryDraft.trim() || null,
+        description: descDraft.trim() || null,
         continueNote: topic.continueNote,
         revision: topic.revision,
         operationId: newOpId(),
@@ -136,6 +200,83 @@ export default function TopicV2Page() {
       await load();
     } catch (e) {
       setActionError(errText(e, '保存失败，请重试。'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveTopicDraft(content: PlanContent) {
+    if (!activeDraft || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await api.editPlanDraft(activeDraft.id, {
+        content,
+        revision: activeDraft.revision,
+      });
+      setActiveDraft(res.draft);
+      setDrafts((prev) => prev.map((d) => (d.id === res.draft.id ? res.draft : d)));
+      setPlanNotice('已保存规划草案的修改。');
+    } catch (e) {
+      setActionError(
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '保存草案失败。')
+          : errText(e, '保存草案失败。')
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeferTopicDraft(content: PlanContent, dirty: boolean) {
+    if (!activeDraft || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      let current = activeDraft;
+      if (dirty) {
+        const edited = await api.editPlanDraft(current.id, {
+          content,
+          revision: current.revision,
+        });
+        current = edited.draft;
+      }
+      const res = await api.deferPlanDraft(current.id, {
+        revision: current.revision,
+        operationId: newOperationId(),
+      });
+      setDrafts((prev) => prev.map((d) => (d.id === res.draft.id ? res.draft : d)));
+      setActiveDraft(null);
+      setPlanNotice('草案已暂存，7 天内随时可在主题里继续修改或确认。');
+    } catch (e) {
+      setActionError(
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '暂存草案失败。')
+          : errText(e, '暂存草案失败。')
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRejectTopicDraft() {
+    if (!activeDraft || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.rejectPlanDraft(activeDraft.id, {
+        revision: activeDraft.revision,
+        operationId: newOperationId(),
+      });
+      setDrafts((prev) => prev.filter((d) => d.id !== activeDraft.id));
+      setActiveDraft(null);
+      setPlanNotice('已拒绝这份规划草案。');
+    } catch (e) {
+      setActionError(
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '拒绝草案失败。')
+          : errText(e, '拒绝草案失败。')
+      );
     } finally {
       setBusy(false);
     }
@@ -300,6 +441,19 @@ export default function TopicV2Page() {
           <div>
             <h3 className="v2-groupTitle">操作</h3>
             <div className="v2-sideActions">
+              <button type="button" className="v2-sideAction" onClick={() => setAiPlanOpen(true)} data-testid="topic-ai-plan-open">
+                <span>+ 与 AI 共同规划</span>
+              </button>
+              <button
+                type="button"
+                className="v2-sideAction"
+                onClick={() => {
+                  setActiveDraft(null);
+                  setManualPlanOpen(true);
+                }}
+              >
+                <span>+ 手动新建计划</span>
+              </button>
               <button type="button" className="v2-sideAction" onClick={() => void openMembers()}>
                 <span>+ 收一条记录</span>
               </button>
@@ -325,6 +479,9 @@ export default function TopicV2Page() {
               >
                 <span>导出 Markdown（ZIP）</span>
               </button>
+              <Link className="v2-sideAction" to="/graph">
+                <span>在知识网络中查看 →</span>
+              </Link>
               <button type="button" className="v2-sideAction" onClick={() => void toggleArchive()} disabled={busy}>
                 <span>{topic?.archivedAt ? '恢复主题' : '归档主题'}</span>
               </button>
@@ -341,7 +498,7 @@ export default function TopicV2Page() {
       }
       statusLeft={
         topic
-          ? `${members.length} 条记录 · ${attempts.length} 次尝试${topic.lastAttemptAt ? ' · 上次 ' + dayLabel(topic.lastAttemptAt, tz, todayDateKey(tz)) : ''}`
+          ? `${members.length} 条记录 · ${plans.length} 份计划 · ${attempts.length} 次尝试${topic.lastAttemptAt ? ' · 上次 ' + dayLabel(topic.lastAttemptAt, tz, todayDateKey(tz)) : ''}`
           : '加载中'
       }
       statusRight={<span>{topic?.archivedAt ? '已归档' : '进行中'}</span>}
@@ -365,9 +522,16 @@ export default function TopicV2Page() {
           <div className="v2-captureHead">
             {!editing ? (
               <>
-                <p className="v2-captureText">{topic.name}</p>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <p className="v2-captureText" style={{ margin: 0 }}>{topic.name}</p>
+                  {topic.category && <Pill kind="idle">{topic.category}</Pill>}
+                </div>
                 {topic.exploringQuestion && <p className="v2-captureSub">在探索：{topic.exploringQuestion}</p>}
+                {topic.description && <p className="v2-captureSub" style={{ opacity: 0.85 }}>{topic.description}</p>}
                 <div className="v2-captureActions">
+                  <Button variant="primary" onClick={() => setAiPlanOpen(true)} data-testid="topic-head-ai-plan">
+                    与 AI 共同规划
+                  </Button>
                   <Button onClick={() => setEditing(true)}>改标题 / 问题</Button>
                   <Link
                     className="v2-ghostLink"
@@ -387,6 +551,11 @@ export default function TopicV2Page() {
                     {exportNotice}
                   </p>
                 )}
+                {planNotice && (
+                  <p className="v2-state" style={{ paddingLeft: 0, color: 'var(--ink-2)' }} role="status">
+                    {planNotice}
+                  </p>
+                )}
               </>
             ) : (
               <>
@@ -403,6 +572,17 @@ export default function TopicV2Page() {
                     />
                   </div>
                   <div className="v2-field">
+                    <span className="v2-fieldLabel">分类（可选，例如学习、项目、生活、兴趣）</span>
+                    <input
+                      className="v2-input"
+                      style={{ maxWidth: 'none', width: '100%' }}
+                      value={categoryDraft}
+                      onChange={(e) => setCategoryDraft(e.target.value)}
+                      maxLength={100}
+                      aria-label="主题分类"
+                    />
+                  </div>
+                  <div className="v2-field">
                     <span className="v2-fieldLabel">在探索的问题（可留空）</span>
                     <input
                       className="v2-input"
@@ -411,6 +591,17 @@ export default function TopicV2Page() {
                       onChange={(e) => setQuestionDraft(e.target.value)}
                       maxLength={200}
                       aria-label="探索问题"
+                    />
+                  </div>
+                  <div className="v2-field">
+                    <span className="v2-fieldLabel">主题简介（可留空）</span>
+                    <textarea
+                      className="v2-textarea"
+                      rows={3}
+                      value={descDraft}
+                      onChange={(e) => setDescDraft(e.target.value)}
+                      maxLength={1000}
+                      aria-label="主题简介"
                     />
                   </div>
                 </div>
@@ -423,6 +614,8 @@ export default function TopicV2Page() {
                       setEditing(false);
                       setNameDraft(topic.name);
                       setQuestionDraft(topic.exploringQuestion ?? '');
+                      setCategoryDraft(topic.category ?? '');
+                      setDescDraft(topic.description ?? '');
                       setActionError(null);
                     }}
                   >
@@ -437,6 +630,123 @@ export default function TopicV2Page() {
               </p>
             )}
           </div>
+
+          {/* 本主题规划区：草案审阅 + 正式计划 + 手动/AI 入口 */}
+          <Module
+            title="主题规划"
+            count={plans.length + drafts.length}
+            action={
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="v2-miniBtn"
+                  onClick={() => {
+                    setActiveDraft(null);
+                    setManualPlanOpen((v) => !v);
+                  }}
+                >
+                  {manualPlanOpen ? '收起表单' : '+ 手动建计划'}
+                </button>
+                <button
+                  type="button"
+                  className="v2-miniBtn"
+                  onClick={() => setAiPlanOpen(true)}
+                >
+                  AI 共同规划
+                </button>
+              </div>
+            }
+          >
+            {activeDraft && (
+              <div style={{ padding: 'var(--sp-3) var(--sp-4)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span className="v2-muted" style={{ fontSize: 12 }}>
+                    正在审阅本主题的 AI 规划草案
+                  </span>
+                  <button type="button" className="v2-miniBtn" onClick={() => setActiveDraft(null)}>
+                    收起草案
+                  </button>
+                </div>
+                <PlanDraftEditor
+                  mode="draft"
+                  draft={activeDraft}
+                  initialContent={activeDraft.content}
+                  busy={busy}
+                  error={actionError}
+                  onSaveDraft={handleSaveTopicDraft}
+                  onDeferDraft={handleDeferTopicDraft}
+                  onRejectDraft={handleRejectTopicDraft}
+                  onProceedConfirm={(acceptedContent, excludedCount) =>
+                    setConfirmPlanState({
+                      draft: activeDraft,
+                      content: acceptedContent,
+                      excludedCount,
+                    })
+                  }
+                />
+              </div>
+            )}
+
+            {manualPlanOpen && !activeDraft && (
+              <div style={{ padding: 'var(--sp-3) var(--sp-4)' }}>
+                <PlanDraftEditor
+                  mode="manual"
+                  initialContent={EMPTY_TOPIC_PLAN}
+                  initialTopicId={topic.id}
+                  busy={busy}
+                  error={actionError}
+                  onSubmitPlan={(content) =>
+                    setConfirmPlanState({
+                      draft: null,
+                      content,
+                      excludedCount: 0,
+                    })
+                  }
+                  onCancel={() => setManualPlanOpen(false)}
+                />
+              </div>
+            )}
+
+            {!activeDraft && !manualPlanOpen && drafts.length === 0 && plans.length === 0 && (
+              <p className="v2-state">
+                这个主题还没有规划。可以点「AI 共同规划」生成可编辑草案，或直接「+ 手动建计划」。
+              </p>
+            )}
+
+            {drafts.map((d, i) => (
+              <Row
+                key={d.id}
+                index={i}
+                time={dayLabel(d.updatedAt, tz, todayDateKey(tz))}
+                title={d.content.title}
+                sub={`草案 · ${d.content.steps.length} 步 · ${PLAN_DRAFT_STATUS_LABEL[d.status]}`}
+                side={
+                  <button
+                    type="button"
+                    className="v2-miniBtn"
+                    onClick={() => {
+                      setManualPlanOpen(false);
+                      setActiveDraft(d);
+                    }}
+                  >
+                    {activeDraft?.id === d.id ? '编辑中' : '审阅草案'}
+                  </button>
+                }
+              />
+            ))}
+
+            {plans.map((p, i) => (
+              <Row
+                key={p.id}
+                index={drafts.length + i}
+                time={dayLabel(p.updatedAt, tz, todayDateKey(tz))}
+                to={`/plans/${p.id}`}
+                title={p.content.title}
+                sub={`${p.content.steps.length} 步 · v${p.revision}`}
+                side={<Pill kind={planStatusKind(p.status)}>{PLAN_STATUS_LABEL[p.status]}</Pill>}
+              />
+            ))}
+          </Module>
 
           <Module title="下一步" count={next ? 1 : 0}>
             {!next && (
@@ -604,6 +914,49 @@ export default function TopicV2Page() {
           topicName={topic.name}
           onClose={() => setExportOpen(false)}
           onDownloaded={(msg) => setExportNotice(msg)}
+        />
+      )}
+
+      {topic && (
+        <PlanDraftGeneratorModal
+          open={aiPlanOpen}
+          onClose={() => setAiPlanOpen(false)}
+          topicId={topic.id}
+          topicName={topic.name}
+          defaultPrompt={topic.exploringQuestion ? `围绕「${topic.name}」（${topic.exploringQuestion}）制定一份可执行计划` : ''}
+          onDraftGenerated={(draft) => {
+            setAiPlanOpen(false);
+            setManualPlanOpen(false);
+            setDrafts((prev) => [draft, ...prev.filter((d) => d.id !== draft.id)]);
+            setActiveDraft(draft);
+          }}
+          onSwitchManual={() => {
+            setActiveDraft(null);
+            setManualPlanOpen(true);
+          }}
+        />
+      )}
+
+      {confirmPlanState && topic && (
+        <PlanConfirmSheet
+          open
+          onClose={() => setConfirmPlanState(null)}
+          draft={confirmPlanState.draft}
+          content={confirmPlanState.content}
+          excludedCount={confirmPlanState.excludedCount}
+          topicId={topic.id}
+          topicName={topic.name}
+          onCompleted={(plan, scheduledCount) => {
+            setConfirmPlanState(null);
+            setActiveDraft(null);
+            setManualPlanOpen(false);
+            setPlanNotice(
+              scheduledCount > 0
+                ? `已创建正式计划《${plan.content.title}》并排入 ${scheduledCount} 条日程。`
+                : `已创建正式计划《${plan.content.title}》。`
+            );
+            void load();
+          }}
         />
       )}
     </V2Shell>

@@ -2153,6 +2153,8 @@ export type TopicNextAttempt = TopicAttempt | null;
 export type Topic = {
   id: string;
   name: string;
+  description?: string | null;
+  category?: string | null;
   exploringQuestion: string | null;
   continueNote: string | null;
   revision: number;
@@ -2176,6 +2178,8 @@ export type Topic = {
 
 export type CreateTopicInput = {
   name: string;
+  description?: string | null;
+  category?: string | null;
   exploringQuestion?: string | null;
   continueNote?: string | null;
   operationId?: string;
@@ -2183,6 +2187,8 @@ export type CreateTopicInput = {
 
 export type UpdateTopicInput = {
   name?: string;
+  description?: string | null;
+  category?: string | null;
   exploringQuestion?: string | null;
   continueNote?: string | null;
   revision: number;
@@ -2495,4 +2501,170 @@ export type TopicExportDownloadResult = {
   blob: Blob;
   filename: string;
 };
+
+// ===== 工作区计划、AI 规划草案与实践记录（docs/workspace-api-contract.md） =====
+
+export type WorkspacePage<T> = {
+  items: T[];
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+};
+
+export type PlanStatus = 'active' | 'paused' | 'completed' | 'abandoned';
+export type PlanDraftStatus = 'pending' | 'deferred' | 'accepted' | 'rejected' | 'expired';
+
+export type PlanStep = {
+  id: string;
+  title: string;
+  description?: string;
+  estimatedMinutes?: number;
+  dependsOn?: string[];
+  optional?: boolean;
+};
+
+export type PlanContent = {
+  title: string;
+  goal: string;
+  analysis?: string;
+  steps: PlanStep[];
+  resources?: string[];
+  adjustments?: string;
+  rationale?: string;
+  uncertainty?: string;
+};
+
+export type PlanVersion = {
+  topicId: string | null;
+  revision: number;
+  status: PlanStatus;
+  createdAt: number;
+  content: PlanContent;
+};
+
+export type WorkspacePlan = PlanVersion & {
+  id: string;
+  updatedAt: number;
+};
+
+export type PlanDraft = {
+  id: string;
+  targetPlanId: string | null;
+  targetRevision: number | null;
+  topicId: string | null;
+  status: PlanDraftStatus;
+  content: PlanContent;
+  revision: number;
+  acceptedPlanId: string | null;
+  acceptedPlanRevision: number | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+};
+
+export type PracticeEvidenceLink = {
+  label: string;
+  url: string;
+};
+
+export type PracticeAttempt = {
+  id: string;
+  captureId: string | null;
+  topicId: string | null;
+  planId: string | null;
+  planStepId: string | null;
+  planRevision: number | null;
+  step: string;
+  state: AttemptState;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  resultText: string | null;
+  outcome: AttemptOutcome | null;
+  observedAt: number | null;
+  actionDescription: string | null;
+  problems: string | null;
+  openQuestions: string | null;
+  followUp: string | null;
+  sourceUrl: string | null;
+  origin: string;
+  estimatedMinutes: number | null;
+  evidence: PracticeEvidenceLink[];
+};
+
+export type CreatePracticeInput = {
+  operationId: string;
+  step: string;
+  captureId?: string;
+  topicId?: string;
+  planStep?: { planId: string; stepId: string; revision: number };
+  state?: AttemptState;
+  resultText?: string | null;
+  outcome?: AttemptOutcome;
+  observedAt?: number;
+  actionDescription?: string | null;
+  problems?: string | null;
+  openQuestions?: string | null;
+  followUp?: string | null;
+  evidence?: PracticeEvidenceLink[];
+};
+
+export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
+  active: '进行中',
+  paused: '已暂停',
+  completed: '已完成',
+  abandoned: '已放弃',
+};
+
+export const PLAN_DRAFT_STATUS_LABEL: Record<PlanDraftStatus, string> = {
+  pending: '待确认',
+  deferred: '已暂存',
+  accepted: '已转为计划',
+  rejected: '已拒绝',
+  expired: '已过期',
+};
+
+export function workspacePlanErrorText(code?: string, fallback = '操作失败，请重试。'): string {
+  switch (code) {
+    case 'ai_not_configured':
+      return '尚未配置 AI 模型，请先前往「AI 模型设置」完成配置，或直接手动创建计划。';
+    case 'ai_disabled':
+      return '当前 AI 模型已停用，请在「AI 模型设置」中重新启用，或直接手动创建计划。';
+    case 'generation_in_progress':
+      return '正在生成这份规划草案，请稍候片刻。';
+    case 'generation_superseded':
+      return '已有更新的规划请求接管，请重新发起。';
+    case 'plan_not_found':
+      return '找不到这条计划，可能已被删除。';
+    case 'plan_draft_not_found':
+      return '找不到这份规划草案，可能已被删除。';
+    case 'plan_draft_finalized':
+      return '这份草案已经处理完成，不能再修改或重复决定。';
+    case 'plan_draft_expired':
+      return '这份草案已超过 7 天有效期，请重新生成或手动新建计划。';
+    case 'plan_draft_stale':
+      return '目标计划已有新版本，请基于最新计划重新生成调整草案。';
+    case 'invalid_plan_transition':
+      return '当前计划状态不支持切换到目标状态。';
+    case 'revision_conflict':
+      return '内容刚在其他地方被修改（版本冲突），请刷新后重试。';
+    case 'operation_id_conflict':
+      return '提交内容与上次操作不一致，请重新提交。';
+    case 'context_changed':
+      return '关联记录刚刚发生变化，请刷新后再试。';
+    case 'context_too_large':
+      return '附带的上下文资料过长，请精简描述或减少引用条目。';
+    case 'invalid_response':
+      return 'AI 返回的结构不完整，未写入任何正式记录，请重试或改为手动编辑。';
+    case 'timeout':
+      return 'AI 响应超时，请稍后重试。';
+    case 'invalid_request':
+      return '填写内容不符合格式要求（请检查标题、目标与步骤是否完整且无循环依赖）。';
+    case 'unauthenticated':
+      return '登录状态已失效，请重新登录。';
+    default:
+      return fallback;
+  }
+}
+
 

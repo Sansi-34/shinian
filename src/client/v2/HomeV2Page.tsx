@@ -4,7 +4,7 @@
 // - 支持随时切换「直记念头」（免模型秒存）与「问我的记录」（严格基于勾选依据回答）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import api from '../api';
+import api, { ApiError } from '../api';
 import type {
   AiModelsResponse,
   AiSettings,
@@ -16,7 +16,16 @@ import type {
   AssistDraftAttempt,
   Attempt,
   Capture,
+  PlanContent,
+  PlanDraft,
   RecentAttempt,
+  WorkspacePlan,
+} from '../types';
+import {
+  newOperationId,
+  PLAN_DRAFT_STATUS_LABEL,
+  PLAN_STATUS_LABEL,
+  workspacePlanErrorText,
 } from '../types';
 import { todayDateKey, useDisplayTimezone } from '../scheduleTime';
 import { dayLabel, dayTimeLabel } from './format';
@@ -27,10 +36,12 @@ import Button from './ui/Button';
 import Spinner from './ui/Spinner';
 import AskAnswerView from './ui/AskAnswerView';
 import RichReplyText from './ui/RichReplyText';
+import PlanDraftEditor from './plan/PlanDraftEditor';
+import PlanConfirmSheet from './plan/PlanConfirmSheet';
 import './shared.css';
 import styles from './HomeV2Page.module.css';
 
-type ChatMode = 'assist' | 'capture' | 'ask';
+type ChatMode = 'assist' | 'plan' | 'capture' | 'ask';
 
 const MAX_PICK = 8;
 const makeOpId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -68,6 +79,7 @@ const ASK_STATUS_PILL: Record<string, { kind: StatusKind; label: string }> = {
 
 const MODE_LABEL: Record<ChatMode, string> = {
   assist: '问 AI · 辅助记录',
+  plan: 'AI 共同规划',
   capture: '直记念头',
   ask: '问我的记录',
 };
@@ -136,7 +148,22 @@ type AskTurn = {
   notice: string | null;
 };
 
-type ChatTurn = AssistTurn | CaptureTurn | AskTurn;
+type PlanTurn = {
+  id: string;
+  kind: 'plan';
+  userText: string;
+  createdAt: number;
+  loading: boolean;
+  busy: boolean;
+  draft: PlanDraft | null;
+  confirmedPlan: WorkspacePlan | null;
+  scheduledCount: number;
+  decisionNote: string | null;
+  error: string | null;
+  errorCode: string | null;
+};
+
+type ChatTurn = AssistTurn | PlanTurn | CaptureTurn | AskTurn;
 
 export default function HomeV2Page() {
   const [timezone] = useDisplayTimezone();
@@ -145,8 +172,16 @@ export default function HomeV2Page() {
   const [captures, setCaptures] = useState<Capture[]>([]);
   const [attempts, setAttempts] = useState<RecentAttempt[]>([]);
   const [asks, setAsks] = useState<AskListItem[]>([]);
+  const [recentPlans, setRecentPlans] = useState<WorkspacePlan[]>([]);
+  const [pendingPlanDrafts, setPendingPlanDrafts] = useState<PlanDraft[]>([]);
   const [topicsTotal, setTopicsTotal] = useState(0);
   const [experiencesTotal, setExperiencesTotal] = useState(0);
+  const [planConfirmModal, setPlanConfirmModal] = useState<{
+    turnId: string;
+    draft: PlanDraft;
+    content: PlanContent;
+    excludedCount: number;
+  } | null>(null);
 
   // 对话状态：默认「AI 辅助记录」
   const [mode, setMode] = useState<ChatMode>('assist');
@@ -192,19 +227,25 @@ export default function HomeV2Page() {
 
   const loadSidebar = useCallback(async () => {
     try {
-      const [capRes, attRes, askRes, topicRes, expRes, aiRes] = await Promise.all([
+      const [capRes, attRes, askRes, topicRes, expRes, aiRes, planRes, draftRes] = await Promise.all([
         api.listCaptures(false),
         api.listRecentAttempts(6),
         api.listAskQueries(12),
         api.listTopics({ limit: 1, archived: 'exclude' }),
         api.listExperiences({ archived: 'exclude', limit: 1 }),
         api.getAiSettings(),
+        api.listPlans({ status: 'active', limit: 5 }).catch(() => ({ items: [] as WorkspacePlan[] })),
+        api.listPlanDrafts({ limit: 10 }).catch(() => ({ items: [] as PlanDraft[] })),
       ]);
       setCaptures(capRes.captures ?? []);
       setAttempts(attRes.attempts ?? []);
       setAsks(askRes.queries ?? []);
       setTopicsTotal(topicRes.total ?? (topicRes.topics ?? []).length);
       setExperiencesTotal(expRes.experiences?.length ?? 0);
+      setRecentPlans(planRes.items ?? []);
+      setPendingPlanDrafts(
+        (draftRes.items ?? []).filter((d) => d.status === 'pending' || d.status === 'deferred')
+      );
       setAiSettings(aiRes);
       if (aiRes.config?.modelId) {
         setRecentModels(rememberRecentModelId(aiRes.config.modelId));
@@ -594,6 +635,26 @@ export default function HomeV2Page() {
       return;
     }
 
+    if (targetMode === 'plan') {
+      const initialTurn: PlanTurn = {
+        id: turnId,
+        kind: 'plan',
+        userText: raw,
+        createdAt: Date.now(),
+        loading: true,
+        busy: false,
+        draft: null,
+        confirmedPlan: null,
+        scheduledCount: 0,
+        decisionNote: null,
+        error: null,
+        errorCode: null,
+      };
+      setTurns((prev) => [...prev, initialTurn]);
+      await runPlanDraftCall(turnId, raw);
+      return;
+    }
+
     if (targetMode === 'capture') {
       const initialTurn: CaptureTurn = {
         id: turnId,
@@ -681,6 +742,148 @@ export default function HomeV2Page() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function runPlanDraftCall(turnId: string, promptText: string) {
+    const sessionToken = chatSessionRef.current;
+    try {
+      const res = await api.generatePlanDraft({
+        prompt: promptText,
+        operationId: newOperationId(),
+      });
+      if (sessionToken !== chatSessionRef.current) return;
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId && t.kind === 'plan'
+            ? { ...t, loading: false, draft: res.draft, error: null, errorCode: null }
+            : t
+        )
+      );
+      void loadSidebar();
+    } catch (e) {
+      if (sessionToken !== chatSessionRef.current) return;
+      const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
+      const msg =
+        e instanceof ApiError
+          ? workspacePlanErrorText(code, e.body?.message || '生成规划草案失败，请重试。')
+          : errText(e, '生成规划草案失败，请重试。');
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId && t.kind === 'plan'
+            ? { ...t, loading: false, error: msg, errorCode: code || null }
+            : t
+        )
+      );
+    } finally {
+      if (sessionToken === chatSessionRef.current) setSubmitting(false);
+    }
+  }
+
+  async function savePlanTurnDraft(turnId: string, draft: PlanDraft, content: PlanContent) {
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: true, error: null } : t))
+    );
+    try {
+      const res = await api.editPlanDraft(draft.id, { content, revision: draft.revision });
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId && t.kind === 'plan'
+            ? { ...t, busy: false, draft: res.draft, decisionNote: '已保存草案修改。' }
+            : t
+        )
+      );
+      void loadSidebar();
+    } catch (e) {
+      const msg =
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '保存草案失败。')
+          : errText(e, '保存草案失败。');
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: false, error: msg } : t))
+      );
+    }
+  }
+
+  async function deferPlanTurnDraft(
+    turnId: string,
+    draft: PlanDraft,
+    content: PlanContent,
+    dirty: boolean
+  ) {
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: true, error: null } : t))
+    );
+    try {
+      let current = draft;
+      if (dirty) {
+        const edited = await api.editPlanDraft(current.id, { content, revision: current.revision });
+        current = edited.draft;
+      }
+      const res = await api.deferPlanDraft(current.id, {
+        revision: current.revision,
+        operationId: newOperationId(),
+      });
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId && t.kind === 'plan'
+            ? {
+                ...t,
+                busy: false,
+                draft: res.draft,
+                decisionNote: '草案已暂存，7 天内可在「规划」页继续编辑或确认。',
+              }
+            : t
+        )
+      );
+      void loadSidebar();
+    } catch (e) {
+      const msg =
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '暂存草案失败。')
+          : errText(e, '暂存草案失败。');
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: false, error: msg } : t))
+      );
+    }
+  }
+
+  async function rejectPlanTurnDraft(turnId: string, draft: PlanDraft) {
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: true, error: null } : t))
+    );
+    try {
+      const res = await api.rejectPlanDraft(draft.id, {
+        revision: draft.revision,
+        operationId: newOperationId(),
+      });
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId && t.kind === 'plan'
+            ? {
+                ...t,
+                busy: false,
+                draft: res.draft,
+                decisionNote: '已拒绝这份规划草案，未创建任何正式计划。',
+              }
+            : t
+        )
+      );
+      void loadSidebar();
+    } catch (e) {
+      const msg =
+        e instanceof ApiError
+          ? workspacePlanErrorText(e.body?.error, e.body?.message || '拒绝草案失败。')
+          : errText(e, '拒绝草案失败。');
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId && t.kind === 'plan' ? { ...t, busy: false, error: msg } : t))
+      );
+    }
+  }
+
+  function startPlanFromText(promptText: string) {
+    if (submitting) return;
+    selectMode('plan');
+    void handleSend(promptText, 'plan');
   }
 
   async function retryCaptureTurn(turn: CaptureTurn) {
@@ -1060,9 +1263,11 @@ export default function HomeV2Page() {
         placeholder={
           mode === 'assist'
             ? '向 AI 提问任何问题、请大模型帮忙分析，或聊聊想法与刚试过的做法（回答后可一键存为念头）…'
-            : mode === 'capture'
-              ? '直记念头：不经过模型，写完直接保存到本地记录库…'
-              : '问我的记录：输入你想基于真实记录查问的问题…'
+            : mode === 'plan'
+              ? 'AI 共同规划：说说你想推进的目标、时间节奏或限制，AI 会先生成可编辑草案由你决定…'
+              : mode === 'capture'
+                ? '直记念头：不经过模型，写完直接保存到本地记录库…'
+                : '问我的记录：输入你想基于真实记录查问的问题…'
         }
         aria-label={`${MODE_LABEL[mode]}输入框`}
         maxLength={4000}
@@ -1123,6 +1328,14 @@ export default function HomeV2Page() {
                   </Link>
                 )}
                 <Link
+                  to="/plans"
+                  role="menuitem"
+                  className={styles.smallMenuItem}
+                  onClick={() => setPlusMenuOpen(false)}
+                >
+                  <span>打开规划与草案工作台 →</span>
+                </Link>
+                <Link
                   to="/search"
                   role="menuitem"
                   className={styles.smallMenuItem}
@@ -1158,6 +1371,8 @@ export default function HomeV2Page() {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {mode === 'assist' ? (
                   <path d="M12 3l1.9 5.5L19.5 10l-5.6 1.5L12 17l-1.9-5.5L4.5 10l5.6-1.5Z" />
+                ) : mode === 'plan' ? (
+                  <path d="M5 6h14M5 12h10M5 18h7M16.5 14.5l2 2 3.5-3.5" />
                 ) : mode === 'capture' ? (
                   <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
                 ) : (
@@ -1187,6 +1402,23 @@ export default function HomeV2Page() {
                     <span className={styles.smallMenuSub}>像 ChatGPT 一样自由问 AI 帮忙，也可一键存为念头与尝试</span>
                   </span>
                   {mode === 'assist' && <span style={{ color: 'var(--accent)' }}>✓</span>}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`${styles.smallMenuItem}${mode === 'plan' ? ' ' + styles.smallMenuItemActive : ''}`}
+                  onClick={() => {
+                    selectMode('plan');
+                    setModeMenuOpen(false);
+                    textareaRef.current?.focus();
+                  }}
+                  data-testid="home-mode-plan"
+                >
+                  <span>
+                    AI 共同规划
+                    <span className={styles.smallMenuSub}>先生成可编辑步骤草案，由你勾选确认再建正式计划</span>
+                  </span>
+                  {mode === 'plan' && <span style={{ color: 'var(--accent)' }}>✓</span>}
                 </button>
                 <button
                   type="button"
@@ -1439,6 +1671,42 @@ export default function HomeV2Page() {
             </button>
           </div>
 
+          <h3 className={styles.sideSectionTitle}>规划与草案</h3>
+          {pendingPlanDrafts.slice(0, 3).map((d, i) => (
+            <Link
+              key={d.id}
+              to={`/plans?draft=${encodeURIComponent(d.id)}`}
+              className="v2-leftItem"
+              style={{ '--i': Math.min(i, 6) } as React.CSSProperties}
+            >
+              <span className="v2-leftTitle">{d.content.title}</span>
+              <span className="v2-leftMeta">
+                草案 · {PLAN_DRAFT_STATUS_LABEL[d.status]} · {d.content.steps.length} 步
+              </span>
+            </Link>
+          ))}
+          {recentPlans.slice(0, 3).map((p, i) => (
+            <Link
+              key={p.id}
+              to={`/plans/${p.id}`}
+              className="v2-leftItem"
+              style={{ '--i': Math.min(i + 3, 8) } as React.CSSProperties}
+            >
+              <span className="v2-leftTitle">{p.content.title}</span>
+              <span className="v2-leftMeta">
+                {PLAN_STATUS_LABEL[p.status]} · {p.content.steps.length} 步
+              </span>
+            </Link>
+          ))}
+          {pendingPlanDrafts.length === 0 && recentPlans.length === 0 && (
+            <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }}>
+              还没有规划草案或正式计划。
+            </p>
+          )}
+          <Link to="/plans" className="v2-leftMore">
+            打开全部规划与草案 →
+          </Link>
+
           <h3 className={styles.sideSectionTitle}>历史问答</h3>
           {loadingHistory && (
             <p className="v2-state">
@@ -1659,6 +1927,19 @@ export default function HomeV2Page() {
                                     {turn.copied ? '已复制 ✓' : '复制回答'}
                                   </button>
 
+                                  <button
+                                    type="button"
+                                    className={styles.ghostActionBtn}
+                                    disabled={submitting}
+                                    onClick={() =>
+                                      startPlanFromText(
+                                        `基于以下目标与讨论整理一份可执行计划：\n目标：${turn.userText}\n参考要点：${(turn.reply ?? '').slice(0, 500)}`
+                                      )
+                                    }
+                                  >
+                                    转为规划草案
+                                  </button>
+
                                   {!turn.savedCapture && (
                                     <button
                                       type="button"
@@ -1872,6 +2153,92 @@ export default function HomeV2Page() {
                                 </div>
                               )}
                             </>
+                          )}
+                        </div>
+                      ) : turn.kind === 'plan' ? (
+                        <div className={styles.botCard} data-testid="home-plan-turn">
+                          {turn.loading && (
+                            <p className={styles.botLead}>
+                              <Spinner label="正在与 AI 梳理可编辑的规划草案…" />
+                            </p>
+                          )}
+
+                          {!turn.loading && turn.error && !turn.draft && (
+                            <>
+                              <p className={styles.botLead} style={{ color: 'var(--st-fail)' }}>
+                                {turn.error}
+                              </p>
+                              <div className="v2-captureActions">
+                                <Button
+                                  variant="primary"
+                                  disabled={submitting}
+                                  onClick={() => {
+                                    setSubmitting(true);
+                                    setTurns((prev) =>
+                                      prev.map((t) =>
+                                        t.id === turn.id && t.kind === 'plan'
+                                          ? { ...t, loading: true, error: null, errorCode: null }
+                                          : t
+                                      )
+                                    );
+                                    void runPlanDraftCall(turn.id, turn.userText);
+                                  }}
+                                >
+                                  重试生成
+                                </Button>
+                                <Link to="/plans" className={styles.botLink}>
+                                  前往规划页手动新建计划 →
+                                </Link>
+                                {(turn.errorCode === 'ai_not_configured' || turn.errorCode === 'ai_disabled') && (
+                                  <Link to="/settings/ai" className={styles.botLink}>
+                                    前往「AI 模型设置」 →
+                                  </Link>
+                                )}
+                              </div>
+                            </>
+                          )}
+
+                          {!turn.loading && turn.confirmedPlan && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                              <div className={styles.botCardHead}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <Pill kind="done">正式计划已生成</Pill>
+                                  <span style={{ fontWeight: 500 }}>{turn.confirmedPlan.content.title}</span>
+                                </div>
+                                <Link to={`/plans/${turn.confirmedPlan.id}`} className={styles.botLink}>
+                                  打开正式计划 →
+                                </Link>
+                              </div>
+                              <p className={styles.botLead} style={{ margin: 0 }}>
+                                已采纳 {turn.confirmedPlan.content.steps.length} 个步骤
+                                {turn.scheduledCount > 0 ? `，并独立安排了 ${turn.scheduledCount} 条日程` : ''}
+                                。你可以随时在计划页开始实践、暂停、调整或放弃。
+                              </p>
+                            </div>
+                          )}
+
+                          {!turn.loading && turn.draft && !turn.confirmedPlan && (
+                            <PlanDraftEditor
+                              mode="draft"
+                              draft={turn.draft}
+                              initialContent={turn.draft.content}
+                              busy={turn.busy}
+                              error={turn.error}
+                              notice={turn.decisionNote}
+                              onSaveDraft={(content) => savePlanTurnDraft(turn.id, turn.draft!, content)}
+                              onDeferDraft={(content, dirty) =>
+                                deferPlanTurnDraft(turn.id, turn.draft!, content, dirty)
+                              }
+                              onRejectDraft={() => rejectPlanTurnDraft(turn.id, turn.draft!)}
+                              onProceedConfirm={(acceptedContent, excludedCount) =>
+                                setPlanConfirmModal({
+                                  turnId: turn.id,
+                                  draft: turn.draft!,
+                                  content: acceptedContent,
+                                  excludedCount,
+                                })
+                              }
+                            />
                           )}
                         </div>
                       ) : turn.kind === 'capture' ? (
@@ -2128,6 +2495,35 @@ export default function HomeV2Page() {
           </>
         )}
       </div>
+
+      {planConfirmModal && (
+        <PlanConfirmSheet
+          open
+          onClose={() => setPlanConfirmModal(null)}
+          draft={planConfirmModal.draft}
+          content={planConfirmModal.content}
+          excludedCount={planConfirmModal.excludedCount}
+          topicId={planConfirmModal.draft.topicId}
+          onCompleted={(plan, scheduledCount) => {
+            const targetTurnId = planConfirmModal.turnId;
+            setPlanConfirmModal(null);
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === targetTurnId && t.kind === 'plan'
+                  ? {
+                      ...t,
+                      confirmedPlan: plan,
+                      scheduledCount,
+                      decisionNote: null,
+                      error: null,
+                    }
+                  : t
+              )
+            );
+            void loadSidebar();
+          }}
+        />
+      )}
     </V2Shell>
   );
 }

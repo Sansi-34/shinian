@@ -22,6 +22,8 @@ import KitPage from './v2/KitPage';
 import AskV2Page from './v2/AskV2Page';
 import AskV2DetailPage from './v2/AskV2DetailPage';
 import TopicV2Page from './v2/TopicV2Page';
+import PlansV2Page from './v2/PlansV2Page';
+import PlanV2Page from './v2/PlanV2Page';
 import GraphV2Page from './v2/GraphV2Page';
 import Rail from './v2/ui/Rail';
 import CosmosBackdrop from './v2/ui/CosmosBackdrop';
@@ -77,12 +79,13 @@ function Shell() {
     );
   }
 
-  const V2_EXACT = ['/', '/search', '/topics', '/experiences', '/schedule', '/research'];
+  const V2_EXACT = ['/', '/search', '/topics', '/plans', '/experiences', '/schedule', '/research'];
   const v2Mode =
     location.pathname === '/kit' ||
     location.pathname === '/ask' ||
     location.pathname.startsWith('/ask/') ||
     location.pathname.startsWith('/topics/') ||
+    location.pathname.startsWith('/plans/') ||
     location.pathname === '/graph' ||
     V2_EXACT.includes(location.pathname) ||
     location.pathname.startsWith('/capture/') ||
@@ -114,6 +117,8 @@ function Shell() {
           <Route path="/" element={<HomeV2Page />} />
           <Route path="/search" element={<SearchV2Page />} />
           <Route path="/topics" element={<TopicsV2Page />} />
+          <Route path="/plans" element={<PlansV2Page />} />
+          <Route path="/plans/:planId" element={<PlanV2Page />} />
           <Route path="/experiences" element={<ExperiencesV2Page />} />
           <Route path="/schedule" element={<ScheduleV2Page />} />
           <Route path="/research" element={<ResearchV2Page />} />
