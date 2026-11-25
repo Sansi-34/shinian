@@ -214,8 +214,10 @@ def main():
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             db = Path(work) / "workspace.sqlite"
+            control = Path(work) / "control.sqlite"
             env = {**os.environ, **TEST_OWNER_ENV, "HOST": "127.0.0.1", "PORT": str(port),
-                   "DATABASE_URL": str(db), "SHINIAN_MASTER_KEY_FILE": str(Path(work) / "master.key")}
+                   "DATABASE_URL": str(db), "SHINIAN_CONTROL_DB": str(control),
+                   "SHINIAN_MASTER_KEY_FILE": str(Path(work) / "master.key")}
             env.pop("SHINIAN_RESET_OWNER_PASSWORD", None)
             base = f"http://127.0.0.1:{port}"
             with (Path(work) / "app.log").open("w+", encoding="utf-8") as log:
@@ -239,8 +241,10 @@ def main():
                     request(guest, "POST", "/session/create", 401,
                             {"username": "another-user", "password": TEST_PASSWORD}, "invalid_credentials")
                     request(guest, "POST", "/session/create", 200, {"username": TEST_USERNAME, "password": TEST_PASSWORD})
-                    with closing(sqlite3.connect(db)) as conn, conn:
+                    # 账号与会话在控制库，业务数据在租户库，两者必须分开。
+                    with closing(sqlite3.connect(control)) as conn, conn:
                         assert conn.execute("SELECT count(*) FROM accounts").fetchone() == (1,)
+                    with closing(sqlite3.connect(db)) as conn, conn:
                         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
                     print("PASS Owner authentication and private HTTP routes")
                     check_workspace(guest, db, f"http://127.0.0.1:{model.server_port}")

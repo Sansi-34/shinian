@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db, sqlite } from '../db/db';
+import { db, sqlite, defaultTenant, enterTenant, runWithTenant } from '../db/db';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
 import { practiceView } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
@@ -65,7 +65,6 @@ function expectEnum<T extends string>(
   return null;
 }
 import {
-  accounts,
   captures,
   attempts,
   attemptReferences,
@@ -104,7 +103,9 @@ import { registerLinkRoutes } from './linkRoutes';
 import { getCaptureResearchCount, getResearchExportRows } from './researchService';
 import {
   SESSION_COOKIE,
+  assertTenantIsolationReady,
   createSession,
+  getActiveAccount,
   getWorkspaceOwner,
   matchesOwnerPassword,
   provisionWorkspaceOwner,
@@ -144,6 +145,8 @@ declare module 'fastify' {
 }
 
 provisionWorkspaceOwner();
+// 租户隔离（P2）落地前，禁止多账号共用同一个业务库。
+assertTenantIsolationReady();
 
 const fastify = Fastify({
   logController: new Fastify.LogController({ disableRequestLogging: true }),
@@ -157,17 +160,18 @@ const fastify = Fastify({
   },
 });
 
-const interruptedCount = markInterruptedGenerations();
+// 启动期维护任务不在请求上下文内，显式绑定到默认租户库。
+const interruptedCount = runWithTenant(defaultTenant, () => markInterruptedGenerations());
 if (interruptedCount > 0) {
   fastify.log.info({ interruptedCount }, '已将重启前未完成的 AI 生成标记为 interrupted');
 }
 
-const interruptedReviews = markInterruptedReviews();
+const interruptedReviews = runWithTenant(defaultTenant, () => markInterruptedReviews());
 if (interruptedReviews > 0) {
   fastify.log.info({ interruptedReviews }, '已将重启前未完成的阶段回顾标记为 interrupted');
 }
 
-const interruptedAskQueries = markInterruptedAskQueries();
+const interruptedAskQueries = runWithTenant(defaultTenant, () => markInterruptedAskQueries());
 if (interruptedAskQueries > 0) {
   fastify.log.info({ interruptedAskQueries }, '已将重启前未完成的问我的记录标记为 interrupted');
 }
@@ -192,6 +196,8 @@ fastify.addHook('onRequest', async (request, reply) => {
   }
   const token = request.cookies?.[SESSION_COOKIE];
   request.session.accountId = resolveSession(token);
+  // 已认证请求绑定到租户库；P1 只有一个租户库，P2 起按账号解析。
+  if (request.session.accountId) enterTenant(defaultTenant);
   const pathname = request.url.split('?', 1)[0];
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     reply.header('Cache-Control', 'no-store');
@@ -257,11 +263,8 @@ fastify.post('/api/session/create', async (req, reply) => {
 
 fastify.get('/api/session/check', async (req, reply) => {
   if (!req.session?.accountId) return reply.code(401).send({ error: 'unauthenticated' });
-  const [account] = await db
-    .select()
-    .from(accounts)
-    .where(eq(accounts.id, req.session.accountId))
-    .limit(1);
+  // 账号在控制库，不经过租户库。
+  const account = getActiveAccount(req.session.accountId);
   if (!account) return reply.code(401).send({ error: 'unauthenticated' });
   return { ok: true, accountId: account.id, username: account.username };
 });
@@ -1289,41 +1292,46 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
   }
 });
 
-// ---------- AI 设置 / 生成 ----------
-registerAiRoutes(fastify);
+// ---------- 路由注册 ----------
+// 部分注册函数在注册期会执行一次性维护查询（如 researchRoutes 的 markInterruptedResearch），
+// 因此整段注册统一绑定到默认租户库上下文；处理函数运行时由 onRequest 钩子重新绑定。
+runWithTenant(defaultTenant, () => {
+  // AI 设置 / 生成
+  registerAiRoutes(fastify);
 
-// ---------- 事件展示栏 ----------
-registerActivityRoutes(fastify);
+  // 事件展示栏
+  registerActivityRoutes(fastify);
 
-// ---------- 阶段回顾 ----------
-registerReviewRoutes(fastify);
-registerReviewAiRoutes(fastify);
+  // 阶段回顾
+  registerReviewRoutes(fastify);
+  registerReviewAiRoutes(fastify);
 
-// ---------- 日程安排 ----------
-registerScheduleRoutes(fastify);
+  // 日程安排
+  registerScheduleRoutes(fastify);
 
-// ---------- 回顾后的下一步行动 ----------
-registerNextActionRoutes(fastify);
+  // 回顾后的下一步行动
+  registerNextActionRoutes(fastify);
 
-// ---------- 研究一下（GitHub 开源项目调研） ----------
-registerResearchRoutes(fastify);
+  // 研究一下（GitHub 开源项目调研）
+  registerResearchRoutes(fastify);
 
-// ---------- 知识网络（只读投影） ----------
-registerGraphRoutes(fastify);
+  // 知识网络（只读投影）
+  registerGraphRoutes(fastify);
 
-// ---------- 念头关联 / 反链 / 念头级引用 ----------
-registerLinkRoutes(fastify);
+  // 念头关联 / 反链 / 念头级引用
+  registerLinkRoutes(fastify);
 
-// ---------- 问我的记录（只读问答） ----------
-registerAskRoutes(fastify);
+  // 问我的记录（只读问答）
+  registerAskRoutes(fastify);
 
-// ---------- 经验笔记（用户明确保存的理解） ----------
-registerExperienceRoutes(fastify);
+  // 经验笔记（用户明确保存的理解）
+  registerExperienceRoutes(fastify);
 
-// ---------- 主题（一组记录 + 探索问题 + 固定下一步） ----------
-registerTopicRoutes(fastify);
-registerTopicExportRoutes(fastify);
-registerWorkspaceRoutes(fastify);
+  // 主题（一组记录 + 探索问题 + 固定下一步）
+  registerTopicRoutes(fastify);
+  registerTopicExportRoutes(fastify);
+  registerWorkspaceRoutes(fastify);
+});
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------
 const landingHtmlPath = path.resolve(__dirname, '../../shinian-landing.html');

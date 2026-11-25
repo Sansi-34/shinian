@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { sqlite } from '../db/db';
+import { control, defaultTenant } from '../db/db';
 
 export const SESSION_COOKIE = 'shinian_sid';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -58,14 +58,31 @@ export function isAllowedOrigin(
   }
 }
 
-type WorkspaceOwner = { id: string; username: string; passwordHash: string };
+// ---- 账号（控制库） ---------------------------------------------------------
 
-export function getWorkspaceOwner(): WorkspaceOwner | undefined {
-  return sqlite.prepare(`
-    SELECT a.id, a.username, o.password_hash AS passwordHash
-    FROM workspace_owner o JOIN accounts a ON a.id = o.account_id
-    WHERE o.singleton = 1
-  `).get() as WorkspaceOwner | undefined;
+type OwnerAccount = { id: string; username: string; passwordHash: string };
+
+/**
+ * P1 阶段唯一的可登录账号。账号数据在控制库，与任何业务数据分离。
+ * P3 开放注册后，登录改为按邮箱查找，这里不再承担"唯一管理员"的语义。
+ */
+export function getWorkspaceOwner(): OwnerAccount | undefined {
+  return control
+    .prepare(
+      `SELECT id, username, password_hash AS passwordHash FROM accounts
+        WHERE status = 'active' ORDER BY created_at, id LIMIT 1`,
+    )
+    .get() as OwnerAccount | undefined;
+}
+
+export function getActiveAccount(id: string): { id: string; username: string } | undefined {
+  return control
+    .prepare(`SELECT id, username FROM accounts WHERE id = ? AND status = 'active'`)
+    .get(id) as { id: string; username: string } | undefined;
+}
+
+export function countAccounts(): number {
+  return (control.prepare('SELECT count(*) AS c FROM accounts').get() as { c: number }).c;
 }
 
 const hashPassword = (password: string, salt: string) =>
@@ -76,6 +93,16 @@ export function validPassword(password: unknown): password is string {
     && Buffer.byteLength(password, 'utf8') <= 256;
 }
 
+/** 迁移前业务库里的历史账号用户名；用于升级时保持身份不变。 */
+function legacyUsernames(): string[] {
+  const hasTable = defaultTenant
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'accounts'")
+    .get();
+  if (!hasTable) return [];
+  return (defaultTenant.prepare('SELECT username FROM accounts').all() as { username: string }[])
+    .map((row) => row.username);
+}
+
 export function provisionWorkspaceOwner(): void {
   const username = process.env.SHINIAN_OWNER_USERNAME?.trim();
   const password = process.env.SHINIAN_OWNER_PASSWORD;
@@ -84,26 +111,40 @@ export function provisionWorkspaceOwner(): void {
   if (!username || username.length > 120 || !validPassword(password)) {
     throw new Error('请同时设置有效的 SHINIAN_OWNER_USERNAME 和 SHINIAN_OWNER_PASSWORD（至少 12 字符）。');
   }
-  sqlite.transaction(() => {
+  control.transaction(() => {
     const owner = getWorkspaceOwner();
     if (owner) {
       if (owner.username !== username) throw new Error('SHINIAN_OWNER_USERNAME 与现有工作区管理员不匹配。');
       if (reset) {
-        sqlite.prepare('UPDATE workspace_owner SET password_hash = ? WHERE singleton = 1').run(newPasswordHash(password));
-        sqlite.prepare('DELETE FROM sessions').run();
+        control.prepare('UPDATE accounts SET password_hash = ? WHERE id = ?')
+          .run(newPasswordHash(password), owner.id);
+        control.prepare('DELETE FROM sessions').run();
       }
       return;
     }
-    const existing = sqlite.prepare('SELECT id FROM accounts WHERE username = ?').get(username) as
-      { id: string } | undefined;
-    if (!existing && sqlite.prepare('SELECT 1 FROM accounts LIMIT 1').get()) {
+    // 控制库为空：仍要求沿用旧业务库里已存在的用户名，避免升级后换掉身份。
+    const legacy = legacyUsernames();
+    if (legacy.length > 0 && !legacy.includes(username)) {
       throw new Error('旧工作区必须使用已有用户名配置管理员。');
     }
-    const id = existing?.id ?? randomUUID();
-    if (!existing) sqlite.prepare('INSERT INTO accounts (id, username, created_at) VALUES (?, ?, ?)')
-      .run(id, username, Date.now());
-    sqlite.prepare('INSERT INTO workspace_owner VALUES (1, ?, ?)').run(id, newPasswordHash(password));
+    control
+      .prepare(`INSERT INTO accounts (id, username, email, password_hash, created_at)
+        VALUES (?, ?, NULL, ?, ?)`)
+      .run(randomUUID(), username, newPasswordHash(password), Date.now());
   }).immediate();
+}
+
+/**
+ * 多账号共用同一个业务库必然导致跨账号数据泄露。
+ * 在租户隔离（P2）落地前，只要账号数超过 1 就拒绝启动。
+ */
+export function assertTenantIsolationReady(): void {
+  const total = countAccounts();
+  if (total > 1 && process.env.SHINIAN_MULTI_TENANT !== '1') {
+    throw new Error(
+      `控制库中存在 ${total} 个账号，但租户隔离尚未启用（P2）。拒绝启动：多账号共用同一业务库会泄露数据。`,
+    );
+  }
 }
 
 function newPasswordHash(password: string): string {
@@ -111,11 +152,20 @@ function newPasswordHash(password: string): string {
   return `${salt}:${hashPassword(password, salt).toString('hex')}`;
 }
 
-export function matchesOwnerPassword(owner: WorkspaceOwner, username: string, password: string): boolean {
+export function matchesOwnerPassword(owner: OwnerAccount, username: string, password: string): boolean {
+  if (owner.username !== username) return false;
   const [salt, hash] = owner.passwordHash.split(':');
-  return timingSafeEqual(hashPassword(password, salt), Buffer.from(hash, 'hex'))
-    && owner.username === username;
+  if (!salt || !hash) return false;
+  try {
+    const expected = Buffer.from(hash, 'hex');
+    if (expected.length !== 32) return false;
+    return timingSafeEqual(hashPassword(password, salt), expected);
+  } catch {
+    return false;
+  }
 }
+
+// ---- 会话（控制库） ---------------------------------------------------------
 
 const sessionKey = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -123,14 +173,14 @@ export function createSession(accountId: string): { token: string; expiresAt: nu
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
   const token = randomBytes(32).toString('base64url');
-  sqlite
+  control
     .prepare(
       `INSERT INTO sessions (id, account_id, created_at, expires_at, revoked_at)
        VALUES (?, ?, ?, ?, NULL)`
     )
     .run(sessionKey(token), accountId, now, expiresAt);
   // 顺带清理过期或一周前已撤销的会话，避免无限增长。
-  sqlite
+  control
     .prepare(
       `DELETE FROM sessions
         WHERE expires_at < ?
@@ -142,7 +192,7 @@ export function createSession(accountId: string): { token: string; expiresAt: nu
 
 export function resolveSession(token: string | undefined): string | null {
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-  const row = sqlite
+  const row = control
     .prepare(
       `SELECT account_id AS accountId, expires_at AS expiresAt, revoked_at AS revokedAt
          FROM sessions WHERE id = ?`
@@ -151,15 +201,12 @@ export function resolveSession(token: string | undefined): string | null {
   if (!row) return null;
   if (row.revokedAt !== null) return null;
   if (row.expiresAt <= Date.now()) return null;
-  const account = sqlite.prepare('SELECT account_id AS id FROM workspace_owner WHERE account_id = ?').get(row.accountId) as
-    | { id: string }
-    | undefined;
-  return account?.id ?? null;
+  return getActiveAccount(row.accountId)?.id ?? null;
 }
 
 export function revokeSession(token: string | undefined): boolean {
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
-  const result = sqlite
+  const result = control
     .prepare('UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')
     .run(Date.now(), sessionKey(token));
   return result.changes > 0;
