@@ -44,7 +44,8 @@ function runMigrations(conn: Conn, migrationsDir: string, label: string): void {
       .map((s) => s.trim())
       .filter(Boolean);
     // SQLite's table rebuild procedure keeps dependent tables intact.
-    const rebuild = file === '0016_practice.sql';
+    // 迁移文件可用首行 `-- rebuild: true` 声明自己会重建表；0016 为历史写法，保留兼容。
+    const rebuild = /^\s*--\s*rebuild:\s*true\s*$/im.test(sql) || file === '0016_practice.sql';
     if (rebuild) conn.pragma('foreign_keys = OFF');
     try {
       const migrated = conn.transaction(() => {

@@ -1,5 +1,13 @@
 # 拾念 SHINIAN v0.2 · 日程安排接口与实现约定
 
+> **TASK-004 扩展（迁移 `0020_schedule_general`）**：`schedule_blocks` 已扩展为通用日程，
+> `attempt_id` 可空，并新增 `title`/`category`/`all_day`/`location`/`source`/`protected`/
+> `recurrence_json` 与 `topic_id`/`plan_id`/`plan_step_id` 关联列，另有
+> `schedule_occurrence_exceptions` 记录「某一次发生」的取消或移动。
+> 旧数据一律 `category='practice'`、`recurrence_json=NULL`，本文所述既有行为**完全不变**。
+>
+> 新增接口与重复/冲突/空闲语义见 [日程协调交接](schedule-handoff.md)。
+
 本文件是本轮「假设定 / 今日与周视图」的唯一实现契约。前端、服务端与测试均以此为准；如实现需要调整，先改本文件并同步。
 
 ## 1. 目标闭环
