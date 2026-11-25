@@ -99,12 +99,14 @@ npm run serve
 ```bash
 npm run typecheck        # tsc --noEmit
 npm run test:workspace   # 隔离 SQLite 与假模型，验证工作区端到端流程
+npm run test:security    # 未登录拒绝、密钥不泄露、参数校验、错误不泄露、多账号守卫
 npm run test:api         # 其余 test:* 同理：search / consistency / ai / experience / activity
 npm run test:review      # review / links / ask / topics / export / backup
 npm run test:e2e         # 浏览器 E2E（需本机 Chrome，puppeteer-core）
 npm run test:all         # 顺序跑完所有 python 用例
 npm run verify           # 主库启动核对
 npm run backup           # 整库备份到 backups/
+npm run backup:all       # 控制库 + 全部租户库成套备份（含 manifest 与校验和）
 ```
 
 浏览器验证仅在本机 Chrome 无头模式 1280×900 与 390×844 两个视口完成；未在真实手机、Firefox、Safari 上验证。

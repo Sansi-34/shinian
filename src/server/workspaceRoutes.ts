@@ -8,6 +8,7 @@ import * as knowledge from './knowledgeService';
 import * as ai from './workspaceAi';
 import * as practice from './practiceService';
 import { empty, idParams, resourceId, revision, route, timeMs, WorkspaceError } from './workspaceApi';
+import { buildOpenApiPaths, catalogStats, setOperation } from './apiCatalog';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -314,11 +315,29 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     },
   } };
 
-  app.get('/api/openapi.json', () => ({
-    openapi: '3.1.0',
-    info: { title: '拾念 SHINIAN Workspace API', version: '1.0.0' },
-    components: { securitySchemes: { workspaceSession: { type: 'apiKey', in: 'cookie', name: 'shinian_sid' } } },
-    security: [{ workspaceSession: [] }],
-    paths,
-  }));
+  // 把手写 schema 登记进真实接口清单，未登记的端点由 apiCatalog 以 legacy 形式补齐。
+  for (const [url, ops] of Object.entries(paths)) {
+    for (const [method, operation] of Object.entries(ops)) {
+      setOperation(url, method, operation as Record<string, unknown>);
+    }
+  }
+
+  app.get('/api/openapi.json', () => {
+    const stats = catalogStats();
+    return {
+      openapi: '3.1.0',
+      info: {
+        title: '拾念 SHINIAN Workspace API',
+        version: '1.1.0',
+        description:
+          `共收录 ${stats.total} 个真实端点：${stats.typed} 个带完整 schema，`
+          + `${stats.legacy} 个为既有实现（x-implementation: legacy-untyped，约定见 docs/）。`
+          + '除 /api/session/create 外，所有 /api 端点都要求会话 Cookie。',
+      },
+      components: { securitySchemes: { workspaceSession: { type: 'apiKey', in: 'cookie', name: 'shinian_sid' } } },
+      security: [{ workspaceSession: [] }],
+      paths: buildOpenApiPaths(),
+      'x-catalog': stats,
+    };
+  });
 }

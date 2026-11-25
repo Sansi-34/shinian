@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db, sqlite, defaultTenant, enterTenant, runWithTenant } from '../db/db';
+import { recordRoute } from './apiCatalog';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
 import { practiceView } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
@@ -177,6 +178,12 @@ if (interruptedAskQueries > 0) {
 }
 
 await fastify.register(cookie);
+
+// 收录每一条真实注册的路由，供 /api/openapi.json 生成完整契约。
+// 必须在任何路由注册之前挂上。
+fastify.addHook('onRoute', (route) => {
+  recordRoute(route.method, route.url);
+});
 
 // 会话与 Host 校验：Cookie 只携带服务端签发的随机会话 ID。
 // Host 校验覆盖读写请求；写请求额外拒绝跨站 Origin。
