@@ -203,7 +203,7 @@ def main() -> int:
     c.check("GET /api/export 返回 200", status == 200, str(status))
     if not isinstance(payload, dict):
         fail(f"导出响应不是 JSON 对象：{str(payload)[:300]}")
-    c.check("schemaVersion 为 7", payload.get("schemaVersion") == 7, repr(payload.get("schemaVersion")))
+    c.check("schemaVersion 为 8", payload.get("schemaVersion") == 8, repr(payload.get("schemaVersion")))
     data = payload.get("data") or {}
     topics = data.get("topics")
     members = data.get("topicMembers")

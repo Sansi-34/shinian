@@ -32,7 +32,7 @@ from contextlib import closing
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -79,6 +79,8 @@ ATTEMPT_KEYS = {
     "sourceResearchExperimentIndex",
     "researchSuggestedJson",
     "researchSourceIdsJson",
+    "topicId", "planId", "planRevision", "planStepId",
+    "problems", "openQuestions", "followUp", "evidence",
 }
 REFERENCE_KEYS = {
     "id",
@@ -160,7 +162,7 @@ def remove_db_files(retries: int = 30) -> None:
 
 def start_server() -> None:
     global proc, log_handle
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = str(PORT)
     env["HOST"] = HOST
     env["DATABASE_URL"] = TEST_DB
@@ -379,7 +381,6 @@ def main() -> int:
     success = False
     client = Client(base=BASE)
     uid = uuid.uuid4().hex[:8]
-    username = f"导出测试用户-{uid}"
     op_attempt_b = f"op-export-attb-{uid}"
     op_attempt_a = f"op-export-atta-{uid}"
     op_reference = f"op-export-ref-{uid}"
@@ -409,7 +410,7 @@ def main() -> int:
         )
 
         # ---------- 登录与空库导出 ----------
-        login_body = client.login(username)
+        login_body = client.login()
         checker.check("创建/登录本机账号", login_body.get("ok") is True, str(login_body))
 
         status, headers, text = call_export(client)
@@ -421,8 +422,8 @@ def main() -> int:
             str(list(empty_payload.keys())),
         )
         checker.check(
-            "schemaVersion 为数字 6+（当前 7）",
-            empty_payload.get("schemaVersion") in (6, 7)
+            "schemaVersion 为数字 6+（当前 8）",
+            empty_payload.get("schemaVersion") in (6, 7, 8)
             and isinstance(empty_payload.get("schemaVersion"), int),
             repr(empty_payload.get("schemaVersion")),
         )
@@ -462,6 +463,7 @@ def main() -> int:
                 "experienceAttempts",
                 "topics",
                 "topicMembers",
+                "plans", "planVersions", "knowledgeRelations", "memories",
             },
             str(list(empty_data.keys())),
         )
@@ -828,7 +830,7 @@ def main() -> int:
 
         # ---------- 阶段回顾导出（schemaVersion=4） ----------
         stage_reviews = data.get("stageReviews")
-        checker.check("带数据导出 schemaVersion>=6", payload.get("schemaVersion") in (6, 7), repr(payload.get("schemaVersion")))
+        checker.check("带数据导出 schemaVersion>=6", payload.get("schemaVersion") in (6, 7, 8), repr(payload.get("schemaVersion")))
         checker.check("data.stageReviews 为数组", isinstance(stage_reviews, list), str(type(stage_reviews)))
         checker.check("导出只包含 1 条已保存阶段回顾", len(stage_reviews or []) == 1, str([r.get("id") for r in stage_reviews or []]))
         exported_review = next((r for r in stage_reviews or [] if r.get("id") == review_saved_id), None)

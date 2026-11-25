@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · v0.6 跨路径浏览器验收（Chrome 无头，1280×900 与 390×844）
 //
 // 前置服务：隔离服务默认 http://127.0.0.1:3115，数据库 db/v06-e2e.sqlite；
@@ -128,7 +129,7 @@ try {
   console.log('— 登录与首页初始状态');
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 30000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
 

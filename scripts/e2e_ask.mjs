@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「问我的记录」浏览器端到端验收（Chrome 无头，1280×900 与 390×844）
 //
 // 前置服务：
@@ -101,7 +102,7 @@ try {
   console.log('— 登录与模型配置');
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 30000 });
-  await fill(page, '.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
 

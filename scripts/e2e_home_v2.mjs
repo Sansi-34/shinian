@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 首页 V2.0 浏览器验收
 // 覆盖：五层信息优先级、真实数据、四种状态、CommandSearch、知识预览、离线提示、
 //       1280/1440/390 布局无横向溢出、键盘可达与减少动效。
@@ -25,9 +26,7 @@ const browser = await puppeteer.launch({
 async function login(page, name = USER) {
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
-  await page.click('.login-card input', { clickCount: 3 });
-  await page.keyboard.press('Backspace');
-  await page.type('.login-card input', name);
+  await fillWorkspaceLogin(page, name);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 20000 });
 }

@@ -1113,7 +1113,7 @@ def main():
     print("\n### 14. 导出 schemaVersion=6、data 表集合与新增 attempt 字段")
     status, payload = api("GET", "/api/export")
     c.check("导出返回 200", status == 200, str(status))
-    c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", (payload or {}).get("schemaVersion") in (6, 7) and isinstance((payload or {}).get("schemaVersion"), int), repr((payload or {}).get("schemaVersion")))
+    c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", (payload or {}).get("schemaVersion") in (6, 7, 8) and isinstance((payload or {}).get("schemaVersion"), int), repr((payload or {}).get("schemaVersion")))
     data = (payload or {}).get("data") or {}
     required_tables = {
         "captures",
@@ -1135,7 +1135,7 @@ def main():
     )
     if (payload or {}).get("schemaVersion", 0) >= 7:
         c.check(
-            "schemaVersion=7 导出包含主题表",
+            "schemaVersion=8 导出包含主题表",
             {"topics", "topicMembers"} <= set(data.keys()),
             str(list(data.keys())),
         )

@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN v0.2 · 日程安排浏览器端到端验收（真实 Chrome，桌面 1280×900 + 手机 390×844）
 //
 // 前置：独立 E2E 服务已启动（默认 http://127.0.0.1:3300）
@@ -196,7 +197,7 @@ try {
   console.log('— 登录并创建已有尝试（演示数据）');
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   await page.waitForSelector('.login-card', { timeout: 15000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
   check('登录成功并进入首页', await page.evaluate(() => !!document.querySelector('.capture-input')));

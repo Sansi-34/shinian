@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「主题页」浏览器端到端验收（QA 独立版）
 // Chrome 无头，1280×900 与 390×844；隔离服务默认 3230，假模型默认 3501。
 //
@@ -264,7 +265,7 @@ async function login(page) {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await waitForAny(page, ['.login-card', '.capture-input', '.home-page'], 30000);
   if (await page.$('.login-card')) {
-    await fill(page, '.login-card input', USER);
+    await fillWorkspaceLogin(page, USER);
     await page.click('.login-card button[type="submit"]');
   }
   await page.waitForFunction(() => location.pathname !== '/login', { timeout: 20000 });

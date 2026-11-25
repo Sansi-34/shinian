@@ -1,3 +1,4 @@
+import { browserTestOwner, fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 全链路端到端浏览器回归验收（隔离 SQLite 库 + 模拟 OpenAI 兼容流式/非流式模型服务）
 // 覆盖五条用户核心路径 + 桌面 1280×900 & 手机 390×844 双视口：
 //   ① 无 AI 拍猫全流程：直记念头 → 尝试 → 填结果 → 整理成经验 → 搜「快门」→ 引用经验再试 → 修订经验后核对采用版本
@@ -249,6 +250,7 @@ async function startAppServer() {
     cwd: ROOT,
     env: {
       ...process.env,
+      ...browserTestOwner,
       PORT: String(APP_PORT),
       HOST: '127.0.0.1',
       DATABASE_URL: DB_PATH,
@@ -352,7 +354,7 @@ try {
   // 登录隔离实例
   await page.goto(BASE + '/', { waitUntil: 'networkidle2' });
   if (await page.$('.login-card input')) {
-    await setReactValue(page, '.login-card input', '拍猫验收账号');
+    await fillWorkspaceLogin(page, '拍猫验收账号');
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'networkidle2' }).catch(() => {}),
       page.click('.login-card button[type="submit"]'),

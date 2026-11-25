@@ -1139,7 +1139,7 @@ def main():
     exported = next((r for r in export_reviews or [] if r.get("id") == legal_id), None) if isinstance(export_reviews, list) else None
     c.check(
         "导出 schemaVersion>=6（v0.6 经验/主题导出）",
-        status == 200 and export.get("schemaVersion") in (6, 7),
+        status == 200 and export.get("schemaVersion") in (6, 7, 8),
         f"{status} {export.get('schemaVersion')}",
     )
     c.check("导出 data.stageReviews 为数组", isinstance(export_reviews, list), str(type(export_reviews)))

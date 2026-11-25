@@ -7,6 +7,19 @@ import http.cookiejar
 import os
 
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3000")
+TEST_USERNAME = "workspace-regression"
+TEST_PASSWORD = "regression-fixture-password"
+TEST_OWNER_ENV = {
+    "SHINIAN_OWNER_USERNAME": TEST_USERNAME,
+    "SHINIAN_OWNER_PASSWORD": TEST_PASSWORD,
+}
+
+
+def session_credentials(username=TEST_USERNAME):
+    return {
+        "username": os.environ.get("SHINIAN_OWNER_USERNAME", username),
+        "password": os.environ.get("SHINIAN_OWNER_PASSWORD", TEST_PASSWORD),
+    }
 
 
 class Client:
@@ -51,8 +64,8 @@ class Client:
     def delete(self, path):
         return self.request("DELETE", path)
 
-    def login(self, username="测试用户"):
-        status, body = self.post("/api/session/create", {"username": username})
+    def login(self, username=TEST_USERNAME):
+        status, body = self.post("/api/session/create", session_credentials(username))
         assert status == 200, (status, body)
         return body
 

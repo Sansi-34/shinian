@@ -24,6 +24,7 @@ SERVICE = "shinian-fake-model"
 _lock = threading.Lock()
 _last_request = None
 _suggest_request_count = 0
+_last_suggestion = None
 # 用于区分多个假模型进程写同一个落盘文件；测试不能假设 count 跨进程连续。
 _SERVER_ID = f"fake-{os.getpid()}-{time.time_ns()}"
 SUGGEST_LAST_PATH = os.path.join(ROOT, "output", "fake-suggest-last.json")
@@ -562,28 +563,25 @@ def _keyword_suggestion_content(model: str, body: dict) -> str:
 
 
 def _write_suggest_last(record: dict, model: str) -> None:
-    global _suggest_request_count
+    global _suggest_request_count, _last_suggestion
     with _lock:
         _suggest_request_count += 1
-        count = _suggest_request_count
+        snapshot = {
+            "count": _suggest_request_count,
+            "serverId": _SERVER_ID,
+            "model": model,
+            "receivedAt": record.get("receivedAt"),
+            "request": {
+                "method": record.get("method"),
+                "path": record.get("path"),
+                "body": record.get("body"),
+            },
+        }
+        _last_suggestion = snapshot
     try:
         os.makedirs(os.path.dirname(SUGGEST_LAST_PATH), exist_ok=True)
         with open(SUGGEST_LAST_PATH, "w", encoding="utf-8") as fh:
-            json.dump(
-                {
-                    "count": count,
-                    "serverId": _SERVER_ID,
-                    "model": model,
-                    "receivedAt": record.get("receivedAt"),
-                    "request": {
-                        "method": record.get("method"),
-                        "path": record.get("path"),
-                        "body": record.get("body"),
-                    },
-                },
-                fh,
-                ensure_ascii=False,
-            )
+            json.dump(snapshot, fh, ensure_ascii=False)
     except OSError:
         # 输出目录不可写不影响模型响应；测试可通过 /__last 读取最后一次请求。
         pass
@@ -704,6 +702,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - 标准库接口
         if self.path == "/__health":
             self._send_json(200, {"ok": True, "service": SERVICE, "port": PORT})
+            return
+        if self.path == "/__last-suggestion":
+            with _lock:
+                current = _last_suggestion
+            self._send_json(200, current or {})
             return
         if self.path == "/__last":
             with _lock:

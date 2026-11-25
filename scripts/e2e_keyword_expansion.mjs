@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「换个说法找记录」浏览器端到端验收
 // 隔离服务默认 http://127.0.0.1:3117；fake_model_server.py 默认 3501（含 fake-suggest-keywords）。
 // 覆盖：无结果时换词面板（问题/当前词/模型/费用/不发送正文）→ fake 生成 → 勾选/编辑/移除/取消 →
@@ -149,7 +150,7 @@ try {
   console.log('— 登录、配置 fake 与种子记录');
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 30000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
   const configured = await page.evaluate(async (fake) => {

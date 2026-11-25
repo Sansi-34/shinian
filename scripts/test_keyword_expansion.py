@@ -17,6 +17,7 @@ import sys
 import time
 import traceback
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -24,7 +25,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV, session_credentials
 
 ROOT = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node") or "node"
@@ -116,7 +117,7 @@ def start_app():
             if path.exists():
                 path.unlink()
         app_started = True
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = str(port)
     env["DATABASE_URL"] = str(TEST_DB)
     env["SHINIAN_MASTER_KEY_FILE"] = str(master_key)
@@ -191,15 +192,13 @@ def suggestion_error_code(body):
     return body.get("errorCode") or body.get("error") or body.get("code")
 
 
-def last_suggest_file():
-    try:
-        return json.loads(SUGGEST_LAST.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+def last_suggestion():
+    with urllib.request.urlopen(FAKE_BASE + "/__last-suggestion", timeout=3) as response:
+        return json.load(response)
 
 
 def suggest_snapshot():
-    data = last_suggest_file()
+    data = last_suggestion()
     return {"count": int(data.get("count") or 0), "serverId": data.get("serverId")}
 
 
@@ -246,7 +245,7 @@ def main():
     start_fake()
     start_app()
     client = Client(base=BASE)
-    status, login = client.post("/api/session/create", {"username": f"关键词扩展验收-{UID}"})
+    status, login = client.post("/api/session/create", session_credentials())
     c.check("登录成功", status == 200 and login.get("ok"), f"{status} {login}")
 
     anonymous = Client(base=BASE)
@@ -297,9 +296,9 @@ def main():
             c.check("建议响应字段齐全", isinstance(suggestion.get("config"), dict) and isinstance(suggestion.get("usage"), dict) and isinstance(suggestion.get("durationMs"), int) and isinstance(suggestion.get("generatedAt"), int), str(suggestion)[:500])
             c.check("建议 usage 三项为整数", all(isinstance((suggestion.get("usage") or {}).get(k), int) for k in ("inputTokens", "outputTokens", "totalTokens")), str(suggestion.get("usage")))
             c.check("建议 terms 不超过 5 项且每项 40 字内", len(suggestion["terms"]) <= 5 and all(0 < len(t) <= 40 for t in suggestion["terms"]), str(suggestion.get("terms")))
-            last = last_suggest_file()
+            last = last_suggestion()
             c.check(
-                "fake 收到建议请求并落盘",
+                "fake 收到建议请求",
                 last.get("serverId") == before.get("serverId") and int(last.get("count") or 0) == before.get("count", 0) + 1,
                 f"{last.get('serverId')} {last.get('count')} before={before}",
             )
@@ -316,6 +315,7 @@ def main():
             # 重复 operationId
             st, replay = suggest("PWM 闪烁怎么调", ["PWM"], operation_id=op1)
             c.check("相同 operationId 回放 replayed=true", st == 200 and replay.get("replayed") is True, f"{st} {str(replay)[:300]}")
+            last = last_suggestion()
             c.check(
                 "回放不增加模型调用次数",
                 last.get("serverId") == before.get("serverId") and int(last.get("count") or 0) == before.get("count", 0) + 1,

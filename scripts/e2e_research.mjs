@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「研究一下」浏览器端到端验收（真实 Chrome，桌面 1280×900 + 手机 390×844）
 // 前置：
 //   fake_github_server.py 已启动（3510）；fake_model_server.py 已启动（3501）
@@ -133,7 +134,7 @@ try {
   console.log('— 登录并保存一个想法');
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 20000 });
   await page.type('.capture-input', CAP);

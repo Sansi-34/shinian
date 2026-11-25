@@ -33,7 +33,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3100").rstrip("/")
@@ -275,7 +275,7 @@ def independent_log_check() -> str:
         except FileNotFoundError:
             pass
 
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env.update(
         {
             "PORT": str(port),

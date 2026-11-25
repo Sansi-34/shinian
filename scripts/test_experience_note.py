@@ -24,7 +24,7 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client  # noqa: E402
+from common import Checker, Client, session_credentials  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.environ.get('SHINIAN_BASE', 'http://127.0.0.1:3110').rstrip('/')
@@ -86,7 +86,7 @@ def main():
     st_anon, _ = anonymous.get('/api/experiences')
     c.check('未登录时经验列表返回 401', st_anon == 401, st_anon)
 
-    st, login = client.post('/api/session/create', {'username': USERNAME})
+    st, login = client.post('/api/session/create', session_credentials(USERNAME))
     c.check('登录成功', st == 200 and login.get('ok'), f'{st} {login}')
 
     # ---- 前置数据：一条念头 + 两个结果不同的尝试 ----
@@ -448,7 +448,7 @@ def main():
 
     # ---- 10. 导出 ----
     st, export = client.get('/api/export')
-    c.check('导出返回 schemaVersion>=6（v0.6 经验/主题导出）', st == 200 and export.get('schemaVersion') in (6, 7), export.get('schemaVersion'))
+    c.check('导出返回 schemaVersion>=6（v0.6 经验/主题导出）', st == 200 and export.get('schemaVersion') in (6, 7, 8), export.get('schemaVersion'))
     c.check('导出包含经验三表', st == 200 and all(k in export.get('data', {}) for k in ('experienceNotes', 'experienceSources', 'experienceAttempts')), list(export.get('data', {}).keys()))
     c.check('导出 captures 带 kind', st == 200 and any(row.get('kind') == 'experience' for row in export['data']['captures']), 'kind')
 

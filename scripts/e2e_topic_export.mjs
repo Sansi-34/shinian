@@ -1,3 +1,4 @@
+import { browserTestOwner, fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 主题 Markdown ZIP 浏览器端到端验收（自启动隔离服务）
 // 运行：node scripts/e2e_topic_export.mjs
 import puppeteer from 'puppeteer-core';
@@ -55,6 +56,7 @@ function startServer() {
   if (fs.existsSync(MASTER_KEY)) fs.rmSync(MASTER_KEY, { force: true });
   const env = {
     ...process.env,
+    ...browserTestOwner,
     PORT: String(PORT),
     DATABASE_URL: DB,
     SHINIAN_MASTER_KEY_FILE: MASTER_KEY,
@@ -105,7 +107,7 @@ try {
   await page.setViewport({ width: 1280, height: 900 });
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   if (await page.$('.login-card')) {
-    await page.type('.login-card input', '主题导出E2E');
+    await fillWorkspaceLogin(page, '主题导出E2E');
     await page.click('.login-card button[type="submit"]');
     await page.waitForSelector('.capture-input', { timeout: 20000 });
   }

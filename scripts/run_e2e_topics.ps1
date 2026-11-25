@@ -1,4 +1,4 @@
-﻿# 拾念 SHINIAN · 「主题页」QA 一键隔离验收
+# 拾念 SHINIAN · 「主题页」QA 一键隔离验收
 # 启动独立服务（默认 3230 / db/topics-e2e.sqlite / db/topics-e2e-master.key）与假模型（默认 3501），
 # 运行 scripts/e2e_topics.mjs 与 scripts/test_topics_export.py，结束后只清理本脚本启动的进程。
 # 绝不触碰 3000 端口的主服务。
@@ -183,6 +183,8 @@ try {
 
   # ---- 启动隔离服务 ----
   $env:PORT = "$Port"
+  if (!$env:SHINIAN_OWNER_USERNAME) { $env:SHINIAN_OWNER_USERNAME = 'workspace-regression' }
+  if (!$env:SHINIAN_OWNER_PASSWORD) { $env:SHINIAN_OWNER_PASSWORD = 'regression-fixture-password' }
   $env:DATABASE_URL = $dbPath
   $env:SHINIAN_MASTER_KEY_FILE = $keyPath
   $env:NODE_ENV = "production"

@@ -28,7 +28,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Client, Checker
+from common import Client, Checker, TEST_OWNER_ENV
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
@@ -77,7 +77,7 @@ def start_server() -> None:
             os.remove(path)
     if os.path.exists(MASTER_KEY):
         os.remove(MASTER_KEY)
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = str(PORT)
     env["DATABASE_URL"] = TEST_DB
     env["SHINIAN_MASTER_KEY_FILE"] = MASTER_KEY
@@ -248,7 +248,7 @@ def safe_names(names) -> bool:
 
 try:
     start_server()
-    client.login("主题导出验收")
+    client.login()
     c.check("隔离服务可登录", True)
 
     # ---------- 造数：两个主题、同名/特殊字符、跨主题依据、删除来源、归档、>20 尝试、历史采用 ----------

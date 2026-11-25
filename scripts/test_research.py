@@ -602,7 +602,7 @@ def test_delete_and_export(saved_run_id, adopted_attempt_id):
     # 导出 schemaVersion 4 与新增数据
     st, res = client.get("/api/export")
     c.check("导出成功", st == 200, str(st))
-    c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", res.get("schemaVersion") in (6, 7), str(res.get("schemaVersion")))
+    c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", res.get("schemaVersion") in (6, 7, 8), str(res.get("schemaVersion")))
     data = res.get("data") or {}
     c.check("导出包含研究任务", isinstance(data.get("researchRuns"), list), str(type(data.get("researchRuns"))))
     c.check("导出包含研究资料", isinstance(data.get("researchSources"), list), str(type(data.get("researchSources"))))

@@ -252,7 +252,7 @@ c.check("删除后图谱不再有该边", all(l["id"] != f"edge:related|capture:
 # ---------- 导出 ----------
 status, payload = client.get("/api/export")
 c.check("导出 200", status == 200, f"{status}")
-c.check("导出 schemaVersion>=6", payload.get("schemaVersion") in (6, 7), repr(payload.get("schemaVersion")))
+c.check("导出 schemaVersion>=6", payload.get("schemaVersion") in (6, 7, 8), repr(payload.get("schemaVersion")))
 c.check("导出包含 captureLinks", isinstance(payload.get("data", {}).get("captureLinks"), list), str(payload.get("data", {}).keys()))
 c.check("空关联也导出为空数组", payload.get("data", {}).get("captureLinks") == [], str(payload.get("data", {}).get("captureLinks")))
 

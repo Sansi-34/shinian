@@ -20,6 +20,8 @@ $fake = $null
 $code = 1
 try {
   $env:PORT = "$Port"
+  if (!$env:SHINIAN_OWNER_USERNAME) { $env:SHINIAN_OWNER_USERNAME = 'workspace-regression' }
+  if (!$env:SHINIAN_OWNER_PASSWORD) { $env:SHINIAN_OWNER_PASSWORD = 'regression-fixture-password' }
   $env:DATABASE_URL = $db
   $env:SHINIAN_MASTER_KEY_FILE = $key
   $env:NODE_ENV = "production"

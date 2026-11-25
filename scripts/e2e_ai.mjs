@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 本轮 AI 流程浏览器端到端验收（真实 Chrome，桌面 + 手机宽度）
 // 前置：目标服务已启动（默认 http://127.0.0.1:3200），fake_model_server.py 已启动（3501）
 import puppeteer from 'puppeteer-core';
@@ -76,7 +77,7 @@ try {
   console.log('— 登录与设置页');
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   await page.waitForSelector('.login-card', { timeout: 15000 });
-  await fill(page, '.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
 

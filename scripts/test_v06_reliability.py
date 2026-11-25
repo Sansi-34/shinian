@@ -25,7 +25,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV, session_credentials
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
@@ -86,7 +86,7 @@ def start_app():
             if os.path.exists(path):
                 os.remove(path)
         app_started = True
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = str(app_port)
     env["DATABASE_URL"] = TEST_DB
     env["SHINIAN_MASTER_KEY_FILE"] = master_key
@@ -157,7 +157,7 @@ def q(path, **params):
 
 def new_client():
     cli = Client(base=BASE)
-    status, body = cli.post("/api/session/create", {"username": f"v06可靠性-{UID}"})
+    status, body = cli.post("/api/session/create", session_credentials())
     assert status == 200 and body.get("ok"), (status, body)
     return cli
 
@@ -476,7 +476,7 @@ def main():
     )
     st, export = client.get("/api/export")
     export_text = json.dumps(export, ensure_ascii=False)
-    c.check("导出 schemaVersion>=6（当前 7）", st == 200 and export.get("schemaVersion") in (6, 7), f"{st} {export.get('schemaVersion')}")
+    c.check("导出 schemaVersion>=6（当前 8）", st == 200 and export.get("schemaVersion") in (6, 7, 8), f"{st} {export.get('schemaVersion')}")
     c.check("导出不包含已删来源正文", deleted_token not in export_text, "leak")
     notes = (export.get("data") or {}).get("experienceNotes") or []
     c.check(
@@ -506,7 +506,7 @@ def main():
         f"{st} {(ask_after or {}).get('query', {}).get('status')}",
     )
     st, export_after = client.get("/api/export")
-    c.check("重启后导出 schemaVersion>=6（当前 7）", st == 200 and (export_after or {}).get("schemaVersion") in (6, 7), f"{st} {(export_after or {}).get('schemaVersion')}")
+    c.check("重启后导出 schemaVersion>=6（当前 8）", st == 200 and (export_after or {}).get("schemaVersion") in (6, 7, 8), f"{st} {(export_after or {}).get('schemaVersion')}")
 
     # ============================================================ 5. 恢复配置
     status, _ = client.delete("/api/settings/ai")

@@ -45,6 +45,12 @@ const OPTIONAL_TABLES = [
   'experience_attempts',
   'topics',
   'topic_members',
+  'workspace_owner',
+  'plans',
+  'plan_versions',
+  'plan_drafts',
+  'memories',
+  'knowledge_relations',
 ];
 
 function fail(message) {

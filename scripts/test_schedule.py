@@ -612,7 +612,7 @@ if cap9.get("id") in created_capture_ids:
 section("8. 导出 v2 与 scheduleBlocks")
 status, export = client.get("/api/export")
 c.check("导出接口返回 200", status == 200, f"{status} {str(export)[:200]}")
-c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", (export or {}).get("schemaVersion") in (6, 7), repr((export or {}).get("schemaVersion")))
+c.check("导出 schemaVersion>=6（v0.6 经验/主题导出）", (export or {}).get("schemaVersion") in (6, 7, 8), repr((export or {}).get("schemaVersion")))
 data = (export or {}).get("data") or {}
 blocks = data.get("scheduleBlocks")
 c.check("导出 data.scheduleBlocks 为数组", isinstance(blocks, list), str(type(blocks)))

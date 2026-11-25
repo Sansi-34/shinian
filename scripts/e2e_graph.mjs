@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 关联记录 + 全局/局部知识网浏览器验收
 // 真实 Chrome，桌面 1280×900 与手机 390×844；隔离库 + 独立服务。
 // 运行前：
@@ -150,7 +151,7 @@ try {
   console.log('— 登录 & 空图');
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   if (await page.$('.login-card')) {
-    await page.type('.login-card input', USER);
+    await fillWorkspaceLogin(page, USER);
     await page.click('.login-card button[type="submit"]');
     await page.waitForSelector('.capture-input', { timeout: 20000 });
   }

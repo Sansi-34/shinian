@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「沉淀一条经验」浏览器端到端验收
 // 前置：隔离服务已启动（SHINIAN_BASE，默认 http://127.0.0.1:3110）
 // 运行：$env:SHINIAN_BASE="http://127.0.0.1:3110"; node scripts/e2e_experience_note.mjs
@@ -182,7 +183,7 @@ try {
   console.log('— 登录并预置一条念头 + 两次结果不同的尝试');
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 30000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
   check('登录成功并进入首页', true);

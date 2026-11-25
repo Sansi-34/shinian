@@ -32,7 +32,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
@@ -95,7 +95,7 @@ def start_test_server():
     port = DEFAULT_PORT
     if port_open("127.0.0.1", port):
         raise RuntimeError(f"端口 {port} 已被占用；请先停止或设置 SHINIAN_TOPICS_TEST_PORT")
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = str(port)
     env["DATABASE_URL"] = TEST_DB
     env["SHINIAN_MASTER_KEY_FILE"] = master_key
@@ -284,7 +284,7 @@ def topic_revision(topic_id):
 def run():
     start_fake_server()
     start_test_server()
-    client.login(f"主题测试-{uid}")
+    client.login()
 
     # ---------------------------------------------------------------- 0. 未登录
     anonymous = Client(base=BASE)
@@ -874,7 +874,7 @@ def run():
     # ---------------------------------------------------------------- 14. 导出 schema 7
     st, export = call("GET", "/api/export")
     expect_status("导出 200", (st, export), 200)
-    check("导出 schemaVersion=7", export.get("schemaVersion") == 7, repr(export.get("schemaVersion")))
+    check("导出 schemaVersion=8", export.get("schemaVersion") == 8, repr(export.get("schemaVersion")))
     data = export.get("data") or {}
     check("导出 data.topics 存在", isinstance(data.get("topics"), list) and len(data["topics"]) >= 4, repr(len(data.get("topics") or [])))
     check("导出 data.topicMembers 存在", isinstance(data.get("topicMembers"), list) and len(data["topicMembers"]) > 0)

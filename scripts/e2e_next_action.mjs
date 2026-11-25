@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 「回顾后的下一步行动」浏览器端到端验收（真实 Chrome，桌面 1280×900 + 手机 390×844）
 //
 // 前置：独立 E2E 服务已启动（默认 http://127.0.0.1:3302，库 db/e2e-next-action.sqlite）
@@ -248,7 +249,7 @@ try {
   console.log('— 登录并预置演示数据');
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 30000 });
-  await page.type('.login-card input', USER);
+  await fillWorkspaceLogin(page, USER);
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
   check('登录成功并进入首页', await page.evaluate(() => !!document.querySelector('.capture-input')));

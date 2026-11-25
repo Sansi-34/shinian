@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 
-from common import Client, Checker
+from common import Client, Checker, TEST_OWNER_ENV
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
@@ -183,7 +183,9 @@ def start_server(name, port, db_path):
     assert os.path.abspath(db_path) != os.path.abspath(MAIN_DB)
     if port_in_use(port):
         raise RuntimeError(f"端口 {port} 已被占用，拒绝启动演练服务")
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
+    if name == "old_restored":
+        env["SHINIAN_OWNER_USERNAME"] = "旧库升级用户"
     env["PORT"] = str(port)
     env["DATABASE_URL"] = db_path
     env["NODE_ENV"] = "test"
@@ -462,7 +464,7 @@ class Writer(threading.Thread):
         self.errors = []
         self.iterations = 0
         self.client = Client(base)
-        self.client.login("并发写用户")
+        self.client.login()
 
     def run(self):
         i = 0
@@ -536,7 +538,7 @@ def main():
     print("\n### 1. 启动 3401 演练服务并写入数据")
     start_server("main", PORT_MAIN, SRC_DB)
     client = Client(BASE_MAIN)
-    body = client.login("备份演练用户")
+    body = client.login()
     c.check("3401 服务就绪并可登录", body.get("ok") is True, str(body))
 
     status, res = client.post("/api/captures", {"rawText": "PWM 低占空比时 LED 会闪 [backup-test]"})
@@ -971,7 +973,7 @@ def main():
     print("\n### 5. 启动 3402 恢复库，核对原文/状态/结果/observedAt/归档/引用快照")
     start_server("restored", PORT_RESTORED, RESTORED_DB)
     rc_client = Client(BASE_RESTORED)
-    body = rc_client.login("备份演练用户")
+    body = rc_client.login()
     c.check("3402 恢复库可登录（accounts 已恢复）", body.get("ok") is True, str(body))
 
     status, res = rc_client.get(f"/api/reviews/{review_id}")
@@ -1085,7 +1087,7 @@ def main():
     c.check(
         "恢复库导出 schemaVersion>=6、行动字段完整且经验三表存在",
         status == 200
-        and restored_export.get("schemaVersion") in (6, 7)
+        and restored_export.get("schemaVersion") in (6, 7, 8)
         and isinstance((restored_export.get("data") or {}).get("experienceNotes"), list)
         and isinstance((restored_export.get("data") or {}).get("experienceSources"), list)
         and isinstance((restored_export.get("data") or {}).get("experienceAttempts"), list)
@@ -1333,7 +1335,7 @@ def main():
     c.check("空数据库备份可恢复", rc == 0 and os.path.isfile(EMPTY_RESTORED_DB), stderr[-500:])
     start_server("empty_restored", PORT_RESTORED, EMPTY_RESTORED_DB)
     empty_client = Client(BASE_RESTORED)
-    body = empty_client.login("空库恢复用户")
+    body = empty_client.login()
     c.check("空库恢复后可登录", body.get("ok") is True, str(body))
     status, res = empty_client.get("/api/captures")
     c.check("空库恢复后无记录", status == 200 and res["captures"] == [], str(res))

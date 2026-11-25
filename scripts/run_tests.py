@@ -18,6 +18,8 @@ import time
 import urllib.error
 import urllib.request
 
+from common import TEST_OWNER_ENV
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST_DB = os.path.join(ROOT, "db", "test.sqlite")
 TEST_MASTER_KEY = os.path.join(ROOT, "db", "test-master.key")
@@ -33,7 +35,7 @@ log_handle = None
 
 def start_server():
     global proc, log_handle
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["PORT"] = PORT
     env["DATABASE_URL"] = TEST_DB
     env["SHINIAN_MASTER_KEY_FILE"] = TEST_MASTER_KEY
@@ -89,7 +91,7 @@ def stop_server():
 
 
 def run(script):
-    env = dict(os.environ)
+    env = {**os.environ, **TEST_OWNER_ENV}
     env["SHINIAN_BASE"] = BASE
     env["SHINIAN_TEST_DB"] = TEST_DB
     env["SHINIAN_TEST_LOG"] = TEST_LOG
@@ -205,7 +207,7 @@ def insert_restart_schedule():
             return json.loads(res.read().decode())
 
     try:
-        req("POST", "/api/session/create", {"username": "测试用户"})
+        req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
         caps = req("GET", "/api/captures")["captures"]
         attempt_id = None
         for cap in caps:
@@ -275,7 +277,7 @@ def find_restart_next_action():
             return json.loads(res.read().decode())
 
     try:
-        req("POST", "/api/session/create", {"username": "测试用户"})
+        req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
         reviews = (req("GET", "/api/reviews?limit=50") or {}).get("reviews") or []
         for review in reviews:
             review_id = review.get("id")
@@ -375,7 +377,7 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
         with opener.open(r, timeout=10) as res:
             return json.loads(res.read().decode())
 
-    req("POST", "/api/session/create", {"username": "测试用户"})
+    req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
     caps = req("GET", "/api/captures")
     ok = len(caps["captures"]) >= 20
     found_ref = False

@@ -1,3 +1,4 @@
+import { fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN v0.1 - 真实浏览器端到端验收（本机 Chrome 无头模式，手机宽度 390x844）
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
@@ -67,7 +68,7 @@ try {
   await page.goto(BASE, { waitUntil: 'networkidle0' });
   await page.waitForSelector('.login-card', { timeout: 10000 });
   check('首次访问进入本机登录页', true);
-  await fill(page, '.login-card input', '浏览器验收');
+  await fillWorkspaceLogin(page, '浏览器验收');
   await page.click('.login-card button[type="submit"]');
   await page.waitForSelector('.capture-input', { timeout: 15000 });
   check('登录后进入首页输入框', true);

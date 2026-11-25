@@ -34,7 +34,10 @@ const CORE_TABLES = ['captures', 'attempts', 'attempt_references', 'accounts', '
  * 后续迭代新增的表：备份中存在时校验并纳入恢复前后计数比对；
  * 旧备份缺失时不判损坏，恢复后由启动迁移补建。
  */
-const OPTIONAL_TABLES = ['stage_reviews', 'schedule_blocks'];
+const OPTIONAL_TABLES = [
+  'stage_reviews', 'schedule_blocks', 'workspace_owner', 'plans', 'plan_versions',
+  'plan_drafts', 'memories', 'knowledge_relations',
+];
 
 function usage() {
   console.error(
