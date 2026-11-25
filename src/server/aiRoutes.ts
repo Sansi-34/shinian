@@ -636,7 +636,7 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
     const rawRes = reply.raw;
     rawRes.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-store, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });

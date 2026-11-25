@@ -1,0 +1,96 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { eq, and } from 'drizzle-orm';
+import { db, sqlite } from '../db/db';
+import { attempts } from '../db/schema';
+import { checkTopic, getPlan } from './planService';
+import { assertRevision, fingerprint, operationId, page, pageInput, readReceipt, required, resourceId, revision, timeMs, WorkspaceError, writeReceipt } from './workspaceApi';
+
+const note = z.string().trim().max(4000).nullable().optional();
+const evidenceLink = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }).max(2048).refine((url) => {
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password;
+  }),
+  label: z.string().trim().min(1).max(160),
+});
+const detailFields = {
+  actionDescription: note, problems: note, openQuestions: note, followUp: note,
+  evidence: z.array(evidenceLink).max(12).optional(),
+};
+export const practiceCreate = z.strictObject({
+  ...detailFields,
+  operationId,
+  captureId: resourceId.optional(),
+  topicId: resourceId.optional(),
+  planStep: z.strictObject({ planId: resourceId, stepId: resourceId, revision }).optional(),
+  step: z.string().trim().min(1).max(500),
+  state: z.enum(['todo', 'in_progress', 'done', 'cancelled']).optional(),
+  resultText: note,
+  outcome: z.enum(['success', 'failure', 'partial', 'undetermined']).optional(),
+  observedAt: timeMs.optional(),
+}).refine((body) => (!body.outcome && body.observedAt === undefined) || Boolean(body.resultText));
+export const practiceEdit = z.strictObject({ ...detailFields, revision })
+  .refine((body) => Object.keys(body).length > 1);
+export const practiceList = z.strictObject({ ...pageInput, topicId: resourceId.optional(), planId: resourceId.optional() });
+
+export function practiceView({ evidenceJson, ...row }: typeof attempts.$inferSelect) {
+  return { ...row, evidence: (evidenceJson ? JSON.parse(evidenceJson) : []) as z.infer<typeof evidenceLink>[] };
+}
+
+function getPractice(id: string) {
+  return required(db.select().from(attempts).where(eq(attempts.id, id)).get(), 'attempt_not_found');
+}
+
+export function createPractice(input: z.infer<typeof practiceCreate>) {
+  const hash = fingerprint(input);
+  return sqlite.transaction(() => {
+    const previous = readReceipt<{ id: string }>(input.operationId, 'practice', hash);
+    if (previous) return { attempt: practiceView(getPractice(previous.id)), replayed: true };
+    checkTopic(input.topicId ?? null);
+    if (input.captureId) {
+      required(sqlite.prepare('SELECT 1 FROM captures WHERE id = ?').get(input.captureId), 'capture_not_found');
+    }
+    if (input.planStep) {
+      const plan = getPlan(input.planStep.planId);
+      assertRevision(plan.revision, input.planStep.revision);
+      if (!plan.content.steps.some(({ id }) => id === input.planStep?.stepId)) {
+        throw new WorkspaceError(404, 'plan_step_not_found');
+      }
+    }
+    const id = randomUUID();
+    const now = Date.now();
+    const row = db.insert(attempts).values({
+      id, captureId: input.captureId, topicId: input.topicId,
+      planId: input.planStep?.planId, planRevision: input.planStep?.revision, planStepId: input.planStep?.stepId,
+      step: input.step, resultText: input.resultText, state: input.state, outcome: input.outcome,
+      observedAt: input.resultText ? (input.observedAt ?? now) : null,
+      actionDescription: input.actionDescription, problems: input.problems,
+      openQuestions: input.openQuestions, followUp: input.followUp,
+      evidenceJson: input.evidence ? JSON.stringify(input.evidence) : null, createdAt: now, updatedAt: now,
+    }).returning().get();
+    writeReceipt(input.operationId, 'practice', hash, { id });
+    return { attempt: practiceView(row), replayed: false };
+  }).immediate();
+}
+
+export function listPractices({ planId, topicId, limit = 20, offset = 0 }: z.infer<typeof practiceList>) {
+  const rows = sqlite.prepare(`
+    SELECT a.id FROM attempts a
+    WHERE (? IS NULL OR a.plan_id = ?)
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM workspace_node_topics t WHERE t.topic_id = ? AND t.ref = 'attempt:' || a.id))
+    ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?
+  `).all(planId ?? null, planId ?? null, topicId ?? null, topicId ?? null, limit + 1, offset) as { id: string }[];
+  return page(rows.map(({ id }) => practiceView(getPractice(id))), limit, offset);
+}
+
+export function editPractice(id: string, { revision: expected, evidence, ...fields }: z.infer<typeof practiceEdit>) {
+  return sqlite.transaction(() => {
+    const current = getPractice(id);
+    assertRevision(current.revision, expected);
+    return practiceView(db.update(attempts).set({
+      ...fields, evidenceJson: evidence === undefined ? undefined : JSON.stringify(evidence),
+      revision: expected + 1, updatedAt: Date.now(),
+    }).where(and(eq(attempts.id, id), eq(attempts.revision, expected))).returning().get());
+  }).immediate();
+}

@@ -48,6 +48,8 @@ export class TopicHttpError extends Error {
 type TopicRow = {
   id: string;
   title: string;
+  description: string | null;
+  category: string | null;
   exploringQuestion: string | null;
   continueNote: string | null;
   nextAttemptId: string | null;
@@ -223,11 +225,16 @@ function parseTitle(raw: unknown, field = 'title'): string {
   return value;
 }
 
-function parseOptionalText(raw: unknown, field: 'exploringQuestion' | 'continueNote'): string | null {
+function parseOptionalText(raw: unknown, field: 'exploringQuestion' | 'continueNote' | 'description' | 'category'): string | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'string') {
     throw new TopicHttpError(400, {
-      error: field === 'exploringQuestion' ? 'invalid_exploring_question' : 'invalid_continue_note',
+      error: {
+        exploringQuestion: 'invalid_exploring_question',
+        continueNote: 'invalid_continue_note',
+        description: 'invalid_description',
+        category: 'invalid_category',
+      }[field],
       field,
       message: '说明文字必须是不超过 1000 个字符的字符串。',
     });
@@ -235,7 +242,12 @@ function parseOptionalText(raw: unknown, field: 'exploringQuestion' | 'continueN
   const value = raw.trim();
   if (value.length > TOPIC_TEXT_MAX) {
     throw new TopicHttpError(400, {
-      error: field === 'exploringQuestion' ? 'invalid_exploring_question' : 'invalid_continue_note',
+      error: {
+        exploringQuestion: 'invalid_exploring_question',
+        continueNote: 'invalid_continue_note',
+        description: 'invalid_description',
+        category: 'invalid_category',
+      }[field],
       field,
       message: '说明文字不能超过 1000 个字符。',
     });
@@ -348,7 +360,7 @@ function writeReceipt(operationId: string, targetType: string, fingerprint: stri
 }
 
 // ---------------------------------------------------------------- 读取基础行
-const TOPIC_COLUMNS = `id, title, exploring_question AS exploringQuestion,
+const TOPIC_COLUMNS = `id, title, description, category, exploring_question AS exploringQuestion,
   continue_note AS continueNote, next_attempt_id AS nextAttemptId,
   next_attempt_cleared_reason AS nextAttemptClearedReason, revision,
   archived_at AS archivedAt, created_at AS createdAt, updated_at AS updatedAt`;
@@ -535,8 +547,7 @@ function buildTopicSummary(topicId: string, clearInvalidNext: boolean): TopicSum
     .prepare(
       `SELECT COUNT(*) AS attemptCount, MAX(COALESCE(a.observed_at, a.created_at)) AS latestAttemptAt
          FROM attempts a
-         JOIN topic_members m ON m.capture_id = a.capture_id
-        WHERE m.topic_id = ? AND m.member_kind = 'thought'`
+        WHERE EXISTS (SELECT 1 FROM workspace_node_topics t WHERE t.topic_id = ? AND t.ref = 'attempt:' || a.id)`
     )
     .get(topicId) as { attemptCount: number; latestAttemptAt: number | null };
   let nextAttempt: TopicNextAttempt | null = null;
@@ -566,6 +577,8 @@ function buildTopicSummary(topicId: string, clearInvalidNext: boolean): TopicSum
     id: row.id,
     title: row.title,
     name: row.title,
+    description: row.description,
+    category: row.category,
     exploringQuestion: row.exploringQuestion,
     continueNote: row.continueNote,
     archived: row.archivedAt !== null,
@@ -640,6 +653,8 @@ export function createTopic(input: Record<string, unknown>): {
   const title = parseTitle(input.title ?? input.name, input.title === undefined ? 'name' : 'title');
   const exploringQuestion = parseOptionalText(input.exploringQuestion, 'exploringQuestion');
   const continueNote = parseOptionalText(input.continueNote, 'continueNote');
+  const description = parseOptionalText(input.description, 'description');
+  const category = parseOptionalText(input.category, 'category');
   const captureIds = parseCaptureIds(input.captureIds, false);
   const operationId = parseOperationId(input.operationId, true)!;
   let nextAttemptId: string | null = null;
@@ -653,6 +668,8 @@ export function createTopic(input: Record<string, unknown>): {
     JSON.stringify({
       op: 'topic_create',
       title,
+      ...(description ? { description } : {}),
+      ...(category ? { category } : {}),
       exploringQuestion,
       continueNote,
       captureIds,
@@ -685,10 +702,10 @@ export function createTopic(input: Record<string, unknown>): {
       .prepare(
         `INSERT INTO topics
            (id, title, exploring_question, continue_note, next_attempt_id, next_attempt_cleared_reason,
-            revision, archived_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, ?)`
+            revision, archived_at, created_at, updated_at, description, category)
+         VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, ?, ?, ?)`
       )
-      .run(topicId, title, exploringQuestion, continueNote, nextAttemptId, t, t);
+      .run(topicId, title, exploringQuestion, continueNote, nextAttemptId, t, t, description, category);
     const insertMember = sqlite.prepare(
       `INSERT INTO topic_members (id, topic_id, capture_id, member_kind, created_at)
        VALUES (?, ?, ?, ?, ?)`
@@ -802,6 +819,8 @@ export function updateTopic(topicId: string, input: Record<string, unknown>): {
   const title = hasTitle ? parseTitle(input.title ?? input.name, input.title === undefined ? 'name' : 'title') : null;
   const exploringQuestion = hasQuestion ? parseOptionalText(input.exploringQuestion, 'exploringQuestion') : null;
   const continueNote = hasNote ? parseOptionalText(input.continueNote, 'continueNote') : null;
+  const description = input.description === undefined ? undefined : parseOptionalText(input.description, 'description');
+  const category = input.category === undefined ? undefined : parseOptionalText(input.category, 'category');
   const fingerprint = sha256(
     JSON.stringify({
       op: 'topic_update',
@@ -813,6 +832,8 @@ export function updateTopic(topicId: string, input: Record<string, unknown>): {
       exploringQuestion,
       hasNote,
       continueNote,
+      description,
+      category,
     })
   );
   const existingReceipt = readReceipt(operationId);
@@ -847,6 +868,14 @@ export function updateTopic(topicId: string, input: Record<string, unknown>): {
     if (hasNote) {
       sets.push('continue_note = ?');
       values.push(continueNote);
+    }
+    if (description !== undefined) {
+      sets.push('description = ?');
+      values.push(description);
+    }
+    if (category !== undefined) {
+      sets.push('category = ?');
+      values.push(category);
     }
     sets.push('revision = revision + 1', 'updated_at = ?');
     values.push(t);
@@ -1271,8 +1300,7 @@ export function listTopicAttempts(
   const decoded = decodeCursor(typeof options.cursor === 'string' ? options.cursor : null);
   const offset = decoded ?? clampOffset(options.offset);
   const conditions = [
-    'm.topic_id = ?',
-    "m.member_kind = 'thought'",
+    "EXISTS (SELECT 1 FROM workspace_node_topics t WHERE t.topic_id = ? AND t.ref = 'attempt:' || a.id)",
   ];
   const params: unknown[] = [topicId];
   if (state === 'recorded') {
@@ -1287,20 +1315,18 @@ export function listTopicAttempts(
     sqlite
       .prepare(
         `SELECT COUNT(*) AS c FROM attempts a
-           JOIN topic_members m ON m.capture_id = a.capture_id
           WHERE ${whereSql}`
       )
       .get(...params) as { c: number }
   ).c;
   const rows = sqlite
     .prepare(
-      `SELECT a.id, a.capture_id AS captureId, c.raw_text AS captureText, a.step, a.state,
+      `SELECT a.id, a.capture_id AS captureId, coalesce(c.raw_text, '') AS captureText, a.step, a.state,
               a.result_text AS resultText, a.outcome, a.observed_at AS observedAt,
               a.created_at AS createdAt, a.updated_at AS updatedAt, a.revision,
               c.archived_at AS captureArchivedAt
          FROM attempts a
-         JOIN topic_members m ON m.capture_id = a.capture_id
-         JOIN captures c ON c.id = a.capture_id
+         LEFT JOIN captures c ON c.id = a.capture_id
         WHERE ${whereSql}
         ORDER BY COALESCE(a.observed_at, a.created_at) DESC, a.created_at DESC, a.id DESC
         LIMIT ? OFFSET ?`

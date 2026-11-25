@@ -1,0 +1,324 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
+import { z } from 'zod';
+import { sqlite } from '../db/db';
+import { draftFromAttempt, ExperienceHttpError } from './experienceService';
+import { createTopic, TopicHttpError } from './topicService';
+import * as plans from './planService';
+import * as knowledge from './knowledgeService';
+import * as ai from './workspaceAi';
+import * as practice from './practiceService';
+import { empty, idParams, resourceId, revision, route, timeMs, WorkspaceError } from './workspaceApi';
+
+const id = (req: FastifyRequest) => idParams.parse(req.params).id;
+
+function responseSignal(reply: FastifyReply): AbortSignal {
+  const controller = new AbortController();
+  const response = reply.raw;
+  if (response.destroyed) controller.abort();
+  else response.once('close', () => {
+    if (!response.writableEnded) controller.abort();
+  });
+  return controller.signal;
+}
+const relationId = z.strictObject({ id: z.string().regex(/^[a-zA-Z0-9_:-]{1,220}$/) });
+const topicFromCapture = z.strictObject({
+  title: z.string().trim().min(1).max(120),
+  exploringQuestion: z.string().trim().max(1000).optional(),
+  continueNote: z.string().trim().max(1000).optional(),
+  description: z.string().trim().max(1000).optional(),
+  category: z.string().trim().max(1000).optional(),
+  operationId: z.string().trim().min(1).max(200),
+});
+const dates = { createdAt: timeMs, updatedAt: timeMs };
+const history = z.object({
+  topicId: resourceId.nullable(), revision, status: plans.planStatus, createdAt: timeMs, content: plans.planContent,
+});
+const plan = history.extend({ id: resourceId, updatedAt: timeMs });
+const draft = z.object({
+  id: resourceId, targetPlanId: resourceId.nullable(), targetRevision: revision.nullable(),
+  topicId: resourceId.nullable(), status: z.enum(['pending', 'deferred', 'accepted', 'rejected', 'expired']),
+  content: plans.planContent, revision, acceptedPlanId: resourceId.nullable(),
+  acceptedPlanRevision: revision.nullable(), ...dates, expiresAt: timeMs,
+});
+const memory = z.object({ ...knowledge.memoryCreate.shape, id: resourceId, enabled: z.boolean(), revision, ...dates });
+const relation = z.object({
+  id: z.string(), sourceRef: knowledge.nodeRef, targetRef: knowledge.nodeRef,
+  type: z.string(), origin: z.enum(['user', 'system', 'ai']), basis: z.string(),
+  status: z.enum(['pending', 'confirmed', 'rejected']), revision, ...dates,
+});
+const reference = z.object({
+  ref: ai.contextRef, title: z.string(), excerpt: z.string(), revision, href: z.string().nullable(),
+  basis: z.enum(['record', 'model_inference', 'model_observation', 'user_confirmed']), sourceRef: knowledge.nodeRef.optional(),
+});
+const attempt = z.object({
+  id: resourceId, captureId: resourceId.nullable(), topicId: resourceId.nullable(), planId: resourceId.nullable(),
+  planStepId: resourceId.nullable(), planRevision: revision.nullable(), step: z.string(),
+  state: z.enum(['todo', 'in_progress', 'done', 'cancelled']), revision, ...dates,
+  resultText: z.string().nullable(), outcome: z.string().nullable(), observedAt: timeMs.nullable(),
+  actionDescription: z.string().nullable(), problems: z.string().nullable(),
+  openQuestions: z.string().nullable(), followUp: z.string().nullable(),
+  sourceUrl: z.string().nullable(), origin: z.string(), estimatedMinutes: z.number().nullable(),
+  sourceReviewId: z.string().nullable(), sourceExperienceIndex: z.number().nullable(),
+  sourceAttemptId: z.string().nullable(), sourceAttemptRevision: z.number().nullable(),
+  sourceResearchId: z.string().nullable(), sourceResearchExperimentIndex: z.number().nullable(),
+  researchSuggestedJson: z.string().nullable(), researchSourceIdsJson: z.string().nullable(),
+  evidence: z.array(z.object({ label: z.string(), url: z.url() })),
+});
+const paged = (item: z.ZodType) => z.object({
+  items: z.array(item), limit: z.number().int(), offset: z.number().int(), nextOffset: z.number().int().nullable(),
+});
+const replayed = z.boolean();
+const planCommand = z.object({ plan, replayed });
+const draftCommand = z.object({ draft, plan: plan.nullable(), replayed });
+const ok = z.object({ ok: z.literal(true) });
+const problem = z.looseObject({ error: z.string() });
+
+function jsonSchema(type: z.ZodType) {
+  const { $schema: _, ...schema } = z.toJSONSchema(type, { io: 'input', unrepresentable: 'any' });
+  return schema;
+}
+
+export function registerWorkspaceRoutes(app: FastifyInstance) {
+  const paths: Record<string, Record<string, unknown>> = {};
+  const bind = (
+    method: HTTPMethods, path: string, summary: string,
+    contract: {
+      body?: z.ZodType; params?: z.ZodObject; query?: z.ZodObject; result: z.ZodType; creates?: boolean;
+      errors?: Record<string, string>;
+    },
+    handler: (request: FastifyRequest, reply: FastifyReply) => unknown,
+  ) => {
+    const url = path.replace(/:([a-zA-Z]+)/g, '{$1}');
+    const params = contract.params ?? (path.includes(':id') ? idParams : empty);
+    const json = (schema: z.ZodType) => ({ 'application/json': { schema: jsonSchema(schema) } });
+    const parametersFor = (type: z.ZodObject, location: 'query' | 'path') =>
+      Object.entries(type.shape as Record<string, z.ZodType>).map(([name, schema]) => ({
+        name, in: location, required: location === 'path' || !schema.isOptional(), schema: jsonSchema(schema),
+      }));
+    const errors = { '400': 'Invalid request', '401': 'Session required', '403': 'Host or origin rejected',
+      '404': 'Resource missing', '409': 'Conflict or AI configuration required', '500': 'Internal failure', ...contract.errors };
+    (paths[url] ??= {})[method.toLowerCase()] = {
+      summary,
+      parameters: [...parametersFor(params, 'path'), ...parametersFor(contract.query ?? empty, 'query')],
+      ...(contract.body ? { requestBody: { required: true, content: json(contract.body) } } : {}),
+      responses: {
+        '200': { description: 'Success', content: json(contract.result) },
+        ...(contract.creates ? { '201': { description: 'Created', content: json(contract.result) } } : {}),
+        ...Object.fromEntries(Object.entries(errors).map(([code, description]) =>
+          [code, { description, content: json(problem) }])),
+      },
+    };
+    route(app, method, path, handler);
+  };
+
+  bind('GET', '/api/plans', 'List plans', { query: plans.planList, result: paged(plan) },
+    (req) => plans.listPlans(plans.planList.parse(req.query)));
+  bind('POST', '/api/plans', 'Create a manual plan', { body: plans.planCreate, result: planCommand, creates: true },
+    (req, reply) => {
+      const result = plans.createPlan(plans.planCreate.parse(req.body));
+      return reply.code(result.replayed ? 200 : 201).send(result);
+    });
+  bind('GET', '/api/plans/:id', 'Get the current plan', { result: z.object({ plan }) },
+    (req) => ({ plan: plans.getPlan(id(req)) }));
+  bind('PATCH', '/api/plans/:id', 'Save a new plan revision', { body: plans.planEdit, result: planCommand },
+    (req) => plans.editPlan(id(req), plans.planEdit.parse(req.body)));
+  bind('POST', '/api/plans/:id/transition', 'Change plan status', { body: plans.planTransition, result: planCommand },
+    (req) => plans.transitionPlan(id(req), plans.planTransition.parse(req.body)));
+  bind('DELETE', '/api/plans/:id', 'Delete a plan and its versions', { body: plans.revisionOnly, result: ok },
+    (req) => {
+      plans.deletePlan(id(req), plans.revisionOnly.parse(req.body).revision);
+      return { ok: true };
+    });
+  bind('GET', '/api/plans/:id/versions', 'List plan revisions', { query: plans.historyList, result: paged(history) },
+    (req) => plans.listPlanHistory(id(req), plans.historyList.parse(req.query)));
+
+  const providerErrors = { '502': 'Model request failed or returned invalid output', '504': 'Provider timed out' };
+  bind('POST', '/api/ai/plan-drafts', 'Generate a plan proposal', {
+    body: ai.planDraftInput, result: z.object({ draft, replayed }), creates: true, errors: providerErrors,
+  }, async (req, reply) => {
+    const result = await ai.generatePlanDraft(req.session.accountId!, ai.planDraftInput.parse(req.body), responseSignal(reply));
+    return reply.code(result.replayed ? 200 : 201).send(result);
+  });
+  bind('GET', '/api/plan-drafts', 'List plan proposals', { query: plans.draftList, result: paged(draft) },
+    (req) => plans.listDrafts(plans.draftList.parse(req.query)));
+  bind('GET', '/api/plan-drafts/:id', 'Get a plan proposal', { result: z.object({ draft }) },
+    (req) => ({ draft: plans.getDraft(id(req)) }));
+  bind('PATCH', '/api/plan-drafts/:id', 'Edit proposed content', { body: plans.draftEdit, result: z.object({ draft }) },
+    (req) => ({ draft: plans.editDraft(id(req), plans.draftEdit.parse(req.body)) }));
+  bind('DELETE', '/api/plan-drafts/:id', 'Delete a plan proposal', { body: plans.revisionOnly, result: ok },
+    (req) => {
+      plans.deleteDraft(id(req), plans.revisionOnly.parse(req.body).revision);
+      return { ok: true };
+    });
+  bind('POST', '/api/plan-drafts/:id/accept', 'Confirm exactly the submitted plan content',
+    { body: plans.draftAccept, result: draftCommand },
+    (req) => plans.decideDraft(id(req), 'accepted', plans.draftAccept.parse(req.body)));
+  for (const [action, status] of [['defer', 'deferred'], ['reject', 'rejected']] as const) {
+    bind('POST', `/api/plan-drafts/:id/${action}`, `Set proposal status to ${status}`,
+      { body: plans.draftDecision, result: draftCommand },
+      (req) => plans.decideDraft(id(req), status, plans.draftDecision.parse(req.body)));
+  }
+
+  bind('GET', '/api/attempts', 'List practice records', { query: practice.practiceList, result: paged(attempt) },
+    (req) => practice.listPractices(practice.practiceList.parse(req.query)));
+  bind('POST', '/api/attempts', 'Record independent or linked practice',
+    { body: practice.practiceCreate, result: z.object({ attempt, replayed }), creates: true },
+    (req, reply) => {
+      const result = practice.createPractice(practice.practiceCreate.parse(req.body));
+      return reply.code(result.replayed ? 200 : 201).send(result);
+    });
+  bind('PATCH', '/api/attempts/:id/details', 'Edit practice notes and evidence links', {
+    body: practice.practiceEdit, result: z.object({ attempt }),
+  }, (req) => ({ attempt: practice.editPractice(id(req), practice.practiceEdit.parse(req.body)) }));
+
+  bind('GET', '/api/memories', 'List personal memories', { query: knowledge.memoryList, result: paged(memory) },
+    (req) => knowledge.listMemories(knowledge.memoryList.parse(req.query)));
+  bind('POST', '/api/memories', 'Record a user-confirmed memory', { body: knowledge.memoryCreate, result: z.object({ memory }), creates: true },
+    (req, reply) => reply.code(201).send({ memory: knowledge.createMemory(knowledge.memoryCreate.parse(req.body)) }));
+  bind('GET', '/api/memories/:id', 'Get a memory', { result: z.object({ memory }) },
+    (req) => ({ memory: knowledge.getMemory(id(req)) }));
+  bind('PATCH', '/api/memories/:id', 'Edit or enable a memory', { body: knowledge.memoryEdit, result: z.object({ memory }) },
+    (req) => ({ memory: knowledge.editMemory(id(req), knowledge.memoryEdit.parse(req.body)) }));
+  bind('DELETE', '/api/memories/:id', 'Delete a memory', { body: knowledge.deleteRevision, result: ok },
+    (req) => {
+      knowledge.deleteMemory(id(req), knowledge.deleteRevision.parse(req.body).revision);
+      return { ok: true };
+    });
+
+  bind('GET', '/api/knowledge-relations', 'Query real and proposed relations', {
+    query: knowledge.relationList, result: paged(relation).extend({ focus: reference.nullable(), nodes: z.array(reference) }),
+  }, (req) => knowledge.listRelations(knowledge.relationList.parse(req.query)));
+  bind('GET', '/api/knowledge-relations/:id', 'Get relation provenance', { params: relationId, result: z.object({ relation }) },
+    (req) => ({ relation: knowledge.getRelation(relationId.parse(req.params).id) }));
+  bind('POST', '/api/knowledge-relations', 'Confirm a manual relation', {
+    body: knowledge.relationCreate, result: z.object({ relation }), creates: true,
+  }, (req, reply) => reply.code(201).send({ relation: knowledge.createRelation(knowledge.relationCreate.parse(req.body), 'user') }));
+  bind('PATCH', '/api/knowledge-relations/:id', 'Edit, accept or reject a relation', {
+    params: relationId, body: knowledge.relationEdit, result: z.object({ relation }),
+  }, (req) => ({ relation: knowledge.editRelation(relationId.parse(req.params).id, knowledge.relationEdit.parse(req.body)) }));
+  bind('DELETE', '/api/knowledge-relations/:id', 'Delete a semantic relation', {
+    params: relationId, body: knowledge.deleteRevision, result: ok,
+  }, (req) => {
+    knowledge.deleteRelation(relationId.parse(req.params).id, knowledge.deleteRevision.parse(req.body).revision);
+    return { ok: true };
+  });
+  bind('POST', '/api/ai/knowledge-relations', 'Suggest a semantic relation', {
+    body: ai.relationSuggestion, result: z.object({ relation: relation.nullable() }), errors: providerErrors,
+  }, async (req, reply) => ({ relation: await ai.suggestRelation(req.session.accountId!, ai.relationSuggestion.parse(req.body), responseSignal(reply)) }));
+
+  bind('POST', '/api/ai/intent', 'Suggest a mode without calling a model', {
+    body: ai.intentInput, result: z.object({
+      mode: z.enum(['capture', 'discuss', 'explore', 'plan', 'recall', 'review']), requiresChoice: z.boolean(),
+    }),
+  }, (req) => ai.routeIntent(ai.intentInput.parse(req.body)));
+  bind('GET', '/api/ai/recall', 'Find local evidence before choosing what to send', {
+    query: ai.recallSearch, result: z.object({ records: z.array(reference) }),
+  }, (req) => ai.searchRecall(ai.recallSearch.parse(req.query)));
+  bind('POST', '/api/ai/respond', 'Respond with selected evidence', {
+    body: ai.conversationInput,
+    result: z.object({ answer: z.string(), citations: z.array(reference), status: z.enum(['answered', 'no_evidence']) }),
+    errors: providerErrors,
+  }, (req, reply) => ai.answerWithContext(req.session.accountId!, ai.conversationInput.parse(req.body), responseSignal(reply)));
+  bind('POST', '/api/captures/:id/organize-draft', 'Suggest an edited version of a capture', {
+    result: z.object({ draft: ai.captureDraftOutput, source: reference }), errors: providerErrors,
+  }, async (req, reply) => {
+    const source = knowledge.getNode(`capture:${id(req)}`, 4000);
+    const draft = await ai.summarizeRecord(req.session.accountId!, source, ai.captureDraftOutput,
+      '根据来源整理念头。输出 title、organizedText 和 questions 数组；保留原意，不添加未提供的事实。', responseSignal(reply), 4000);
+    return { draft, source };
+  });
+  bind('POST', '/api/attempts/:id/experience-draft', 'Draft a summary of recorded practice', {
+    result: z.object({ draft: ai.experienceDraftOutput, source: reference, confirmation: z.object({
+      originKind: z.literal('attempt'), originAttemptId: resourceId, contextCaptureId: resourceId.nullable(), expectedSourceRevision: revision,
+      sourceKeys: z.array(knowledge.nodeRef), by: z.literal('model'), modelBasis: z.enum(['observation', 'inference']),
+    }) }),
+    errors: providerErrors,
+  }, async (req, reply) => {
+    const attemptId = id(req);
+    let basis;
+    try {
+      basis = draftFromAttempt(attemptId);
+    } catch (error) {
+      if (error instanceof ExperienceHttpError) throw new WorkspaceError(error.status, String(error.body.error));
+      throw error;
+    }
+    const source = knowledge.getNode(`attempt:${attemptId}`);
+    const draft = await ai.summarizeRecord(req.session.accountId!, source, ai.experienceDraftOutput,
+      '根据实际完成的实践和记录的结果总结经验。输出 title、understanding、conditions、limitations、modelBasis（observation 或 inference）。不得虚构成果。', responseSignal(reply));
+    return { draft, source, confirmation: {
+      originKind: basis.originKind, originAttemptId: attemptId, contextCaptureId: basis.contextCaptureId,
+      sourceKeys: [source.ref], by: 'model', modelBasis: draft.modelBasis, expectedSourceRevision: source.revision,
+    } };
+  });
+  bind('POST', '/api/captures/:id/topic', 'Create a topic containing the original capture', {
+    body: topicFromCapture,
+    result: z.looseObject({ topic: z.looseObject({ id: resourceId, title: z.string(), revision }), replayed }), creates: true,
+  }, (req, reply) => {
+    const captureId = id(req);
+    const fields = topicFromCapture.parse(req.body);
+    try {
+      const result = sqlite.transaction(() => {
+        knowledge.getNode(`capture:${captureId}`);
+        return createTopic({ ...fields, captureIds: [captureId] });
+      }).immediate();
+      return reply.code(result.status).send(result.body);
+    } catch (error) {
+      if (error instanceof TopicHttpError) return reply.code(error.status).send(error.body);
+      throw error;
+    }
+  });
+
+  const sessionSuccess = z.object({ ok: z.literal(true), accountId: z.string(), username: z.string() });
+  const json = (type: z.ZodType) => ({ 'application/json': { schema: jsonSchema(type) } });
+  paths['/api/session/create'] = { post: {
+    summary: 'Authenticate the workspace owner', security: [],
+    requestBody: { required: true, content: json(z.object({
+      username: z.string().min(1).max(120), password: z.string().min(12).max(256),
+    })) },
+    responses: {
+      200: { description: 'Authenticated', content: json(sessionSuccess), headers: {
+        'Set-Cookie': { schema: { type: 'string' }, description: 'Workspace session cookie' },
+      } },
+      ...Object.fromEntries(Object.entries({
+        400: 'Invalid credential input', 401: 'Invalid credentials', 403: 'Host or origin rejected',
+        429: 'Too many attempts', 503: 'Workspace owner setup required',
+      }).map(([status, description]) => [status, { description, content: json(problem) }])),
+    },
+  } };
+  paths['/api/session/check'] = { get: {
+    summary: 'Check session', responses: { 200: { description: 'Authenticated', content: json(sessionSuccess) },
+      401: { description: 'Session required', content: json(problem) } },
+  } };
+  paths['/api/session/destroy'] = { post: {
+    summary: 'Revoke the current session', responses: { 200: { description: 'Revoked', content: json(ok) },
+      401: { description: 'Session required', content: json(problem) } },
+  } };
+  paths['/api/ai/assist-capture/stream'] = { post: {
+    summary: 'Stream an assist-capture reply using server-sent events',
+    requestBody: { required: true, content: json(z.object({
+      message: z.string().min(1).max(4000),
+      history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() })).optional(),
+    })) },
+    responses: {
+      200: { description: 'SSE events in order: start, zero or more delta, then done or error',
+        content: { 'text/event-stream': { schema: { type: 'string' } } },
+        'x-sse-events': {
+          start: { modelId: 'string', configName: 'string' }, delta: { text: 'string' },
+          done: { reply: 'string', draft: 'object|null', modelId: 'string', configName: 'string', usage: 'object|null', durationMs: 'number' },
+          error: { error: 'string', message: 'string' },
+        },
+      },
+      400: { description: 'Invalid message', content: json(problem) },
+      401: { description: 'Session required', content: json(problem) },
+      409: { description: 'AI unavailable', content: json(problem) },
+    },
+  } };
+
+  app.get('/api/openapi.json', () => ({
+    openapi: '3.1.0',
+    info: { title: '拾念 SHINIAN Workspace API', version: '1.0.0' },
+    components: { securitySchemes: { workspaceSession: { type: 'apiKey', in: 'cookie', name: 'shinian_sid' } } },
+    security: [{ workspaceSession: [] }],
+    paths,
+  }));
+}

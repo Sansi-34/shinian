@@ -88,7 +88,7 @@ type CaptureRow = {
 
 type AttemptRow = {
   id: string;
-  captureId: string;
+  captureId: string | null;
   step: string;
   state: string;
   outcome: string | null;
@@ -224,7 +224,7 @@ function buildGraph(includeArchived: boolean, captureLimit: number | null): Grap
   const nodeIdByCapture = new Map(
     captures.map((c) => [c.id, c.kind === 'experience' ? `experience:${c.id}` : `capture:${c.id}`])
   );
-  if (captureIds.size === 0) {
+  if (captureIds.size === 0 && !sqlite.prepare('SELECT 1 FROM attempts WHERE capture_id IS NULL LIMIT 1').get()) {
     return {
       stats: {
         captures: 0,
@@ -268,7 +268,7 @@ function buildGraph(includeArchived: boolean, captureLimit: number | null): Grap
           ORDER BY created_at DESC, id DESC`
       )
       .all() as AttemptRow[]
-  ).filter((a) => thoughtIds.has(a.captureId));
+  ).filter((a) => a.captureId === null || thoughtIds.has(a.captureId));
   const attemptIds = new Set(attempts.map((a) => a.id));
 
   const research = (
@@ -360,10 +360,10 @@ function buildGraph(includeArchived: boolean, captureLimit: number | null): Grap
       detail: a.actionDescription || a.step,
       createdAt: a.createdAt,
       state: a.state,
-      archived: captureArchivedById.get(a.captureId) ?? false,
+      archived: a.captureId ? captureArchivedById.get(a.captureId) ?? false : false,
       href: `/attempt/${a.id}`,
       captureId: a.captureId,
-      captureLabel: captureLabelById.get(a.captureId) ?? null,
+      captureLabel: a.captureId ? captureLabelById.get(a.captureId) ?? null : null,
       resultText: a.resultText,
       observedAt: a.observedAt,
       outcome: a.outcome,
@@ -444,8 +444,13 @@ function buildGraph(includeArchived: boolean, captureLimit: number | null): Grap
     nodeMap.get(target)!.degree += 1;
   };
 
-  for (const a of attempts) addLink(`capture:${a.captureId}`, `attempt:${a.id}`, 'contains', '包含尝试');
+  for (const a of attempts) if (a.captureId) addLink(`capture:${a.captureId}`, `attempt:${a.id}`, 'contains', '包含尝试');
   for (const r of research) addLink(`capture:${r.captureId}`, `research:${r.id}`, 'researches', '发起研究');
+
+  const semantic = sqlite.prepare(`SELECT source_ref AS source, target_ref AS target, relation_type AS type
+    FROM knowledge_relations WHERE status = 'confirmed'`).all() as { source: string; target: string; type: string }[];
+  const semanticLabels: Record<string, string> = { related: '知识关联', supports: '支持', contradicts: '矛盾', depends_on: '依赖' };
+  for (const link of semantic) addLink(link.source, link.target, 'related', semanticLabels[link.type]);
 
   const refs = sqlite
     .prepare(

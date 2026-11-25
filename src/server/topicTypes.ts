@@ -53,6 +53,8 @@ export type TopicSummary = {
   title: string;
   /** 兼容前端既有 `name` 字段；与 title 相同。 */
   name: string;
+  description: string | null;
+  category: string | null;
   exploringQuestion: string | null;
   continueNote: string | null;
   archived: boolean;

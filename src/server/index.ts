@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db, sqlite } from '../db/db';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
+import { practiceView } from './practiceService';
+import { registerWorkspaceRoutes } from './workspaceRoutes';
+import { getWorkspaceExportRows } from './workspaceExport';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
 const ATTEMPT_STEP_MAX = 500;
@@ -102,6 +105,10 @@ import { getCaptureResearchCount, getResearchExportRows } from './researchServic
 import {
   SESSION_COOKIE,
   createSession,
+  getWorkspaceOwner,
+  matchesOwnerPassword,
+  provisionWorkspaceOwner,
+  validPassword,
   isAllowedHost,
   isAllowedOrigin,
   resolveSession,
@@ -136,7 +143,10 @@ declare module 'fastify' {
   }
 }
 
+provisionWorkspaceOwner();
+
 const fastify = Fastify({
+  logController: new Fastify.LogController({ disableRequestLogging: true }),
   logger: {
     level: 'info',
     // 普通日志不记录请求体（用户正文）
@@ -162,9 +172,7 @@ if (interruptedAskQueries > 0) {
   fastify.log.info({ interruptedAskQueries }, '已将重启前未完成的问我的记录标记为 interrupted');
 }
 
-await fastify.register(cookie, {
-  secret: process.env.SESSION_SECRET ?? 'shinian-local-dev-secret',
-});
+await fastify.register(cookie);
 
 // 会话与 Host 校验：Cookie 只携带服务端签发的随机会话 ID。
 // Host 校验覆盖读写请求；写请求额外拒绝跨站 Origin。
@@ -178,12 +186,19 @@ fastify.addHook('onRequest', async (request, reply) => {
     request.method !== 'GET' &&
     request.method !== 'HEAD' &&
     request.method !== 'OPTIONS' &&
-    !isAllowedOrigin(request.headers.origin, host)
+    !isAllowedOrigin(request.headers.origin, host, request.protocol, String(request.headers['sec-fetch-site'] ?? ''))
   ) {
     return reply.code(403).send({ error: 'origin rejected' });
   }
   const token = request.cookies?.[SESSION_COOKIE];
   request.session.accountId = resolveSession(token);
+  const pathname = request.url.split('?', 1)[0];
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    reply.header('Cache-Control', 'no-store');
+    if (pathname !== '/api/session/create' && !request.session.accountId) {
+      return reply.code(401).send({ error: 'unauthenticated' });
+    }
+  }
 });
 
 function requireAuth(req: any, reply: any, done: any) {
@@ -195,32 +210,49 @@ function requireAuth(req: any, reply: any, done: any) {
 
 const now = () => Date.now();
 
-function setSessionCookie(reply: any, token: string, expiresAt: number) {
+function setSessionCookie(reply: any, token: string, expiresAt: number, secure: boolean) {
   reply.setCookie(SESSION_COOKIE, token, {
     path: '/',
     httpOnly: true,
+    secure,
     sameSite: 'lax',
     expires: new Date(expiresAt),
   });
 }
 
 // ---------- 会话 ----------
-fastify.post('/api/session/create', async (req, reply) => {
-  const { username } = (req.body ?? {}) as { username?: string };
-  const name = (username ?? '').trim();
-  if (!name) return reply.code(400).send({ error: 'username required' });
+const loginWindowMs = 60_000;
+let loginWindowEndsAt = 0;
+let failedLogins = 0;
 
-  const [existing] = await db.select().from(accounts).where(eq(accounts.username, name)).limit(1);
-  let accountId: string;
-  if (existing) {
-    accountId = existing.id;
-  } else {
-    accountId = `user-${now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await db.insert(accounts).values({ id: accountId, username: name, createdAt: now() });
+fastify.post('/api/session/create', async (req, reply) => {
+  const { username, password } = (req.body ?? {}) as { username?: unknown; password?: unknown };
+  const owner = getWorkspaceOwner();
+  if (!owner) {
+    return reply.code(503).send({ error: 'workspace_setup_required', message: '请在服务端配置工作区管理员。' });
   }
-  const session = createSession(accountId);
-  setSessionCookie(reply, session.token, session.expiresAt);
-  return { ok: true, accountId, username: name };
+  if (typeof username !== 'string' || !username.trim() || username.length > 120 || !validPassword(password)) {
+    return reply.code(400).send({ error: 'invalid_credentials_input', message: '请输入用户名和至少 12 个字符的密码。' });
+  }
+  const t = Date.now();
+  if (t >= loginWindowEndsAt) {
+    loginWindowEndsAt = t + loginWindowMs;
+    failedLogins = 0;
+  }
+  if (failedLogins >= 8) {
+    return reply.header('Retry-After', Math.ceil((loginWindowEndsAt - t) / 1000))
+      .code(429).send({ error: 'login_rate_limited', message: '登录尝试次数过多，请稍后再试。' });
+  }
+  if (!matchesOwnerPassword(owner, username.trim(), password)) {
+    failedLogins += 1;
+    return reply.code(401).send({ error: 'invalid_credentials', message: '用户名或密码不正确。' });
+  }
+  failedLogins = 0;
+  revokeSession(req.cookies?.[SESSION_COOKIE]);
+  const session = createSession(owner.id);
+  setSessionCookie(reply, session.token, session.expiresAt,
+    req.protocol === 'https' || process.env.SHINIAN_SECURE_COOKIE === '1');
+  return { ok: true, accountId: owner.id, username: owner.username };
 });
 
 fastify.get('/api/session/check', async (req, reply) => {
@@ -236,7 +268,8 @@ fastify.get('/api/session/check', async (req, reply) => {
 
 fastify.post('/api/session/destroy', async (req, reply) => {
   revokeSession(req.cookies?.[SESSION_COOKIE]);
-  reply.clearCookie(SESSION_COOKIE, { path: '/' });
+  reply.clearCookie(SESSION_COOKIE, { path: '/', httpOnly: true, sameSite: 'lax',
+    secure: req.protocol === 'https' || process.env.SHINIAN_SECURE_COOKIE === '1' });
   return { ok: true };
 });
 
@@ -616,9 +649,9 @@ fastify.get('/api/attempts/recent', { preHandler: requireAuth }, async (req) => 
       `SELECT a.id, a.capture_id AS captureId, a.step, a.state,
               a.result_text AS resultText, a.outcome, a.observed_at AS observedAt,
               a.revision, a.created_at AS createdAt, a.updated_at AS updatedAt,
-              c.raw_text AS captureText, c.archived_at AS captureArchivedAt
+              coalesce(c.raw_text, '') AS captureText, c.archived_at AS captureArchivedAt
          FROM attempts a
-         JOIN captures c ON c.id = a.capture_id
+         LEFT JOIN captures c ON c.id = a.capture_id
         WHERE c.archived_at IS NULL
         ORDER BY CASE a.state
                    WHEN 'in_progress' THEN 0
@@ -654,9 +687,9 @@ fastify.get('/api/attempts/:id', { preHandler: requireAuth }, async (req, reply)
   const { id } = req.params as { id: string };
   const [row] = await db.select().from(attempts).where(eq(attempts.id, id)).limit(1);
   if (!row) return reply.code(404).send({ error: 'attempt not found' });
-  const [cap] = await db.select().from(captures).where(eq(captures.id, row.captureId)).limit(1);
+  const cap = row.captureId ? db.select().from(captures).where(eq(captures.id, row.captureId)).get() : null;
   return {
-    attempt: row,
+    attempt: practiceView(row),
     capture: cap ?? null,
     // 参考经验创建的尝试：保留采用时版本与正文快照；经验删除后仍可辨认采用了哪一版。
     experienceRef: experienceAttemptContext(id),
@@ -665,7 +698,7 @@ fastify.get('/api/attempts/:id', { preHandler: requireAuth }, async (req, reply)
 
 type RawAttemptRow = {
   id: string;
-  capture_id: string;
+  capture_id: string | null;
   step: string;
   state: string;
   result_text: string | null;
@@ -682,6 +715,14 @@ type RawAttemptRow = {
   source_experience_index: number | null;
   source_attempt_id: string | null;
   source_attempt_revision: number | null;
+  topic_id: string | null;
+  plan_id: string | null;
+  plan_revision: number | null;
+  plan_step_id: string | null;
+  problems: string | null;
+  open_questions: string | null;
+  follow_up: string | null;
+  evidence_json: string | null;
 };
 
 function attemptRowToApi(row: RawAttemptRow) {
@@ -704,6 +745,14 @@ function attemptRowToApi(row: RawAttemptRow) {
     sourceExperienceIndex: row.source_experience_index,
     sourceAttemptId: row.source_attempt_id,
     sourceAttemptRevision: row.source_attempt_revision,
+    topicId: row.topic_id,
+    planId: row.plan_id,
+    planRevision: row.plan_revision,
+    planStepId: row.plan_step_id,
+    problems: row.problems,
+    openQuestions: row.open_questions,
+    followUp: row.follow_up,
+    evidence: row.evidence_json ? JSON.parse(row.evidence_json) : [],
   };
 }
 
@@ -748,6 +797,7 @@ fastify.patch('/api/attempts/:id', { preHandler: requireAuth }, async (req, repl
     });
   }
 
+  if (typeof body.step === 'string' && !body.step.trim()) return reply.code(400).send({ error: 'step required' });
   if (typeof body.step === 'string' && body.step.trim().length > ATTEMPT_STEP_MAX) {
     return reply.code(400).send({
       error: 'step_too_long',
@@ -816,11 +866,12 @@ fastify.patch('/api/attempts/:id', { preHandler: requireAuth }, async (req, repl
       const result = sqlite
         .prepare(
           `UPDATE attempts
-              SET state = ?, result_text = ?, outcome = ?, source_url = ?,
+              SET step = ?, state = ?, result_text = ?, outcome = ?, source_url = ?,
                   observed_at = ?, revision = revision + 1, updated_at = ?
             WHERE id = ? AND revision = ?`
         )
         .run(
+          typeof body.step === 'string' ? body.step.trim() : existing.step,
           nextState,
           body.resultText !== undefined ? body.resultText : existing.result_text,
           body.outcome !== undefined ? body.outcome : existing.outcome,
@@ -1149,11 +1200,13 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
                   source_research_id AS sourceResearchId,
                   source_research_experiment_index AS sourceResearchExperimentIndex,
                   research_suggested_json AS researchSuggestedJson,
-                  research_source_ids_json AS researchSourceIdsJson
+                  research_source_ids_json AS researchSourceIdsJson,
+                  topic_id AS topicId, plan_id AS planId, plan_revision AS planRevision, plan_step_id AS planStepId,
+                  problems, open_questions AS openQuestions, follow_up AS followUp, evidence_json AS evidenceJson
            FROM attempts
            ORDER BY created_at ASC, id ASC`
         )
-        .all();
+        .all() as ({ evidenceJson: string | null } & Record<string, unknown>)[];
       const referenceRows = sqlite
         .prepare(
           `SELECT id, from_attempt_id AS fromAttemptId, to_attempt_id AS toAttemptId,
@@ -1182,7 +1235,7 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
         .all();
       const topicRows = sqlite
         .prepare(
-          `SELECT id, title, exploring_question AS exploringQuestion,
+          `SELECT id, title, description, category, exploring_question AS exploringQuestion,
                   continue_note AS continueNote, next_attempt_id AS nextAttemptId,
                   next_attempt_cleared_reason AS nextAttemptClearedReason,
                   revision, archived_at AS archivedAt, created_at AS createdAt,
@@ -1201,7 +1254,9 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
         .all();
       return {
         captures: captureRows,
-        attempts: attemptRows,
+        attempts: attemptRows.map(({ evidenceJson, ...row }) => ({
+          ...row, evidence: evidenceJson ? JSON.parse(evidenceJson) : [],
+        })),
         attemptReferences: referenceRows,
         captureLinks: captureLinkRows,
         scheduleBlocks: scheduleRows,
@@ -1212,11 +1267,12 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
         // 主题（schemaVersion 7）：只导出稳定 ID 关系与用户说明，不导出内部回执。
         topics: topicRows,
         topicMembers: topicMemberRows,
+        ...getWorkspaceExportRows(),
       };
     })();
 
     const payload = {
-      schemaVersion: 7,
+      schemaVersion: 8,
       appVersion: '0.1.0',
       exportedAt: new Date().toISOString(),
       data,
@@ -1267,6 +1323,7 @@ registerExperienceRoutes(fastify);
 // ---------- 主题（一组记录 + 探索问题 + 固定下一步） ----------
 registerTopicRoutes(fastify);
 registerTopicExportRoutes(fastify);
+registerWorkspaceRoutes(fastify);
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------
 const landingHtmlPath = path.resolve(__dirname, '../../shinian-landing.html');

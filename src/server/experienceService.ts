@@ -233,7 +233,7 @@ function readAttemptSource(id: string): AttemptSourceRow | undefined {
               a.result_text AS resultText, a.outcome, a.observed_at AS observedAt,
               a.created_at AS createdAt, a.revision,
               c.raw_text AS captureText, c.revision AS captureRevision, c.kind AS captureKind
-         FROM attempts a JOIN captures c ON c.id = a.capture_id
+         FROM attempts a LEFT JOIN captures c ON c.id = a.capture_id
         WHERE a.id = ?`
     )
     .get(id) as AttemptSourceRow | undefined;
@@ -781,6 +781,7 @@ export type CreateExperienceInput = {
   originQueryId?: unknown;
   originPointIndex?: unknown;
   originAttemptId?: unknown;
+  expectedSourceRevision?: unknown;
   contextCaptureId?: unknown;
   sourceKeys?: unknown;
   operationId?: unknown;
@@ -855,6 +856,13 @@ export function createExperience(input: CreateExperienceInput): CreateExperience
   }
   const originAttemptId = input.originAttemptId == null ? null : String(input.originAttemptId);
   const contextCaptureId = input.contextCaptureId == null ? null : String(input.contextCaptureId);
+  const expectedSourceRevision = input.expectedSourceRevision;
+  if (expectedSourceRevision !== undefined && (
+    typeof expectedSourceRevision !== 'number' || !Number.isSafeInteger(expectedSourceRevision)
+    || expectedSourceRevision < 1 || originKind !== 'attempt' || !originAttemptId
+  )) {
+    throw new ExperienceHttpError(400, { error: 'invalid_request', field: 'expectedSourceRevision' });
+  }
   if (originKind === 'ask') {
     if (!originQueryId || originPointIndex === null || by !== 'model') {
       throw new ExperienceHttpError(400, {
@@ -877,6 +885,7 @@ export function createExperience(input: CreateExperienceInput): CreateExperience
       originQueryId,
       originPointIndex,
       originAttemptId,
+      expectedSourceRevision,
       contextCaptureId,
       sourceKeys,
     })
@@ -932,11 +941,16 @@ export function createExperience(input: CreateExperienceInput): CreateExperience
     }
   }
 
-  const snapshots = sourceKeys.map((key) => ({ key, snapshot: buildSourceSnapshot(key) }));
-
   const captureId = newCaptureId();
   const now = Date.now();
   const created = sqlite.transaction(() => {
+    const snapshots = sourceKeys.map((key) => ({ key, snapshot: buildSourceSnapshot(key) }));
+    if (expectedSourceRevision !== undefined && originAttemptId) {
+      const current = readAttemptSource(originAttemptId);
+      if (current?.revision !== expectedSourceRevision) {
+        throw new ExperienceHttpError(409, { error: 'context_changed', currentRevision: current?.revision ?? null });
+      }
+    }
     sqlite
       .prepare(
         `INSERT INTO captures (id, raw_text, revision, created_at, updated_at, archived_at, kind)
@@ -1004,7 +1018,7 @@ export function createExperience(input: CreateExperienceInput): CreateExperience
       )
       .run(operationId, fp, JSON.stringify({ experienceId: captureId }), now);
     return captureId;
-  })();
+  }).immediate();
 
   const experience = buildExperiencePublic(created);
   if (!experience) throw new Error('experience insert failed');
@@ -1660,8 +1674,8 @@ export function sourceCandidates(
     .prepare(
       `SELECT a.id, a.capture_id AS captureId, a.step, a.state, a.result_text AS resultText,
               a.outcome, a.observed_at AS observedAt
-         FROM attempts a JOIN captures c ON c.id = a.capture_id
-        WHERE c.kind = 'thought' AND a.result_text IS NOT NULL AND TRIM(a.result_text) <> ''
+         FROM attempts a LEFT JOIN captures c ON c.id = a.capture_id
+        WHERE (c.kind = 'thought' OR a.capture_id IS NULL) AND a.result_text IS NOT NULL AND TRIM(a.result_text) <> ''
           AND (? = '' OR LOWER(a.step) LIKE ? OR LOWER(a.result_text) LIKE ?)
         ORDER BY COALESCE(a.observed_at, a.created_at) DESC
         LIMIT 8`
