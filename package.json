@@ -14,6 +14,7 @@
     "test:api": "python scripts/test_api.py",
     "test:workspace": "python scripts/test_workspace.py",
     "test:security": "python scripts/test_security.py",
+    "test:planning": "python scripts/test_planning.py",
     "test:search": "python scripts/test_search.py",
     "test:consistency": "python scripts/test_consistency.py",
     "test:ai": "python scripts/test_ai.py",

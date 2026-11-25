@@ -65,7 +65,25 @@ export const draftRequest = z.strictObject({
   topicId: resourceId.nullable().optional(),
   targetPlanId: resourceId.optional(),
   operationId,
+  /** 允许模型在信息不足时先反问，而不是硬凑一份计划。默认关闭，保持既有行为。 */
+  allowClarify: z.boolean().optional(),
 });
+
+/** 步骤的用户决定：完成 / 跳过 / 重开。AI 无权写入。 */
+export const stepDecision = z.strictObject({
+  decision: z.enum(['done', 'skipped', 'reopened']),
+  revision,
+  operationId,
+  attemptId: resourceId.optional(),
+  note: z.string().trim().max(1000).optional(),
+});
+
+export type DraftSource = {
+  ref: string; title: string; excerpt: string; revision: number;
+  href: string | null; basis: string; sourceRef?: string;
+};
+
+export type StepStatus = 'open' | 'done' | 'skipped';
 
 type Content = z.infer<typeof planContent>;
 type PlanStatus = z.infer<typeof planStatus>;
@@ -76,7 +94,8 @@ type PlanRow = {
 type HistoryRow = { revision: number; status: PlanStatus; topicId: string | null; createdAt: number; contentJson: string };
 type DraftRow = {
   id: string; targetPlanId: string | null; targetRevision: number | null; topicId: string | null;
-  status: Exclude<z.infer<typeof draftStatus>, 'expired'>; contentJson: string; revision: number;
+  status: Exclude<z.infer<typeof draftStatus>, 'expired'>; contentJson: string;
+  sourcesJson: string | null; revision: number;
   acceptedPlanId: string | null; acceptedPlanRevision: number | null;
   createdAt: number; updatedAt: number; expiresAt: number;
 };
@@ -91,6 +110,7 @@ const selectHistory = `
 const selectDraft = `
   SELECT id, target_plan_id AS targetPlanId, target_revision AS targetRevision,
          topic_id AS topicId, status, revision, content_json AS contentJson,
+         sources_json AS sourcesJson,
          accepted_plan_id AS acceptedPlanId, accepted_plan_revision AS acceptedPlanRevision,
          created_at AS createdAt, updated_at AS updatedAt, expires_at AS expiresAt
   FROM plan_drafts`;
@@ -216,8 +236,15 @@ export function deleteDraft(id: string, expected: number): void {
 }
 
 function draftView(row: DraftRow) {
+  const { contentJson, sourcesJson, ...rest } = row;
   const expired = ['pending', 'deferred'].includes(row.status) && row.expiresAt <= Date.now();
-  return { ...withContent(row), status: expired ? 'expired' as const : row.status };
+  return {
+    ...rest,
+    content: JSON.parse(contentJson) as Content,
+    // 草案依据的真实记录快照；旧数据为空数组。
+    sources: (sourcesJson ? JSON.parse(sourcesJson) : []) as DraftSource[],
+    status: expired ? ('expired' as const) : row.status,
+  };
 }
 
 export function getDraft(id: string) {
@@ -236,15 +263,24 @@ export function listDrafts({ status, targetPlanId, limit = 20, offset = 0 }: z.i
   return page(rows.map(draftView), limit, offset);
 }
 
-export function insertDraft(content: Content, topicId: string | null, target: { id: string; revision: number } | null) {
+export function insertDraft(
+  content: Content,
+  topicId: string | null,
+  target: { id: string; revision: number } | null,
+  sources: DraftSource[] = [],
+) {
   checkTopic(topicId);
   if (target) assertRevision(getPlan(target.id).revision, target.revision);
   const id = randomUUID();
   const now = Date.now();
   sqlite.prepare(`INSERT INTO plan_drafts
-    (id, target_plan_id, target_revision, topic_id, content_json, status, revision, created_at, updated_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?)`)
-    .run(id, target?.id ?? null, target?.revision ?? null, topicId, JSON.stringify(content), now, now, now + 7 * 86_400_000);
+    (id, target_plan_id, target_revision, topic_id, content_json, sources_json, status, revision, created_at, updated_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?)`)
+    .run(
+      id, target?.id ?? null, target?.revision ?? null, topicId,
+      JSON.stringify(content), sources.length > 0 ? JSON.stringify(sources) : null,
+      now, now, now + 7 * 86_400_000,
+    );
   return id;
 }
 
@@ -292,5 +328,105 @@ export function decideDraft(
       .run(decision, plan?.id ?? null, plan?.revision ?? null, Date.now(), id);
     writeReceipt(input.operationId, 'draft_decision', hash, { plan });
     return { draft: getDraft(id), plan: plan ? planAt(plan) : null, replayed: false };
+  }).immediate();
+}
+
+// ---- 步骤的用户决定 ---------------------------------------------------------
+// 步骤正文仍在 plan_versions.content_json；本段只读写“用户对这个步骤做了什么决定”。
+// AI 没有任何写入路径：只有本文件的 decideStep 会写 plan_step_decisions，
+// 且它只被需要会话的 HTTP 路由调用。
+
+type DecisionRow = {
+  stepId: string; decision: 'done' | 'skipped' | 'reopened';
+  decidedRevision: number; attemptId: string | null; note: string | null; updatedAt: number;
+};
+type LinkedAttemptRow = {
+  id: string; stepId: string; state: string; resultText: string | null; createdAt: number;
+};
+
+function viewStep(
+  step: Content['steps'][number], index: number,
+  decision: DecisionRow | undefined, attempts: LinkedAttemptRow[],
+) {
+  const status: StepStatus = decision?.decision === 'done'
+    ? 'done'
+    : decision?.decision === 'skipped' ? 'skipped' : 'open';
+  const decided = decision && decision.decision !== 'reopened' ? decision : undefined;
+  return {
+    id: step.id,
+    title: step.title,
+    description: step.description ?? null,
+    estimatedMinutes: step.estimatedMinutes ?? null,
+    dependsOn: step.dependsOn ?? [],
+    optional: step.optional ?? false,
+    position: index + 1,
+    status,
+    decidedAt: decided?.updatedAt ?? null,
+    decidedRevision: decided?.decidedRevision ?? null,
+    decisionNote: decided?.note ?? null,
+    linkedAttemptId: decided?.attemptId ?? null,
+    attempts: attempts.filter((attempt) => attempt.stepId === step.id),
+  };
+}
+
+export function planSteps(planId: string) {
+  const plan = getPlan(planId);
+  const decisions = sqlite.prepare(`SELECT step_id AS stepId, decision,
+      decided_revision AS decidedRevision, attempt_id AS attemptId, note, updated_at AS updatedAt
+    FROM plan_step_decisions WHERE plan_id = ?`).all(planId) as DecisionRow[];
+  const byStep = new Map(decisions.map((row) => [row.stepId, row]));
+  const attempts = sqlite.prepare(`SELECT id, plan_step_id AS stepId, state, result_text AS resultText,
+      created_at AS createdAt FROM attempts
+    WHERE plan_id = ? AND plan_step_id IS NOT NULL ORDER BY created_at DESC, id DESC`)
+    .all(planId) as LinkedAttemptRow[];
+  return {
+    planId,
+    revision: plan.revision,
+    status: plan.status,
+    steps: plan.content.steps.map((step, index) =>
+      viewStep(step, index, byStep.get(step.id), attempts)),
+  };
+}
+
+function oneStep(planId: string, stepId: string) {
+  const view = planSteps(planId).steps.find((step) => step.id === stepId);
+  return required(view, 'plan_step_not_found');
+}
+
+export function decideStep(planId: string, stepId: string, input: z.infer<typeof stepDecision>) {
+  const hash = fingerprint({ planId, stepId, ...input });
+  return sqlite.transaction(() => {
+    const previous = readReceipt<{ step: unknown }>(input.operationId, 'plan_step_decision', hash);
+    if (previous) return { step: previous.step, replayed: true };
+    const plan = getPlan(planId);
+    // 用计划修订做 CAS：并发改内容时拒绝，避免对已变的步骤顺序做决定。
+    assertRevision(plan.revision, input.revision);
+    if (!plan.content.steps.some((step) => step.id === stepId)) {
+      throw new WorkspaceError(404, 'plan_step_not_found');
+    }
+    if (input.attemptId) {
+      const found = required(
+        sqlite.prepare('SELECT id, plan_id AS planId FROM attempts WHERE id = ?')
+          .get(input.attemptId) as { id: string; planId: string | null } | undefined,
+        'attempt_not_found',
+      );
+      if (found.planId && found.planId !== planId) {
+        throw new WorkspaceError(409, 'attempt_belongs_to_other_plan');
+      }
+    }
+    const now = Date.now();
+    sqlite.prepare(`INSERT INTO plan_step_decisions
+      (id, plan_id, step_id, decision, decided_revision, attempt_id, note, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(plan_id, step_id) DO UPDATE SET
+        decision = excluded.decision, decided_revision = excluded.decided_revision,
+        attempt_id = excluded.attempt_id, note = excluded.note, updated_at = excluded.updated_at`)
+      .run(
+        randomUUID(), planId, stepId, input.decision, plan.revision,
+        input.attemptId ?? null, input.note ?? null, now, now,
+      );
+    const step = oneStep(planId, stepId);
+    writeReceipt(input.operationId, 'plan_step_decision', hash, { step });
+    return { step, replayed: false };
   }).immediate();
 }

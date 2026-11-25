@@ -181,13 +181,39 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
 
 type Claim = { request_fingerprint: string; lease_until: number };
 const draftKind = 'ai_plan_draft';
+
+// AI 输出只可能是两种之一：一份可编辑草案，或先反问缺失的信息。
+// 两者都必须能通过 schema 校验，模型无法返回第三种形态。
+const planOutput = z.strictObject({ kind: z.literal('plan'), plan: planContent });
+const clarifyOutput = z.strictObject({
+  kind: z.literal('clarify'),
+  questions: z.array(z.string().trim().min(1).max(300)).min(1).max(5),
+});
+const draftOutput = z.union([planOutput, clarifyOutput]);
+type DraftOutput = z.infer<typeof draftOutput>;
+
+type DraftReceipt = { id: string | null; questions: string[] | null };
+
+function draftResult(receipt: DraftReceipt, replayed: boolean) {
+  return {
+    draft: receipt.id ? getDraft(receipt.id) : null,
+    questions: receipt.questions ?? null,
+    replayed,
+  };
+}
+
+const PLAN_INSTRUCTION = '制定可编辑规划草案。必填 title、goal、steps；步骤含 id、title，可带 description、estimatedMinutes、dependsOn（引用同草案步骤 id）、optional。可带 analysis、resources 字符串列表、adjustments、rationale、uncertainty。沿用已有步骤 id。目标与步骤由用户确认；不安排日程，不宣称实践已经完成。';
+const CLARIFY_INSTRUCTION = ' 若关键信息不足（例如时间预算、已有基础、目标边界），**先反问**而不是编造：返回 {"kind":"clarify","questions":["…"]}，最多 5 条。信息足够时才返回 {"kind":"plan","plan":{…}}。';
+
 export async function generatePlanDraft(accountId: string, input: z.infer<typeof planDraftInput>, signal: AbortSignal) {
   const key = input.operationId;
   const hash = fingerprint(input);
   const lease = randomUUID();
+  // 默认保持既有模型输出格式（直接一份 planContent），只有显式要求时才接受"先反问"。
+  const schema = input.allowClarify ? draftOutput : planContent;
   const replayed = sqlite.transaction(() => {
-    const receipt = readReceipt<{ id: string }>(key, draftKind, hash);
-    if (receipt) return { draft: getDraft(receipt.id), replayed: true };
+    const receipt = readReceipt<DraftReceipt>(key, draftKind, hash);
+    if (receipt) return draftResult(receipt, true);
     const claim = sqlite.prepare('SELECT * FROM ai_command_claims WHERE operation_key = ?').get(key) as Claim | undefined;
     if (claim && claim.request_fingerprint !== hash) throw new WorkspaceError(409, 'operation_id_conflict');
     if (claim && claim.lease_until > Date.now()) throw new WorkspaceError(409, 'generation_in_progress');
@@ -207,20 +233,37 @@ export async function generatePlanDraft(accountId: string, input: z.infer<typeof
     ];
     const scope = contextFor(accountId, refs);
     const sources = invokeTool(tools.context, refs, scope);
-    const content = planContent.parse(await invokeTool(tools.propose, {
-      schema: planContent, signal,
-      instruction: '制定可编辑规划草案。必填 title、goal、steps；步骤含 id、title，可带 description、estimatedMinutes、dependsOn（引用同草案步骤 id）、optional。可带 analysis、resources 字符串列表、adjustments、rationale、uncertainty。沿用已有步骤 id。目标和步骤由用户确认；不安排日程，不宣称实践已经完成。',
-      data: { request: input.prompt, sources, currentSteps: target?.content.steps.map(({ id, title }) => ({ id, title })) },
-    }, scope));
+    const output = await invokeTool(tools.propose, {
+      schema, signal,
+      instruction: PLAN_INSTRUCTION + (input.allowClarify ? CLARIFY_INSTRUCTION : ''),
+      data: {
+        request: input.prompt, sources,
+        currentSteps: target?.content.steps.map(({ id, title }) => ({ id, title })),
+      },
+    }, scope);
+
+    let content: z.infer<typeof planContent> | null = null;
+    let questions: string[] | null = null;
+    if (input.allowClarify) {
+      const parsed = output as DraftOutput;
+      if (parsed.kind === 'plan') content = parsed.plan;
+      else questions = parsed.questions;
+    } else {
+      content = output as z.infer<typeof planContent>;
+    }
+
     return sqlite.transaction(() => {
       const active = sqlite.prepare('SELECT 1 FROM ai_command_claims WHERE operation_key = ? AND lease_id = ?').get(key, lease);
       if (!active) throw new WorkspaceError(409, 'generation_superseded');
-      const previous = readReceipt<{ id: string }>(key, draftKind, hash);
-      if (previous) return { draft: getDraft(previous.id), replayed: true };
+      const previous = readReceipt<DraftReceipt>(key, draftKind, hash);
+      if (previous) return draftResult(previous, true);
       assertContextUnchanged(refs, scope, sources);
-      const id = insertDraft(content, topicId, target);
-      writeReceipt(key, draftKind, hash, { id });
-      return { draft: getDraft(id), replayed: false };
+      // 只把模型用过的真实记录存进草案，作为"这条建议的依据"。
+      const receipt: DraftReceipt = content
+        ? { id: insertDraft(content, topicId, target, sources), questions: null }
+        : { id: null, questions };
+      writeReceipt(key, draftKind, hash, receipt);
+      return draftResult(receipt, false);
     }).immediate();
   } finally {
     sqlite.prepare('DELETE FROM ai_command_claims WHERE operation_key = ? AND lease_id = ?').run(key, lease);

@@ -48,14 +48,20 @@
 | `PATCH /api/plans/:id` | `{content?,topicId?,revision,operationId}` | `{plan,replayed}` |
 | `POST /api/plans/:id/transition` | `{status,revision,operationId}` | `{plan,replayed}` |
 | `GET /api/plans/:id/versions` | 分页 | 修订分页，由新到旧 |
+| `GET /api/plans/:id/steps` | ID | `{planId,revision,status,steps[]}`，含用户决定的进度 |
+| `POST /api/plans/:id/steps/:stepId/decision` | `{decision,revision,operationId,attemptId?,note?}` | `{step,replayed}`，`decision` 为 `done`/`skipped`/`reopened` |
 | `DELETE /api/plans/:id` | `{revision}` | `{ok:true}`，保留已有实践和日程 |
-| `POST /api/ai/plan-drafts` | `{prompt,topicId?,targetPlanId?,refs?,operationId}` | 首次 `201 {draft,replayed:false}`，重放 `200` |
+| `POST /api/ai/plan-drafts` | `{prompt,topicId?,targetPlanId?,refs?,allowClarify?,operationId}` | 首次 `201 {draft,questions:null,replayed:false}`，重放 `200`；`allowClarify:true` 且信息不足时 `200 {draft:null,questions[]}` |
 | `GET /api/plan-drafts` | `status?`、`targetPlanId?`、分页 | 草案分页 |
 | `GET /api/plan-drafts/:id` | ID | `{draft}` |
 | `PATCH /api/plan-drafts/:id` | `{content,revision}` | `{draft}` |
 | `POST /api/plan-drafts/:id/accept` | `{content,revision,operationId}` | `{draft,plan,replayed}` |
-| `POST /api/plan-drafts/:id/defer`、`/reject` | `{revision,operationId}` | `{draft,plan:null,replayed}` |
+| `POST /api/plan-drafts/:id/defer`、`/save`、`/reject` | `{revision,operationId}` | `{draft,plan:null,replayed}`，`save` 与 `defer` 同义 |
 | `DELETE /api/plan-drafts/:id` | `{revision}` | `{ok:true}`，保留已接受的计划 |
+
+草案带 `sources[]`：生成时模型实际使用的真实记录快照（`{ref,title,excerpt,revision,href,basis}`），用于事后追溯"这条建议依据什么提出"。旧数据为空数组。
+
+步骤正文保存在计划版本快照 `content_json` 内，**没有独立的 PlanStep 表**；`plan_step_decisions` 只记录用户对某步骤的明确决定（`done`/`skipped`/`reopened`），按 `(plan_id, step_id)` 唯一，步骤 ID 在修订间稳定沿用，因此改计划内容不会清空完成标记。AI 没有任何写入该表的路径。
 
 新计划为 `active`。`active` 可暂停、完成或放弃。`paused` 可恢复、完成或放弃。`completed` 和 `abandoned` 可显式重新开始。`PATCH` 保存完整内容的新修订。`topicId:null` 解除主题关联。
 

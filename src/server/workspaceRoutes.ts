@@ -39,7 +39,25 @@ const draft = z.object({
   id: resourceId, targetPlanId: resourceId.nullable(), targetRevision: revision.nullable(),
   topicId: resourceId.nullable(), status: z.enum(['pending', 'deferred', 'accepted', 'rejected', 'expired']),
   content: plans.planContent, revision, acceptedPlanId: resourceId.nullable(),
-  acceptedPlanRevision: revision.nullable(), ...dates, expiresAt: timeMs,
+  acceptedPlanRevision: revision.nullable(),
+  // 这条建议依据的真实记录快照；旧数据为空数组。
+  sources: z.array(z.object({
+    ref: z.string(), title: z.string(), excerpt: z.string(), revision,
+    href: z.string().nullable(), basis: z.string(), sourceRef: z.string().optional().nullable(),
+  })),
+  ...dates, expiresAt: timeMs,
+});
+const stepParams = z.strictObject({ id: resourceId, stepId: resourceId });
+const planStepView = z.object({
+  id: resourceId, title: z.string(), description: z.string().nullable(),
+  estimatedMinutes: z.number().nullable(), dependsOn: z.array(z.string()), optional: z.boolean(),
+  position: z.number().int(), status: z.enum(['open', 'done', 'skipped']),
+  decidedAt: timeMs.nullable(), decidedRevision: revision.nullable(),
+  decisionNote: z.string().nullable(), linkedAttemptId: resourceId.nullable(),
+  attempts: z.array(z.object({
+    id: resourceId, stepId: resourceId, state: z.string(),
+    resultText: z.string().nullable(), createdAt: timeMs,
+  })),
 });
 const memory = z.object({ ...knowledge.memoryCreate.shape, id: resourceId, enabled: z.boolean(), revision, ...dates });
 const relation = z.object({
@@ -133,12 +151,29 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
   bind('GET', '/api/plans/:id/versions', 'List plan revisions', { query: plans.historyList, result: paged(history) },
     (req) => plans.listPlanHistory(id(req), plans.historyList.parse(req.query)));
 
+  // 步骤正文在计划版本快照里；这两个接口只负责“用户对步骤做了什么决定”与派生进度。
+  bind('GET', '/api/plans/:id/steps', 'List plan steps with user-confirmed progress', {
+    result: z.object({
+      planId: resourceId, revision, status: plans.planStatus, steps: z.array(planStepView),
+    }),
+  }, (req) => plans.planSteps(id(req)));
+  bind('POST', '/api/plans/:id/steps/:stepId/decision', 'Mark a step done, skipped or reopened', {
+    params: stepParams, body: plans.stepDecision, result: z.object({ step: planStepView, replayed }),
+  }, (req) => {
+    // stepParams 是 strictObject，不能用只认 id 的 id(req)。
+    const { id: planId, stepId } = stepParams.parse(req.params);
+    return plans.decideStep(planId, stepId, plans.stepDecision.parse(req.body));
+  });
+
   const providerErrors = { '502': 'Model request failed or returned invalid output', '504': 'Provider timed out' };
   bind('POST', '/api/ai/plan-drafts', 'Generate a plan proposal', {
-    body: ai.planDraftInput, result: z.object({ draft, replayed }), creates: true, errors: providerErrors,
+    body: ai.planDraftInput,
+    result: z.object({ draft: draft.nullable(), questions: z.array(z.string()).nullable(), replayed }),
+    creates: true, errors: providerErrors,
   }, async (req, reply) => {
     const result = await ai.generatePlanDraft(req.session.accountId!, ai.planDraftInput.parse(req.body), responseSignal(reply));
-    return reply.code(result.replayed ? 200 : 201).send(result);
+    // 只反问了缺失信息、没有生成草案时，仍然是 200 而不是 201。
+    return reply.code(result.replayed || !result.draft ? 200 : 201).send(result);
   });
   bind('GET', '/api/plan-drafts', 'List plan proposals', { query: plans.draftList, result: paged(draft) },
     (req) => plans.listDrafts(plans.draftList.parse(req.query)));
@@ -154,7 +189,8 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
   bind('POST', '/api/plan-drafts/:id/accept', 'Confirm exactly the submitted plan content',
     { body: plans.draftAccept, result: draftCommand },
     (req) => plans.decideDraft(id(req), 'accepted', plans.draftAccept.parse(req.body)));
-  for (const [action, status] of [['defer', 'deferred'], ['reject', 'rejected']] as const) {
+  // save 与 defer 同义（都走 deferred），保留两个名字以贴合不同前端习惯。
+  for (const [action, status] of [['defer', 'deferred'], ['save', 'deferred'], ['reject', 'rejected']] as const) {
     bind('POST', `/api/plan-drafts/:id/${action}`, `Set proposal status to ${status}`,
       { body: plans.draftDecision, result: draftCommand },
       (req) => plans.decideDraft(id(req), status, plans.draftDecision.parse(req.body)));
