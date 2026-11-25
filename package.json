@@ -16,6 +16,7 @@
     "test:security": "python scripts/test_security.py",
     "test:planning": "python scripts/test_planning.py",
     "test:schedule:general": "python scripts/test_schedule_general.py",
+    "test:practice": "python scripts/test_practice_experience.py",
     "test:search": "python scripts/test_search.py",
     "test:consistency": "python scripts/test_consistency.py",
     "test:ai": "python scripts/test_ai.py",

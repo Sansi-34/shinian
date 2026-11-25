@@ -80,6 +80,21 @@
 
 使用确认页将 AI 经验草案与 `confirmation` 中的来源元数据提交至 `POST /api/experiences`，同时提供新的 `operationId`。允许修改标题、理解、条件和限制，保留来源 ID、`expectedSourceRevision` 和模型整理标记。实践变更后确认返回 `409 context_changed`，前端重新获取草案。草案接口本身只返回建议。用户也可使用现有手动经验入口和证据选择器。见 [经验 API](experience-note-api-contract.md) 和 [日程 API](schedule-api-contract.md)。
 
+### 持久化经验草案（TASK-005）
+
+AI 整理结果现在可以落库，从而支持修改后接受、部分接受、拒绝、防重复与事后追溯。旧的瞬时接口保持不变。
+
+| 方法及路径 | 请求 | 成功响应 |
+|---|---|---|
+| `POST /api/ai/experience-drafts` | `{attemptId,operationId}` | `201 {draft}`，状态 `pending` |
+| `GET /api/experience-drafts` | `status?`、分页 | 草案分页 |
+| `GET /api/experience-drafts/:id` | ID | `{draft}` |
+| `PATCH /api/experience-drafts/:id` | `{revision,content?,verificationStatus?}` | `{draft}`，仅 `pending` 可改 |
+| `POST /api/experience-drafts/:id/accept` | `{revision,operationId,content?,verificationStatus?}` | `{draft,experienceId,replayed}` |
+| `POST /api/experience-drafts/:id/reject` | `{revision,operationId}` | `{draft,replayed}`，不产生经验 |
+
+草案把 `facts`（记录中的事实）、`inferences`（AI 推断）、`openQuestions`（未解决的问题）分开保存，并带 `sourceKeys` 来源快照。`verification_status` 只有 `unverified`/`user_confirmed`/`disputed`，**没有 verified 自动值**：用户确认只代表认可保存。实践状态新增 `interrupted`，`attempts.schedule_id` 支持从日程补录实践。见 [实践与经验交接](practice-experience-handoff.md)。
+
 ## 知识关系与个人记忆
 
 知识节点引用格式为 `capture:<id>`、`experience:<id>`、`attempt:<id>`、`topic:<id>`、`plan:<id>`。节点来自当前可访问的真实记录。链接的 `basis` 保存依据，`origin` 为 `user`、`system` 或 `ai`。

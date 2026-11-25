@@ -10,6 +10,7 @@ import { recordRoute } from './apiCatalog';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
 import { practiceView } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
+import { registerExperienceDraftRoutes } from './experienceDraftService';
 import { getWorkspaceExportRows } from './workspaceExport';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
@@ -17,7 +18,9 @@ const ATTEMPT_STEP_MAX = 500;
 const ATTEMPT_RESULT_MAX = 4000;
 
 // 枚举白名单：此前 state/outcome 接受任意字符串并原样落库（实测存进 "zzz_bad"）
-const ATTEMPT_STATES = ['todo', 'in_progress', 'done', 'cancelled'] as const;
+// TASK-005：新增 interrupted（实践中断，与 cancelled「不再继续」区分）。
+// 既有四态含义不变：todo 未开始 / in_progress 进行中 / done 用户确认结束 / cancelled 放弃。
+const ATTEMPT_STATES = ['todo', 'in_progress', 'done', 'interrupted', 'cancelled'] as const;
 const ATTEMPT_OUTCOMES = ['success', 'failure', 'partial', 'undetermined'] as const;
 
 type ValidationError = { error: string; message: string; field: string };
@@ -1338,6 +1341,7 @@ runWithTenant(defaultTenant, () => {
   registerTopicRoutes(fastify);
   registerTopicExportRoutes(fastify);
   registerWorkspaceRoutes(fastify);
+  registerExperienceDraftRoutes(fastify);
 });
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------

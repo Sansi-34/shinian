@@ -61,6 +61,8 @@ export const attempts = sqliteTable(
     planId: text('plan_id'),
     planRevision: integer('plan_revision'),
     planStepId: text('plan_step_id'),
+    // 从某次日程主动记录实践；日程删除后保留不可读 ID，不设外键。
+    scheduleId: text('schedule_id'),
     problems: text('problems'),
     openQuestions: text('open_questions'),
     followUp: text('follow_up'),

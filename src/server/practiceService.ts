@@ -23,9 +23,11 @@ export const practiceCreate = z.strictObject({
   operationId,
   captureId: resourceId.optional(),
   topicId: resourceId.optional(),
+  /** 从某次日程主动记录实践（TASK-005）。日程被删除后保留不可读 ID。 */
+  scheduleId: resourceId.optional(),
   planStep: z.strictObject({ planId: resourceId, stepId: resourceId, revision }).optional(),
   step: z.string().trim().min(1).max(500),
-  state: z.enum(['todo', 'in_progress', 'done', 'cancelled']).optional(),
+  state: z.enum(['todo', 'in_progress', 'done', 'interrupted', 'cancelled']).optional(),
   resultText: note,
   outcome: z.enum(['success', 'failure', 'partial', 'undetermined']).optional(),
   observedAt: timeMs.optional(),
@@ -60,8 +62,12 @@ export function createPractice(input: z.infer<typeof practiceCreate>) {
     }
     const id = randomUUID();
     const now = Date.now();
+    if (input.scheduleId) {
+      required(sqlite.prepare('SELECT 1 FROM schedule_blocks WHERE id = ?').get(input.scheduleId), 'schedule_not_found');
+    }
     const row = db.insert(attempts).values({
       id, captureId: input.captureId, topicId: input.topicId,
+      scheduleId: input.scheduleId,
       planId: input.planStep?.planId, planRevision: input.planStep?.revision, planStepId: input.planStep?.stepId,
       step: input.step, resultText: input.resultText, state: input.state, outcome: input.outcome,
       observedAt: input.resultText ? (input.observedAt ?? now) : null,
