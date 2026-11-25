@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
 import { callModel, extractJsonText } from './aiProvider';
+import { buildContext, contextPayload } from './contextEngine';
 import { classifyError, decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import {
   createRelation, getNode, listMemories, memoryReference, nodeRef, relationContent, type Reference,
@@ -154,11 +155,23 @@ const conversationOutput = z.strictObject({
 });
 
 export async function answerWithContext(accountId: string, input: z.infer<typeof conversationInput>, signal: AbortSignal) {
-  const refs = [
+  const explicit = [
     ...(input.topicId ? [`topic:${input.topicId}`] : []),
     ...(input.planId ? [`plan:${input.planId}`] : []),
     ...(input.refs ?? []),
   ];
+  // 没有显式来源时，由服务端 ContextEngine 自动检索个人上下文（不调用模型，不额外消耗）。
+  // 显式传入 refs 时保持既有行为：只用用户选中的来源。
+  const bundle = explicit.length === 0
+    ? buildContext({
+      query: input.input,
+      mode: input.mode,
+      topicId: input.topicId ?? null,
+      planId: input.planId ?? null,
+      useMemory: input.useMemory,
+    })
+    : null;
+  const refs = bundle ? bundle.items.map((item) => item.ref) : explicit;
   const scope = contextFor(accountId, refs, input.useMemory !== false);
   const sources = invokeTool(tools.context, refs, scope);
   if (input.mode === 'recall' && !sources.length) {
@@ -167,7 +180,14 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
   const result = conversationOutput.parse(await invokeTool(tools.propose, {
     schema: conversationOutput, signal,
     instruction: '按 mode 回答。返回 {"answer":"…","sourceRefs":["精确的 ref"]}。引用仅限实际使用的资料；区分记录中的观察和你的推断。recall 模式下证据不足要明确说明。',
-    data: { mode: input.mode, question: input.input, history: input.history, sources },
+    data: {
+      mode: input.mode,
+      question: input.input,
+      history: input.history,
+      ...(bundle
+        ? { context: contextPayload(bundle) }
+        : { sources }),
+    },
   }, scope));
   assertContextUnchanged(refs, scope, sources);
   const citations = [...new Set(result.sourceRefs)].map((ref) => {

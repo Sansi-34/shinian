@@ -9,6 +9,7 @@ import * as ai from './workspaceAi';
 import * as practice from './practiceService';
 import { empty, idParams, resourceId, revision, route, timeMs, WorkspaceError } from './workspaceApi';
 import { buildOpenApiPaths, catalogStats, setOperation } from './apiCatalog';
+import { buildContext, contextPayload } from './contextEngine';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -313,6 +314,37 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     result: z.object({ answer: z.string(), citations: z.array(reference), status: z.enum(['answered', 'no_evidence']) }),
     errors: providerErrors,
   }, (req, reply) => ai.answerWithContext(req.session.accountId!, ai.conversationInput.parse(req.body), responseSignal(reply)));
+
+  // 预览 ContextEngine 会挑什么：不调用模型，便于前端展示与排查。
+  const contextInput = z.strictObject({
+    query: z.string().trim().min(1).max(4000),
+    mode: z.enum(['capture', 'discuss', 'explore', 'plan', 'recall', 'review']).optional(),
+    topicId: resourceId.optional(),
+    planId: resourceId.optional(),
+    refs: z.array(ai.contextRef).max(8).optional(),
+    useMemory: z.boolean().optional(),
+    budgetChars: z.number().int().min(1000).max(18000).optional(),
+  });
+  bind('POST', '/api/ai/context', 'Preview the personal context that would be sent', {
+    body: contextInput,
+    result: z.object({
+      topicState: z.unknown().nullable(),
+      sources: z.array(reference),
+      notes: z.array(z.string()),
+      budget: z.object({ limitChars: z.number(), usedChars: z.number(), itemLimit: z.number() }),
+      dropped: z.array(z.object({
+        ref: z.string(), section: z.string(), score: z.number(), reason: z.string(),
+      })),
+    }),
+  }, (req) => {
+    const body = contextInput.parse(req.body);
+    const bundle = buildContext({
+      query: body.query, mode: body.mode ?? 'discuss',
+      topicId: body.topicId ?? null, planId: body.planId ?? null,
+      explicitRefs: body.refs, useMemory: body.useMemory, budgetChars: body.budgetChars,
+    });
+    return { ...contextPayload(bundle), budget: bundle.budget, dropped: bundle.dropped };
+  });
   bind('POST', '/api/captures/:id/organize-draft', 'Suggest an edited version of a capture', {
     result: z.object({ draft: ai.captureDraftOutput, source: reference }), errors: providerErrors,
   }, async (req, reply) => {
