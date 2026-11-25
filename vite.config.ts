@@ -20,7 +20,10 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // 并行开发时每个工作流用 VITE_API_TARGET 指向自己隔离的后端端口，
       // 避免多个 dev server 共用主库。
-      '/api': process.env.VITE_API_TARGET || 'http://127.0.0.1:3000',
+      '/api': {
+        target: process.env.VITE_API_TARGET || 'http://127.0.0.1:3000',
+        changeOrigin: false,
+      },
     },
   },
 }));

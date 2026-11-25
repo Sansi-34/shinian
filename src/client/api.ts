@@ -674,10 +674,10 @@ function topicExportFilename(disposition: string, topicId: string): string {
 }
 
 export const api = {
-  async createAccount(username: string) {
+  async createAccount(username: string, password: string) {
     return request<{ ok: true; accountId: string; username: string }>('/session/create', {
       method: 'POST',
-      body: JSON.stringify({ username }),
+      body: JSON.stringify({ username, password }),
     });
   },
 

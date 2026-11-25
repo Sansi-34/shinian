@@ -1,4 +1,4 @@
-// 拾念 SHINIAN - 本地单用户登录（无外部网络依赖，首次输入名字即创建本机账号）
+// 拾念 SHINIAN - 工作区登录
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
@@ -8,6 +8,8 @@ import { useV2Theme } from '../v2/theme';
 export default function LoginPage({ onLogin }: { onLogin: (username: string) => void }) {
   const [theme] = useV2Theme();
   const [username, setUsername] = useState('我');
+  const [password, setPassword] = useState('');
+  const standalone = import.meta.env.VITE_SHINIAN_STANDALONE === '1';
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -18,7 +20,7 @@ export default function LoginPage({ onLogin }: { onLogin: (username: string) => 
     setError(null);
     setBusy(true);
     try {
-      const res = await api.createAccount(username.trim() || '我');
+      const res = await api.createAccount(username.trim() || '我', password);
       onLogin(res.username);
       navigate('/');
     } catch (err: any) {
@@ -57,8 +59,14 @@ export default function LoginPage({ onLogin }: { onLogin: (username: string) => 
               autoFocus
               className="login-input"
             />
-            <span className="field-hint">首次使用将以此身份开启你的本地知识实践库</span>
           </label>
+          {!standalone && (
+            <label className="field">
+              <span className="field-label">工作区密码</span>
+              <input type="password" autoComplete="current-password" required minLength={12}
+                value={password} onChange={(e) => setPassword(e.target.value)} className="login-input" />
+            </label>
+          )}
 
           {error && <p className="error-msg" role="alert">{error}</p>}
 

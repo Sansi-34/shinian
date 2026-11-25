@@ -12,7 +12,7 @@ export type Capture = {
 };
 
 export type AttemptState = 'todo' | 'in_progress' | 'done' | 'cancelled';
-export type AttemptOutcome = 'success' | 'failure' | 'undetermined';
+export type AttemptOutcome = 'success' | 'failure' | 'partial' | 'undetermined';
 export type AttemptOrigin =
   | 'manual'
   | 'ai_suggestion'
@@ -22,7 +22,7 @@ export type AttemptOrigin =
 
 export type Attempt = {
   id: string;
-  captureId: string;
+  captureId: string | null;
   step: string;
   state: AttemptState;
   resultText: string | null;
@@ -45,6 +45,14 @@ export type Attempt = {
   sourceResearchExperimentIndex?: number | null;
   researchSuggestedJson?: string | null;
   researchSourceIdsJson?: string | null;
+  topicId?: string | null;
+  planId?: string | null;
+  planRevision?: number | null;
+  planStepId?: string | null;
+  problems?: string | null;
+  openQuestions?: string | null;
+  followUp?: string | null;
+  evidence?: Array<{ label: string; url: string }>;
 };
 
 /** 首页「继续已有尝试」使用的最近尝试（只读） */
@@ -1103,6 +1111,7 @@ export const STATE_LABEL: Record<AttemptState, string> = {
 };
 
 export const OUTCOME_LABEL: Record<AttemptOutcome, string> = {
+  partial: '部分达成',
   success: '成功',
   failure: '失败',
   undetermined: '未判定',
