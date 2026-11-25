@@ -59,7 +59,28 @@ const planStepView = z.object({
     resultText: z.string().nullable(), createdAt: timeMs,
   })),
 });
-const memory = z.object({ ...knowledge.memoryCreate.shape, id: resourceId, enabled: z.boolean(), revision, ...dates });
+const memory = z.object({
+  id: resourceId,
+  kind: knowledge.memoryKind,
+  title: z.string().nullable(),
+  content: z.string(),
+  status: z.enum(['candidate', 'active', 'superseded', 'disabled', 'expired']),
+  scope: z.enum(['global', 'topic']),
+  topicId: resourceId.nullable(),
+  verificationStatus: z.enum(['unverified', 'user_confirmed']),
+  sourceType: z.enum(['user', 'ai_extracted', 'business_record']),
+  sourceRef: z.string(),
+  validFrom: timeMs.nullable(),
+  validUntil: timeMs.nullable(),
+  supersedesId: resourceId.nullable(),
+  enabled: z.boolean(),
+  revision,
+  sources: z.array(z.object({
+    sourceEntityType: z.string(), sourceEntityId: z.string(),
+    sourceVersion: revision.nullable(), sourceExcerpt: z.string().nullable(), createdAt: timeMs,
+  })),
+  ...dates,
+});
 const relation = z.object({
   id: z.string(), sourceRef: knowledge.nodeRef, targetRef: knowledge.nodeRef,
   type: z.string(), origin: z.enum(['user', 'system', 'ai']), basis: z.string(),
@@ -221,6 +242,42 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       knowledge.deleteMemory(id(req), knowledge.deleteRevision.parse(req.body).revision);
       return { ok: true };
     });
+
+  // ---- 记忆状态机（TASK-006） ----
+  const memoryRevisionOnly = z.strictObject({ revision });
+  bind('POST', '/api/ai/memory-candidates', 'Extract a candidate memory (needs user confirmation)', {
+    body: knowledge.memoryCandidateCreate,
+    result: z.object({
+      memory: memory.nullable(),
+      duplicateOf: resourceId.nullable(),
+      conflicts: z.array(z.object({ id: resourceId, content: z.string(), status: z.string() })),
+    }),
+    creates: true,
+  }, (req, reply) => {
+    const result = knowledge.createMemoryCandidate(knowledge.memoryCandidateCreate.parse(req.body));
+    return reply.code(result.duplicateOf ? 200 : 201).send(result);
+  });
+  bind('POST', '/api/memories/:id/confirm', 'Confirm a candidate memory', {
+    body: z.strictObject({ revision, supersedes: z.array(resourceId).max(10).optional() }),
+    result: z.object({ memory }),
+  }, (req) => ({
+    memory: knowledge.confirmMemory(id(req), z.strictObject({
+      revision, supersedes: z.array(resourceId).max(10).optional(),
+    }).parse(req.body)),
+  }));
+  bind('POST', '/api/memories/:id/reject', 'Reject a candidate memory', {
+    body: memoryRevisionOnly, result: ok,
+  }, (req) => {
+    knowledge.rejectMemoryCandidate(id(req), memoryRevisionOnly.parse(req.body).revision);
+    return { ok: true };
+  });
+  for (const [action, status] of [['disable', 'disabled'], ['enable', 'active']] as const) {
+    bind('POST', `/api/memories/:id/${action}`, `Set memory status to ${status}`, {
+      body: memoryRevisionOnly, result: z.object({ memory }),
+    }, (req) => ({
+      memory: knowledge.setMemoryStatus(id(req), memoryRevisionOnly.parse(req.body).revision, status),
+    }));
+  }
 
   bind('GET', '/api/knowledge-relations', 'Query real and proposed relations', {
     query: knowledge.relationList, result: paged(relation).extend({ focus: reference.nullable(), nodes: z.array(reference) }),

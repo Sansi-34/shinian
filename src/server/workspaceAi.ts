@@ -20,6 +20,8 @@ export const conversationInput = z.strictObject({
   topicId: resourceId.optional(),
   planId: resourceId.optional(),
   refs: selected,
+  /** 用户可选择本次是否使用个人长期记忆；缺省为使用。 */
+  useMemory: z.boolean().optional(),
   history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(800) })).max(6).optional(),
 });
 export const planDraftInput = draftRequest.extend({ refs: z.array(nodeRef).max(6).optional() });
@@ -57,7 +59,7 @@ export function searchRecall({ q, topicId }: z.infer<typeof recallSearch>) {
       AND (? IS NULL OR ref IN (SELECT ref FROM workspace_node_topics WHERE topic_id = ?))
     ORDER BY updated_at DESC, ref LIMIT 24
   `).all(q, topicId ?? null, topicId ?? null) as { ref: string }[];
-  const memories = listMemories({ q, enabled: 'true', limit: 8 }).items
+  const memories = listMemories({ q, enabled: 'true', status: 'active', limit: 8 }).items
     .filter((memory) => !topicId || sqlite.prepare('SELECT 1 FROM workspace_node_topics WHERE ref = ? AND topic_id = ?')
       .get(memory.sourceRef, topicId));
   return {
@@ -157,7 +159,7 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
     ...(input.planId ? [`plan:${input.planId}`] : []),
     ...(input.refs ?? []),
   ];
-  const scope = contextFor(accountId, refs, true);
+  const scope = contextFor(accountId, refs, input.useMemory !== false);
   const sources = invokeTool(tools.context, refs, scope);
   if (input.mode === 'recall' && !sources.length) {
     return { answer: '没有找到已选定的相关记录。请先检索并选择要使用的来源。', citations: [], status: 'no_evidence' };

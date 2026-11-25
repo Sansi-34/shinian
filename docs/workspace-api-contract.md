@@ -115,7 +115,18 @@ AI 整理结果现在可以落库，从而支持修改后接受、部分接受�
 
 关系列表默认只展示 `confirmed`，按创建时间毫秒筛选。`related`、`supports`、`contradicts`、`depends_on` 可手动输入或由模型提出。已有成员、引用和证据以 `contains`、`references`、`evidence` 投影，可通过原业务 API 编辑。用 `PATCH` 将待确认关系设为 `confirmed` 或 `rejected`。若存在同方向同类型的活动关系，返回 `409 knowledge_relation_exists`。
 
-记忆仅通过用户提交写入。`kind` 可为 `preference`、`interest`、`goal`、`decision`、`progress`、`experience`、`conclusion`。每条记忆必须绑定来源。禁用或删除会立即停止新的检索和发送，正在生成的引用型回答会在返回前重新校验。记忆型回答只在当前请求返回，无持久化生成副本或检索缓存。删除来源会在数据库事务内清除关联的记忆和语义关系。
+记忆仅通过用户提交写入。`kind` 可为 `preference`、`interest`、`goal`、`decision`、`progress`、`experience`、`conclusion`，另有 `knowledge`、`contextual_fact`。每条记忆必须绑定来源。禁用或删除会立即停止新的检索和发送，正在生成的引用型回答会在返回前重新校验。记忆型回答只在当前请求返回，无持久化生成副本或检索缓存。删除来源会在数据库事务内清除关联的记忆和语义关系。
+
+### 记忆状态机与候选（TASK-006）
+
+| 方法及路径 | 请求 | 成功响应 |
+|---|---|---|
+| `POST /api/ai/memory-candidates` | `{kind,content,sourceRef,basis?,scope?,topicId?,validUntil?,extraSourceRefs?}` | `201 {memory,duplicateOf,conflicts}`，状态 `candidate` |
+| `POST /api/memories/:id/confirm` | `{revision,supersedes?}` | `{memory}`，转 `active` |
+| `POST /api/memories/:id/reject` | `{revision}` | `{ok:true}`，候选被移除 |
+| `POST /api/memories/:id/disable`、`/enable` | `{revision}` | `{memory}` |
+
+记忆状态为 `candidate`/`active`/`superseded`/`disabled`/`expired`；`expired` 由 `validUntil` 在读取时计算。`verificationStatus` 只有 `unverified`/`user_confirmed`，**没有 verified 自动值**。手动创建的记忆直接 `active`；AI 提取的一律先落 `candidate`，用户确认后才参与检索。等价候选返回 `duplicateOf` 而不新增，冲突候选返回 `conflicts[]` 且不覆盖。`/api/ai/respond` 支持 `useMemory:false` 关闭记忆注入。见 [个人记忆与上下文交接](memory-handoff.md)。
 
 ## AI 意图、证据与流式输出
 

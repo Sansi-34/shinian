@@ -103,6 +103,7 @@ npm run test:security    # 未登录拒绝、密钥不泄露、参数校验、�
 npm run test:planning    # 规划系统 18 项验收：草案/接受/幂等/冲突/步骤决定/AI 边界
 npm run test:schedule:general  # 通用日程：重复展开/冲突/空闲候选/夏令时/边界
 npm run test:practice    # 实践与经验：草案确认/部分接受/拒绝/幂等/追溯
+npm run test:memory      # 个人记忆：候选→确认/停用/过期/去重/冲突/预算/开关
 npm run test:api         # 其余 test:* 同理：search / consistency / ai / experience / activity
 npm run test:review      # review / links / ask / topics / export / backup
 npm run test:e2e         # 浏览器 E2E（需本机 Chrome，puppeteer-core）

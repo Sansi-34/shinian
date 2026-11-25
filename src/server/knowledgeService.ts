@@ -6,14 +6,43 @@ import { assertRevision, page, pageInput, required, resourceId, revision, timeMs
 
 const nodeTypes = ['capture', 'experience', 'attempt', 'topic', 'plan'] as const;
 export const nodeRef = z.string().regex(/^(capture|experience|attempt|topic|plan):[a-zA-Z0-9_-]{1,200}$/);
-const memoryKind = z.enum(['preference', 'interest', 'goal', 'decision', 'progress', 'experience', 'conclusion']);
+// TASK-006：新增 knowledge（有来源的知识结论）与 contextual_fact（有时效的上下文事实）。
+export const memoryKind = z.enum([
+  'preference', 'interest', 'goal', 'decision', 'progress',
+  'experience', 'conclusion', 'knowledge', 'contextual_fact',
+]);
+export const memoryStatus = z.enum(['candidate', 'active', 'superseded', 'disabled', 'expired']);
+const memoryScope = z.enum(['global', 'topic']);
 const text = (max: number) => z.string().trim().min(1).max(max);
-const memoryFields = z.strictObject({ kind: memoryKind, content: text(2000), sourceRef: nodeRef });
+const memoryFields = z.strictObject({
+  kind: memoryKind,
+  content: text(2000),
+  sourceRef: nodeRef,
+  title: z.string().trim().max(160).optional(),
+  scope: memoryScope.optional(),
+  topicId: resourceId.optional(),
+  /** 明显会过期的信息应带有效期；过期后自动视为 expired，不再注入上下文。 */
+  validUntil: timeMs.optional(),
+  /** 依据的其他来源（sourceRef 之外），用于一对多。 */
+  extraSourceRefs: z.array(nodeRef).max(8).optional(),
+});
 export const memoryCreate = memoryFields;
-export const memoryEdit = memoryFields.partial().extend({ revision, enabled: z.boolean().optional() })
+export const memoryEdit = z.strictObject({
+  kind: memoryKind.optional(),
+  content: text(2000).optional(),
+  title: z.string().trim().max(160).nullable().optional(),
+  scope: memoryScope.optional(),
+  topicId: resourceId.nullable().optional(),
+  sourceRef: nodeRef.optional(),
+  validUntil: timeMs.nullable().optional(),
+  /** 兼容既有的开关写法：true↔active，false↔disabled。 */
+  enabled: z.boolean().optional(),
+}).extend({ revision })
   .refine((input) => Object.keys(input).length > 1);
 export const memoryList = z.strictObject({
-  ...pageInput, kind: memoryKind.optional(), q: text(200).optional(), enabled: z.enum(['true', 'false']).optional(),
+  ...pageInput, kind: memoryKind.optional(), q: text(200).optional(),
+  enabled: z.enum(['true', 'false']).optional(),
+  status: memoryStatus.optional(),
 });
 
 export const relationType = z.enum(['related', 'supports', 'contradicts', 'depends_on']);
@@ -82,65 +111,271 @@ export function getNode(ref: string, limit = 1000): Reference {
 }
 
 type MemoryRow = {
-  id: string; kind: z.infer<typeof memoryKind>; content: string; sourceRef: string;
-  enabled: number; revision: number; createdAt: number; updatedAt: number;
+  id: string; kind: z.infer<typeof memoryKind>; title: string | null; content: string;
+  status: z.infer<typeof memoryStatus>; scope: 'global' | 'topic'; topicId: string | null;
+  verificationStatus: 'unverified' | 'user_confirmed';
+  sourceType: 'user' | 'ai_extracted' | 'business_record';
+  sourceRef: string; validFrom: number | null; validUntil: number | null;
+  supersedesId: string | null; enabled: number; revision: number;
+  createdAt: number; updatedAt: number;
 };
-const selectMemory = `SELECT id, kind, content, source_ref AS sourceRef, enabled, revision,
-  created_at AS createdAt, updated_at AS updatedAt FROM memories`;
-const memoryView = (row: MemoryRow) => ({ ...row, enabled: row.enabled === 1 });
 
-export function getMemory(id: string) {
-  return memoryView(required(sqlite.prepare(`${selectMemory} WHERE id = ?`).get(id) as MemoryRow | undefined, 'memory_not_found'));
+const selectMemory = `SELECT id, kind, title, content, status, scope, topic_id AS topicId,
+  verification_status AS verificationStatus, source_type AS sourceType, source_ref AS sourceRef,
+  valid_from AS validFrom, valid_until AS validUntil, supersedes_id AS supersedesId,
+  enabled, revision, created_at AS createdAt, updated_at AS updatedAt FROM memories`;
+
+/** 过了有效期的记忆按 expired 呈现，避免被当成当前事实。 */
+function effectiveStatus(row: MemoryRow): z.infer<typeof memoryStatus> {
+  if ((row.status === 'active' || row.status === 'candidate')
+      && row.validUntil !== null && row.validUntil <= Date.now()) {
+    return 'expired';
+  }
+  return row.status;
 }
 
-export function listMemories({ kind, q, enabled, limit = 20, offset = 0 }: z.infer<typeof memoryList>) {
+export type MemorySource = {
+  sourceEntityType: string; sourceEntityId: string;
+  sourceVersion: number | null; sourceExcerpt: string | null; createdAt: number;
+};
+
+function listSources(memoryId: string): MemorySource[] {
+  return sqlite.prepare(`SELECT source_entity_type AS sourceEntityType,
+      source_entity_id AS sourceEntityId, source_version AS sourceVersion,
+      source_excerpt AS sourceExcerpt, created_at AS createdAt
+    FROM memory_sources WHERE memory_id = ? ORDER BY created_at ASC, id ASC`)
+    .all(memoryId) as MemorySource[];
+}
+
+const memoryView = (row: MemoryRow) => ({
+  ...row,
+  status: effectiveStatus(row),
+  enabled: row.enabled === 1,
+  sources: listSources(row.id),
+});
+
+function memoryRow(id: string): MemoryRow {
+  return required(
+    sqlite.prepare(`${selectMemory} WHERE id = ?`).get(id) as MemoryRow | undefined,
+    'memory_not_found',
+  );
+}
+
+export function getMemory(id: string) {
+  return memoryView(memoryRow(id));
+}
+
+export function listMemories({
+  kind, q, enabled, status, limit = 20, offset = 0,
+}: z.infer<typeof memoryList>) {
   const enabledFlag = enabled === undefined ? null : Number(enabled === 'true');
   const rows = sqlite.prepare(`${selectMemory} WHERE (? IS NULL OR kind = ?)
     AND (? IS NULL OR instr(lower(content), lower(?)) > 0)
-    AND (? IS NULL OR enabled = ?) ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
-    .all(kind ?? null, kind ?? null, q ?? null, q ?? null, enabledFlag, enabledFlag, limit + 1, offset) as MemoryRow[];
+    AND (? IS NULL OR enabled = ?)
+    AND (? IS NULL OR status = ?)
+    ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(
+      kind ?? null, kind ?? null, q ?? null, q ?? null,
+      enabledFlag, enabledFlag, status ?? null, status ?? null,
+      limit + 1, offset,
+    ) as MemoryRow[];
   return page(rows.map(memoryView), limit, offset);
+}
+
+/** 归一化用于去重比较：去空白、去标点差异、小写。 */
+const normalize = (value: string) => value.replace(/\s+/g, '').toLowerCase();
+
+function writeSources(memoryId: string, refs: string[], now: number): void {
+  const insert = sqlite.prepare(`INSERT OR IGNORE INTO memory_sources
+    (id, memory_id, source_entity_type, source_entity_id, source_version, source_excerpt, created_at)
+    VALUES (?, ?, ?, ?, ?, NULL, ?)`);
+  for (const ref of refs) {
+    const [type, entityId] = ref.split(':');
+    const node = getNode(ref);
+    insert.run(randomUUID(), memoryId, type, entityId, node.revision, now);
+  }
+}
+
+function checkTopicScope(scope: 'global' | 'topic', topicId: string | null | undefined): void {
+  if (scope === 'topic' && !topicId) throw new WorkspaceError(400, 'topic_scope_requires_topic');
+  if (topicId) required(sqlite.prepare('SELECT 1 FROM topics WHERE id = ?').get(topicId), 'topic_not_found');
 }
 
 export function createMemory(input: z.infer<typeof memoryCreate>) {
   return sqlite.transaction(() => {
     getNode(input.sourceRef);
+    checkTopicScope(input.scope ?? 'global', input.topicId ?? null);
+    const refs = [...new Set([input.sourceRef, ...(input.extraSourceRefs ?? [])])];
     const id = randomUUID();
     const t = Date.now();
-    sqlite.prepare(`INSERT INTO memories (id, kind, content, source_ref, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(id, input.kind, input.content, input.sourceRef, t, t);
+    // 用户手动创建 = 确定性确认，直接 active。
+    sqlite.prepare(`INSERT INTO memories
+      (id, kind, title, content, status, scope, topic_id, verification_status, source_type,
+       source_ref, valid_from, valid_until, supersedes_id, enabled, revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'active', ?, ?, 'user_confirmed', 'user', ?, ?, ?, NULL, 1, 1, ?, ?)`)
+      .run(
+        id, input.kind, input.title ?? null, input.content, input.scope ?? 'global',
+        input.topicId ?? null, input.sourceRef, t, input.validUntil ?? null, t, t,
+      );
+    writeSources(id, refs, t);
+    return getMemory(id);
+  }).immediate();
+}
+
+// ---- 候选记忆（AI 提取，必须用户确认） ---------------------------------------
+
+export const memoryCandidateCreate = z.strictObject({
+  kind: memoryKind,
+  content: text(2000),
+  sourceRef: nodeRef,
+  title: z.string().trim().max(160).optional(),
+  scope: memoryScope.optional(),
+  topicId: resourceId.optional(),
+  validUntil: timeMs.optional(),
+  extraSourceRefs: z.array(nodeRef).max(8).optional(),
+  /** 提取依据：为什么认为这条值得记住。 */
+  basis: z.string().trim().max(1000).optional(),
+});
+
+export type CandidateOutcome = {
+  memory: ReturnType<typeof memoryView> | null;
+  /** 已存在等价记忆时不新增，返回该记忆。 */
+  duplicateOf: string | null;
+  /** 与现有生效记忆冲突（同类、同范围、内容不同），需要用户决定。 */
+  conflicts: Array<{ id: string; content: string; status: string }>;
+};
+
+export function createMemoryCandidate(input: z.infer<typeof memoryCandidateCreate>): CandidateOutcome {
+  return sqlite.transaction(() => {
+    getNode(input.sourceRef);
+    const scope = input.scope ?? 'global';
+    const topicId = input.topicId ?? null;
+    checkTopicScope(scope, topicId);
+
+    const target = normalize(input.content);
+    const existing = sqlite.prepare(`${selectMemory}
+      WHERE status IN ('candidate', 'active')
+        AND kind = ?
+        AND (? IS NULL OR topic_id = ?)
+      ORDER BY updated_at DESC`).all(input.kind, topicId, topicId) as MemoryRow[];
+
+    // 内容等价：不重复生成，直接返回已有记忆。
+    const same = existing.find((row) => normalize(row.content) === target);
+    if (same) {
+      return { memory: memoryView(same), duplicateOf: same.id, conflicts: [] };
+    }
+    // 同类同范围但内容不同：记为冲突，交给用户判断，不自动覆盖。
+    const conflicts = existing
+      .filter((row) => row.status === 'active')
+      .map((row) => ({ id: row.id, content: row.content, status: row.status }));
+
+    const refs = [...new Set([input.sourceRef, ...(input.extraSourceRefs ?? [])])];
+    const id = randomUUID();
+    const t = Date.now();
+    sqlite.prepare(`INSERT INTO memories
+      (id, kind, title, content, status, scope, topic_id, verification_status, source_type,
+       source_ref, valid_from, valid_until, supersedes_id, enabled, revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'candidate', ?, ?, 'unverified', 'ai_extracted', ?, NULL, ?, NULL, 0, 1, ?, ?)`)
+      .run(
+        id, input.kind, input.title ?? null, input.content, scope, topicId,
+        input.sourceRef, input.validUntil ?? null, t, t,
+      );
+    writeSources(id, refs, t);
+    return { memory: getMemory(id), duplicateOf: null, conflicts };
+  }).immediate();
+}
+
+/** 确认候选：转为 active 并标注用户已确认。可声明取代某几条旧记忆。 */
+export function confirmMemory(id: string, input: { revision: number; supersedes?: string[] }) {
+  return sqlite.transaction(() => {
+    const current = memoryRow(id);
+    assertRevision(current.revision, input.revision);
+    if (current.status !== 'candidate') throw new WorkspaceError(409, 'memory_not_candidate');
+    sqlite.prepare(`UPDATE memories SET status = 'active', enabled = 1,
+        verification_status = 'user_confirmed', revision = revision + 1, updated_at = ?
+      WHERE id = ?`).run(Date.now(), id);
+    for (const oldId of input.supersedes ?? []) {
+      if (oldId === id) continue;
+      const old = memoryRow(oldId);
+      if (old.status === 'superseded') continue;
+      sqlite.prepare(`UPDATE memories SET status = 'superseded', enabled = 0, supersedes_id = ?,
+          revision = revision + 1, updated_at = ? WHERE id = ?`).run(id, Date.now(), oldId);
+    }
+    return getMemory(id);
+  }).immediate();
+}
+
+/** 拒绝候选：候选尚未进入长期记忆，直接移除；不影响任何原始记录。 */
+export function rejectMemoryCandidate(id: string, expected: number): void {
+  sqlite.transaction(() => {
+    const current = memoryRow(id);
+    assertRevision(current.revision, expected);
+    if (current.status !== 'candidate') throw new WorkspaceError(409, 'memory_not_candidate');
+    sqlite.prepare('DELETE FROM memories WHERE id = ?').run(id);
+  }).immediate();
+}
+
+export function setMemoryStatus(id: string, expected: number, status: 'active' | 'disabled') {
+  return sqlite.transaction(() => {
+    assertRevision(memoryRow(id).revision, expected);
+    sqlite.prepare(`UPDATE memories SET status = ?, enabled = ?, revision = revision + 1,
+        updated_at = ? WHERE id = ?`)
+      .run(status, status === 'active' ? 1 : 0, Date.now(), id);
     return getMemory(id);
   }).immediate();
 }
 
 export function editMemory(id: string, input: z.infer<typeof memoryEdit>) {
   return sqlite.transaction(() => {
-    const current = getMemory(id);
+    const current = memoryRow(id);
     assertRevision(current.revision, input.revision);
     const source = input.sourceRef ?? current.sourceRef;
     getNode(source);
-    sqlite.prepare(`UPDATE memories SET kind = ?, content = ?, source_ref = ?, enabled = ?,
-      revision = revision + 1, updated_at = ? WHERE id = ?`)
-      .run(input.kind ?? current.kind, input.content ?? current.content, source,
-        Number(input.enabled ?? current.enabled), Date.now(), id);
+    const scope = input.scope ?? current.scope;
+    const topicId = input.topicId === undefined ? current.topicId : input.topicId;
+    checkTopicScope(scope, topicId);
+    // 兼容既有 enabled 开关：false → disabled；true 把 disabled 拉回 active。
+    const nextStatus = input.enabled === undefined
+      ? current.status
+      : (input.enabled ? (current.status === 'disabled' ? 'active' : current.status) : 'disabled');
+    const nextEnabled = input.enabled === undefined ? current.enabled : Number(input.enabled);
+    sqlite.prepare(`UPDATE memories SET kind = ?, title = ?, content = ?, scope = ?, topic_id = ?,
+        source_ref = ?, valid_until = ?, status = ?, enabled = ?,
+        revision = revision + 1, updated_at = ? WHERE id = ?`)
+      .run(
+        input.kind ?? current.kind,
+        input.title === undefined ? current.title : input.title,
+        input.content ?? current.content,
+        scope, topicId, source,
+        input.validUntil === undefined ? current.validUntil : input.validUntil,
+        nextStatus, nextEnabled,
+        Date.now(), id,
+      );
+    if (input.sourceRef) writeSources(id, [input.sourceRef], Date.now());
     return getMemory(id);
   }).immediate();
 }
 
 export function deleteMemory(id: string, expected: number): void {
   sqlite.transaction(() => {
-    assertRevision(getMemory(id).revision, expected);
+    assertRevision(memoryRow(id).revision, expected);
     sqlite.prepare('DELETE FROM memories WHERE id = ?').run(id);
   }).immediate();
 }
 
 export function memoryReference(id: string): Reference {
-  const memory = getMemory(id);
-  if (!memory.enabled) throw new WorkspaceError(409, 'memory_disabled');
-  const source = getNode(memory.sourceRef);
+  const row = memoryRow(id);
+  const status = effectiveStatus(row);
+  if (status !== 'active' || row.enabled !== 1) {
+    throw new WorkspaceError(409, status === 'expired' ? 'memory_expired' : 'memory_disabled');
+  }
+  const source = getNode(row.sourceRef);
   return {
-    ref: `memory:${id}`, title: source.title, href: source.href, revision: memory.revision,
-    excerpt: memory.content.slice(0, 1000), basis: 'user_confirmed', sourceRef: memory.sourceRef,
+    ref: `memory:${id}`, title: row.title ?? source.title, href: source.href, revision: row.revision,
+    excerpt: row.content.slice(0, 1000),
+    // 用户确认过的才标 user_confirmed；AI 候选未确认时不应进入上下文。
+    basis: row.verificationStatus === 'user_confirmed' ? 'user_confirmed' : 'record',
+    sourceRef: row.sourceRef,
   };
 }
 
