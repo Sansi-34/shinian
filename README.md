@@ -1,5 +1,7 @@
 # 拾念 SHINIAN
 
+[工作区 API 与迁移指南](docs/workspace-api-contract.md)
+
 单机单人使用的记录工具：把「试过什么、结果如何、条件是什么」留下来，下次遇到同类问题时能找回来并核对。
 
 记下念头 → 试一步 → 记录真实结果 → 沉淀一条可复用的经验 → 下次找回并复用。
@@ -22,8 +24,10 @@
 | 日程 | `/schedule` | 仅手动创建；单次范围查询 ≤62 天，跨日安排 ≤7 天；无重复日程与外部日历同步 |
 | 研究（GitHub） | `/research`、念头详情 | 官方 REST 只读；候选 ≤10、深入 ≤3；Token 可选 |
 | 操作动态 | `/activity` | 从业务表派生的最近事件，不保留完整变更历史 |
-| AI 设置 | `/settings/ai` | OpenAI 兼容 Chat Completions，非流式、不支持工具调用 |
-| 导出与备份 | 设置页、`scripts/` | JSON 导出 `schemaVersion: 7`；恢复靠整库 SQLite 备份 |
+| AI 设置 | `/settings/ai` | OpenAI 兼容 Chat Completions，首页辅助对话提供 SSE |
+| 规划 | `/api/plans` | 手动计划、版本历史、AI 草案、明确确认 |
+| 个人记忆与知识关系 | `/api/memories`、`/api/knowledge-relations` | 可追溯来源，记忆可禁用，AI 关联待用户确认 |
+| 导出与备份 | 设置页、`scripts/` | JSON 导出 `schemaVersion: 8`，SQLite 备份支持恢复 |
 
 ## AI 的边界
 
@@ -45,7 +49,7 @@
 
 ## 数据模型
 
-21 张表，14 个迁移文件（`drizzle/migrations/0000`–`0012`），服务启动时自动应用。
+数据库迁移位于 `drizzle/migrations/`，服务启动时按顺序应用。
 
 | 表 | 内容 |
 |---|---|
@@ -59,7 +63,9 @@
 | `research_runs` / `research_sources` / `github_settings` | 研究任务、取回的资料来源、GitHub 设置 |
 | `record_queries` | 问答过程记录（不进 JSON 导出） |
 | `ai_settings` / `ai_generations` | 模型配置与生成记录（不含明文密钥） |
-| `accounts` / `sessions` / `mutation_receipts` | 本地登录、会话、幂等回执 |
+| `accounts` / `workspace_owner` / `sessions` / `mutation_receipts` | 唯一工作区管理员、会话、幂等回执 |
+| `plans` / `plan_versions` / `plan_drafts` | 正式计划、历史版本、待确认建议 |
+| `memories` / `knowledge_relations` | 用户确认的记忆、带依据的知识关系 |
 
 ## 目录结构
 
@@ -74,11 +80,17 @@ docs/           接口契约与实现记录
 
 ## 运行
 
-```bash
-cp .env.example .env.local     # NODE_ENV / DATABASE_URL / PORT / HOST
+升级现有数据库前先备份，并在副本上验证迁移。首次运行需要指定工作区管理员。旧库使用一个已存在的用户名，新库可指定新用户名。应用迁移时旧会话会失效。
+
+```powershell
 npm install
-npm run build && npm run serve # http://127.0.0.1:3000
+npm run build
+$env:SHINIAN_OWNER_USERNAME = '你的用户名'
+$env:SHINIAN_OWNER_PASSWORD = Read-Host '工作区密码，至少 12 字符' -MaskInput
+npm run serve
 ```
+
+默认服务地址为 `http://127.0.0.1:3000`。设置成功后可清除进程启动环境中的账号和密码，后续启动读取 SQLite 中的管理员与密码哈希。重置密码时用同一用户名、新密码和 `SHINIAN_RESET_OWNER_PASSWORD=1` 启动一次，再移除重置变量。配置文件可显式通过 `node --env-file=.env.local --import tsx src/server/index.ts` 加载。
 
 开发模式：`npm run dev`（Vite）与 `npm run serve`（API）分别启动。
 
@@ -86,6 +98,7 @@ npm run build && npm run serve # http://127.0.0.1:3000
 
 ```bash
 npm run typecheck        # tsc --noEmit
+npm run test:workspace   # 隔离 SQLite 与假模型，验证工作区端到端流程
 npm run test:api         # 其余 test:* 同理：search / consistency / ai / experience / activity
 npm run test:review      # review / links / ask / topics / export / backup
 npm run test:e2e         # 浏览器 E2E（需本机 Chrome，puppeteer-core）
@@ -98,10 +111,10 @@ npm run backup           # 整库备份到 backups/
 
 ## 已知边界
 
-- 单机单人：有本地登录但只有一个账号，无多用户隔离、无多端同步、无限流与密码哈希之外的生产级账号能力
+- 单人工作区采用唯一管理员和密码登录，多人部署各自使用独立实例和数据库。
 - 无 JSON 导入；恢复依靠整库 SQLite 备份 + 启动迁移
-- 无流式输出、工具调用、MCP、多模型中心、自动记忆
+- 首页 AI 辅助支持流式输出。自动记忆、外部工具执行、MCP 与多模型中心尚处于设计阶段。
 - 检索为 `LIKE` 子串，未启用 FTS5，未在上万条记录量级压测
 - 日程无重复规则、无外部日历同步、无系统推送；DST 只对 `America/New_York` 边界做过自动化验证
-- 导出为 `schemaVersion: 7`，包含念头/尝试/引用、关联、日程、回顾、研究、经验、主题；`record_queries`、`ai_settings`、`ai_generations` 不导出
+- JSON 导出为 `schemaVersion: 8`，包含工作区业务数据，排除会话、凭据及未确认的模型建议。
 - 真实模型质量只做过有限人工核对，其余 AI 流程用固定响应的假模型验证协议、结构与失败分类，不代表回答质量
