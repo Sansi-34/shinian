@@ -41,3 +41,13 @@ output/obsidian-test-vault/
 __pycache__/
 *.pyc
 audit/
+
+# 宣传物料与大体积媒体（本地素材，不入库）
+*.mp4
+tarot_holographic_float.gif
+render_tarot_holographic.py
+拾念_SHINIAN_快速试用教程.docx
+拾念_SHINIAN_快速试用教程.pdf
+
+# Qoder 站点发布描述（本地编辑器发布状态，含站点/部署 ID）
+.拾念 SHINIAN.qoder.site
