@@ -7,6 +7,8 @@ import {
   readGithubToken,
 } from './githubSettings';
 import { GithubApiError, getGithubUser } from './githubClient';
+import * as explore from './researchEngine';
+import { WorkspaceError } from './workspaceApi';
 import {
   RESEARCH_LIMITS,
   adoptResearchExperiment,
@@ -450,5 +452,54 @@ export function registerResearchRoutes(fastify: FastifyInstance): void {
     const attempt = sqlite.prepare('SELECT id FROM attempts WHERE id = ?').get(id);
     if (!attempt) return reply.code(404).send({ error: 'attempt_not_found' });
     return { research: attemptResearchLink(id) };
+  });
+  // ---------- 外部探索（TASK-008B） ----------
+  // 注意：静态路径 /api/research/explore 在 Fastify 路由树中优先于 /api/research/:id。
+  fastify.post('/api/research/explore', { preHandler: requireAuth }, async (req, reply) => {
+    const parsed = explore.exploreCreate.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
+    }
+    const controller = new AbortController();
+    try {
+      const result = await explore.runExplore(parsed.data, controller.signal);
+      return reply.code(parsed.data ? 201 : 201).send({ explore: result });
+    } catch (error) {
+      if (error instanceof WorkspaceError) {
+        return reply.code(error.status).send({ error: error.error, ...error.details });
+      }
+      return reply.code(500).send({ error: 'internal_error', message: (error as Error).message.slice(0, 200) });
+    }
+  });
+
+  fastify.get('/api/research/explore', { preHandler: requireAuth }, async (req) => {
+    const query = req.query as { limit?: string; offset?: string };
+    const limit = Math.min(50, Math.max(1, Number.parseInt(query.limit ?? '20', 10) || 20));
+    const offset = Math.max(0, Number.parseInt(query.offset ?? '0', 10) || 0);
+    return explore.listExplores(limit, offset);
+  });
+
+  fastify.get('/api/research/explore/:id', { preHandler: requireAuth }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return { explore: explore.getExplore(id) };
+    } catch (error) {
+      if (error instanceof WorkspaceError) {
+        return reply.code(error.status).send({ error: error.error });
+      }
+      throw error;
+    }
+  });
+
+  fastify.post('/api/research/explore/:id/cancel', { preHandler: requireAuth }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return { explore: explore.cancelExplore(id) };
+    } catch (error) {
+      if (error instanceof WorkspaceError) {
+        return reply.code(error.status).send({ error: error.error });
+      }
+      throw error;
+    }
   });
 }

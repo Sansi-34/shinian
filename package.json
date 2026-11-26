@@ -21,6 +21,7 @@
     "test:context": "python scripts/test_context_engine.py",
     "test:context:fusion": "python scripts/test_context_fusion.py",
     "test:resources": "python scripts/test_resources.py",
+    "test:research:explore": "python scripts/test_research_explore.py",
     "test:search": "python scripts/test_search.py",
     "test:consistency": "python scripts/test_consistency.py",
     "test:ai": "python scripts/test_ai.py",
