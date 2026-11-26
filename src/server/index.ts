@@ -102,6 +102,7 @@ import {
 import { registerScheduleRoutes } from './scheduleRoutes';
 import { registerNextActionRoutes } from './nextActionRoutes';
 import { registerResearchRoutes } from './researchRoutes';
+import { registerToolRoutes } from './toolRoutes';
 import { registerGraphRoutes } from './graphRoutes';
 import { registerLinkRoutes } from './linkRoutes';
 import { getCaptureResearchCount, getResearchExportRows } from './researchService';
@@ -1324,6 +1325,7 @@ runWithTenant(defaultTenant, () => {
 
   // 研究一下（GitHub 开源项目调研）
   registerResearchRoutes(fastify);
+  registerToolRoutes(fastify);
 
   // 知识网络（只读投影）
   registerGraphRoutes(fastify);
