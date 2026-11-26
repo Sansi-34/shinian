@@ -15,12 +15,13 @@
 import { sqlite } from '../db/db';
 import { getNode, memoryReference, type Reference } from './knowledgeService';
 import { getPlan } from './planService';
+import { resolvePolicy, type ContextPolicy, type Scene, type SourceKey } from './contextPolicy';
 
 const DEFAULT_BUDGET_CHARS = 12_000;
 const MAX_ITEMS = 8;
 const EXCERPT_CHARS = 600;
 
-export type ContextSection = 'topic_state' | 'memory' | 'record' | 'explicit';
+export type ContextSection = 'topic_state' | 'memory' | 'record' | 'graph' | 'explicit';
 
 export type ContextItem = {
   ref: string;
@@ -58,15 +59,28 @@ export type ContextBundle = {
   items: ContextItem[];
   topicState: TopicState | null;
   dropped: Array<{ ref: string; section: ContextSection; score: number; reason: string }>;
+  /** 检索到但因不可引用被排除的条目（停用/过期/已删除）。 */
+  excluded: Array<{ ref: string; section: ContextSection; reason: string }>;
   budget: { limitChars: number; usedChars: number; itemLimit: number };
   /** 本次使用的检索词，便于排查中文召回问题。 */
   terms: string[];
+  policy: ContextPolicy;
+  stats: {
+    scene: Scene;
+    perSource: Record<string, { items: number; chars: number }>;
+    graph: { candidates: number; edges: number; truncated: boolean };
+    retrieved: number;
+    used: number;
+    elapsedMs: number;
+  };
   notes: string[];
 };
 
 export type ContextRequest = {
   query: string;
   mode: string;
+  /** 调用方显式声明的场景；不传则由 mode 与主题推断。 */
+  scene?: Scene;
   topicId?: string | null;
   planId?: string | null;
   explicitRefs?: string[];
@@ -312,17 +326,83 @@ function scoreOf(
 
 const sizeOf = (item: ContextItem) => item.title.length + item.excerpt.length;
 
+/** 上下文来源 → 策略里的预算槽位。 */
+const SOURCE_OF: Record<ContextSection, SourceKey> = {
+  explicit: 'records',
+  topic_state: 'topic_state',
+  memory: 'memory',
+  record: 'records',
+  graph: 'graph',
+};
+
+type GraphExpansion = { refs: string[]; edges: number; truncated: boolean };
+
+/**
+ * 知识网络扩展（§6）：只沿 status='confirmed' 的关系走，一跳或两跳，硬上限。
+ *
+ * 可信边界：`workspace_knowledge_relations` 视图里 AI 提议的关系默认是 pending，
+ * 被 status 过滤掉；剩下的要么是用户确认的关系，要么是从真实业务表投影出来的
+ * 结构关系（主题成员、引用、证据）。因此这里不会把未确认关系当事实。
+ * 没有来源或指向非法实体的引用会在 getNode / push 阶段被自然丢弃。
+ */
+function expandGraph(seeds: string[], depth: 0 | 1 | 2, maxNodes: number): GraphExpansion {
+  if (depth === 0 || maxNodes <= 0 || seeds.length === 0) {
+    return { refs: [], edges: 0, truncated: false };
+  }
+  const allowed = new Set(['capture', 'experience', 'attempt', 'topic', 'plan']);
+  const seen = new Set(seeds);
+  let frontier = seeds.filter((ref) => allowed.has(ref.split(':')[0]));
+  const out: string[] = [];
+  let edges = 0;
+  let truncated = false;
+
+  for (let hop = 0; hop < depth; hop += 1) {
+    if (frontier.length === 0) break;
+    const marks = frontier.map(() => '?').join(',');
+    const rows = sqlite.prepare(`SELECT source_ref AS a, target_ref AS b
+      FROM workspace_knowledge_relations
+      WHERE status = 'confirmed' AND (source_ref IN (${marks}) OR target_ref IN (${marks}))
+      LIMIT 200`).all(...frontier, ...frontier) as Array<{ a: string; b: string }>;
+
+    const next: string[] = [];
+    for (const row of rows) {
+      edges += 1;
+      for (const ref of [row.a, row.b]) {
+        if (seen.has(ref)) continue;
+        seen.add(ref);
+        if (!allowed.has(ref.split(':')[0])) continue;
+        if (out.length >= maxNodes) {
+          truncated = true;
+          continue;
+        }
+        out.push(ref);
+        next.push(ref);
+      }
+    }
+    frontier = next;
+  }
+  return { refs: out, edges, truncated };
+}
+
 export function buildContext(input: ContextRequest): ContextBundle {
+  const startedAt = Date.now();
   const query = input.query.trim();
   const useMemory = input.useMemory !== false;
-  const budgetChars = Math.min(18_000, Math.max(1_000, input.budgetChars ?? DEFAULT_BUDGET_CHARS));
-  const itemLimit = Math.min(MAX_ITEMS, Math.max(1, input.maxItems ?? MAX_ITEMS));
+  const policy = resolvePolicy({
+    mode: input.mode, topicId: input.topicId ?? null, planId: input.planId ?? null, scene: input.scene,
+  });
+  const budgetChars = Math.min(
+    18_000,
+    Math.max(1_000, input.budgetChars ?? Math.min(DEFAULT_BUDGET_CHARS, policy.total.maxChars)),
+  );
+  const itemLimit = Math.min(MAX_ITEMS, Math.max(1, input.maxItems ?? policy.total.maxItems));
   const topicId = input.topicId ?? null;
   const notes: string[] = [];
   const terms = extractTerms(query);
 
   const candidates: ContextItem[] = [];
   const seen = new Set<string>();
+  const excluded: ContextBundle['excluded'] = [];
 
   const push = (ref: string, section: ContextSection, updatedAt: number, verification?: string) => {
     if (seen.has(ref)) return;
@@ -333,7 +413,8 @@ export function buildContext(input: ContextRequest): ContextBundle {
         ? memoryReference(ref.slice('memory:'.length))
         : getNode(ref, EXCERPT_CHARS);
     } catch {
-      return; // 不可引用（已停用/过期/已删除）→ 不注入
+      excluded.push({ ref, section, reason: '不可引用：已停用/过期/已删除或无来源' });
+      return;
     }
     seen.add(ref);
     const { score, reason } = scoreOf(section, ref, query, updatedAt, verification);
@@ -346,7 +427,8 @@ export function buildContext(input: ContextRequest): ContextBundle {
 
   for (const ref of input.explicitRefs ?? []) push(ref, 'explicit', Date.now());
 
-  const state = topicId ? topicState(topicId) : null;
+  // 主题状态：受策略控制（普通问题不读）。
+  const state = topicId && policy.sources.topic_state.enabled ? topicState(topicId) : null;
   if (state) {
     push(`topic:${state.topicId}`, 'topic_state', Date.now());
     if (state.latestPlan) push(`plan:${state.latestPlan.id}`, 'topic_state', Date.now());
@@ -354,19 +436,46 @@ export function buildContext(input: ContextRequest): ContextBundle {
       push(`attempt:${attempt.id}`, 'topic_state', attempt.observedAt ?? Date.now());
     }
   }
+  if (topicId && !policy.sources.topic_state.enabled) {
+    notes.push(`场景 ${policy.scene} 不读取主题状态。`);
+  }
+
+  let graphStats = { candidates: 0, edges: 0, truncated: false };
 
   if (query.length > 0) {
     const params = likeParams(terms, query);
-    for (const row of searchRecords(params, topicId)) {
-      // 记录类必须通过证据强度门槛，避免二元组误召回。
-      if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'record', row.updatedAt);
-    }
-    if (useMemory) {
-      for (const row of searchMemories(params, topicId)) {
-        if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'memory', row.updatedAt, row.verification);
+
+    if (policy.sources.records.enabled) {
+      for (const row of searchRecords(params, topicId)) {
+        // 记录类必须通过证据强度门槛，避免二元组误召回。
+        if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'record', row.updatedAt);
       }
-    } else {
+    }
+
+    if (useMemory && policy.sources.memory.enabled) {
+      for (const row of searchMemories(params, topicId)) {
+        if (hasEnoughEvidence(row.ref, terms, query)) {
+          push(row.ref, 'memory', row.updatedAt, row.verification);
+        }
+      }
+    } else if (!useMemory) {
       notes.push('本次请求已关闭长期记忆，未注入任何记忆。');
+    } else {
+      notes.push(`场景 ${policy.scene} 不读取长期记忆。`);
+    }
+
+    // 知识网络扩展：以已入选的实体为种子，受限跳数与节点数。
+    if (policy.sources.graph.enabled) {
+      const seeds = candidates
+        .filter((item) => item.section !== 'memory')
+        .map((item) => item.ref);
+      const expansion = expandGraph(seeds, policy.graphDepth, policy.sources.graph.maxItems * 2);
+      graphStats = {
+        candidates: expansion.refs.length,
+        edges: expansion.edges,
+        truncated: expansion.truncated,
+      };
+      for (const ref of expansion.refs) push(ref, 'graph', Date.now());
     }
   }
 
@@ -374,22 +483,47 @@ export function buildContext(input: ContextRequest): ContextBundle {
 
   const items: ContextItem[] = [];
   const dropped: ContextBundle['dropped'] = [];
+  const perSource: Record<string, { items: number; chars: number }> = {};
   let usedChars = 0;
+
   for (const item of candidates) {
+    const slot = SOURCE_OF[item.section];
+    const budget = policy.sources[slot];
+    const used = (perSource[slot] ??= { items: 0, chars: 0 });
+    const size = sizeOf(item);
+
+    if (!budget.enabled) {
+      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: `场景 ${policy.scene} 不启用该来源` });
+      continue;
+    }
+    // 用户显式选择的来源不受单来源配额限制，但仍计入总量。
+    if (item.section !== 'explicit') {
+      if (used.items >= budget.maxItems) {
+        dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出该来源条数配额' });
+        continue;
+      }
+      if (used.chars + size > budget.maxChars) {
+        dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出该来源字符配额' });
+        continue;
+      }
+    }
     if (items.length >= itemLimit) {
-      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出条数上限' });
+      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出总条数上限' });
       continue;
     }
-    if (usedChars + sizeOf(item) > budgetChars) {
-      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出字符预算' });
+    if (usedChars + size > budgetChars) {
+      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出总字符预算' });
       continue;
     }
+
     items.push(item);
-    usedChars += sizeOf(item);
+    usedChars += size;
+    used.items += 1;
+    used.chars += size;
   }
 
   if (dropped.length > 0) {
-    notes.push(`共 ${dropped.length} 条因预算或条数上限未发送；未静默修改任何事实。`);
+    notes.push(`共 ${dropped.length} 条因场景或预算未发送；未静默修改任何事实。`);
   }
   if (items.length === 0) {
     notes.push('没有找到可用的个人记录或记忆，回答将只基于当前问题。');
@@ -399,8 +533,18 @@ export function buildContext(input: ContextRequest): ContextBundle {
     items,
     topicState: state,
     dropped,
+    excluded,
     budget: { limitChars: budgetChars, usedChars, itemLimit },
     terms,
+    policy,
+    stats: {
+      scene: policy.scene,
+      perSource,
+      graph: graphStats,
+      retrieved: candidates.length,
+      used: items.length,
+      elapsedMs: Date.now() - startedAt,
+    },
     notes,
   };
 }
@@ -411,7 +555,10 @@ export function contextPayload(bundle: ContextBundle) {
     topicState: bundle.topicState,
     sources: bundle.items.map((item) => ({
       ref: item.ref, title: item.title, excerpt: item.excerpt,
-      revision: item.revision, href: item.href, basis: item.basis, sourceRef: item.sourceRef,
+      revision: item.revision, href: item.href, basis: item.basis,
+      sourceRef: item.sourceRef,
+      /** 来源类别：便于前端区分「个人记忆 / 业务记录 / 图谱关联」。 */
+      section: item.section,
     })),
     notes: bundle.notes,
   };

@@ -316,14 +316,20 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
   }, (req, reply) => ai.answerWithContext(req.session.accountId!, ai.conversationInput.parse(req.body), responseSignal(reply)));
 
   // 预览 ContextEngine 会挑什么：不调用模型，便于前端展示与排查。
+  // 需要会话，返回的永远是当前账号自己的数据；debug=true 才额外返回排除项与统计。
   const contextInput = z.strictObject({
     query: z.string().trim().min(1).max(4000),
     mode: z.enum(['capture', 'discuss', 'explore', 'plan', 'recall', 'review']).optional(),
+    scene: z.enum([
+      'general', 'discussion', 'planning', 'scheduling', 'recall',
+      'topic_continue', 'review', 'knowledge_explore',
+    ]).optional(),
     topicId: resourceId.optional(),
     planId: resourceId.optional(),
     refs: z.array(ai.contextRef).max(8).optional(),
     useMemory: z.boolean().optional(),
     budgetChars: z.number().int().min(1000).max(18000).optional(),
+    debug: z.boolean().optional(),
   });
   bind('POST', '/api/ai/context', 'Preview the personal context that would be sent', {
     body: contextInput,
@@ -335,15 +341,31 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       dropped: z.array(z.object({
         ref: z.string(), section: z.string(), score: z.number(), reason: z.string(),
       })),
+      scene: z.string(),
+      sceneReason: z.string(),
+      terms: z.array(z.string()),
+      policy: z.unknown(),
+      debug: z.unknown().optional(),
     }),
   }, (req) => {
     const body = contextInput.parse(req.body);
     const bundle = buildContext({
-      query: body.query, mode: body.mode ?? 'discuss',
+      query: body.query, mode: body.mode ?? 'discuss', scene: body.scene,
       topicId: body.topicId ?? null, planId: body.planId ?? null,
       explicitRefs: body.refs, useMemory: body.useMemory, budgetChars: body.budgetChars,
     });
-    return { ...contextPayload(bundle), budget: bundle.budget, dropped: bundle.dropped };
+    return {
+      ...contextPayload(bundle),
+      budget: bundle.budget,
+      dropped: bundle.dropped,
+      scene: bundle.policy.scene,
+      sceneReason: bundle.policy.reason,
+      terms: bundle.terms,
+      policy: bundle.policy,
+      ...(body.debug === true
+        ? { debug: { excluded: bundle.excluded, stats: bundle.stats } }
+        : {}),
+    };
   });
   bind('POST', '/api/captures/:id/organize-draft', 'Suggest an edited version of a capture', {
     result: z.object({ draft: ai.captureDraftOutput, source: reference }), errors: providerErrors,
