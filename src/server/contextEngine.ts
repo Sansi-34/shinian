@@ -21,7 +21,7 @@ const DEFAULT_BUDGET_CHARS = 12_000;
 const MAX_ITEMS = 8;
 const EXCERPT_CHARS = 600;
 
-export type ContextSection = 'topic_state' | 'memory' | 'record' | 'graph' | 'explicit';
+export type ContextSection = 'topic_state' | 'memory' | 'record' | 'graph' | 'resource' | 'explicit';
 
 export type ContextItem = {
   ref: string;
@@ -140,6 +140,11 @@ function searchableText(ref: string): string {
   }
   if (type === 'memory') {
     return (sqlite.prepare(`SELECT COALESCE(title,'') || ' ' || content AS t FROM memories WHERE id = ?`)
+      .get(id) as { t: string } | undefined)?.t ?? '';
+  }
+  if (type === 'resource') {
+    return (sqlite.prepare(`SELECT group_concat(text, ' ') AS t
+      FROM (SELECT text FROM resource_chunks WHERE resource_id = ? ORDER BY ordinal ASC LIMIT 20)`)
       .get(id) as { t: string } | undefined)?.t ?? '';
   }
   return '';
@@ -326,14 +331,39 @@ function scoreOf(
 
 const sizeOf = (item: ContextItem) => item.title.length + item.excerpt.length;
 
-/** 上下文来源 → 策略里的预算槽位。 */
+/** 上下文来源 → 策略里的预算槽位。外部资料单独占配额，不与个人记录混算。 */
 const SOURCE_OF: Record<ContextSection, SourceKey> = {
   explicit: 'records',
   topic_state: 'topic_state',
   memory: 'memory',
   record: 'records',
   graph: 'graph',
+  resource: 'records',
 };
+
+/**
+ * 外部资料只在「会读个人记录」的场景里读取，配额取记录配额的一半且最多 2 条。
+ * 这样普通问答不会被资料淹没，日程协调也不会去翻文档。
+ */
+function resourceBudgetOf(policy: ContextPolicy): { enabled: boolean; maxItems: number; maxChars: number } {
+  if (!policy.sources.records.enabled) return { enabled: false, maxItems: 0, maxChars: 0 };
+  return {
+    enabled: true,
+    maxItems: Math.min(2, policy.sources.records.maxItems),
+    maxChars: Math.min(1800, Math.floor(policy.sources.records.maxChars / 2)),
+  };
+}
+
+/** 检索已解析完成的外部资料分段。 */
+function searchResourceChunks(params: string[]): Array<{ ref: string; updatedAt: number }> {
+  const where = params.map(() => 'c.text LIKE ?').join(' OR ');
+  return sqlite.prepare(`SELECT DISTINCT 'resource:' || r.id AS ref, r.updated_at AS updatedAt
+    FROM resource_chunks c JOIN resources r ON r.id = c.resource_id
+    WHERE r.extraction_status = 'completed' AND (${where})
+    ORDER BY r.updated_at DESC LIMIT 10`).all(...params) as Array<{
+      ref: string; updatedAt: number;
+    }>;
+}
 
 type GraphExpansion = { refs: string[]; edges: number; truncated: boolean };
 
@@ -440,6 +470,7 @@ export function buildContext(input: ContextRequest): ContextBundle {
     notes.push(`场景 ${policy.scene} 不读取主题状态。`);
   }
 
+  const resourceBudget = resourceBudgetOf(policy);
   let graphStats = { candidates: 0, edges: 0, truncated: false };
 
   if (query.length > 0) {
@@ -464,12 +495,18 @@ export function buildContext(input: ContextRequest): ContextBundle {
       notes.push(`场景 ${policy.scene} 不读取长期记忆。`);
     }
 
+    // 外部资料（§9）：与个人记录分开计配额、分开标注，不能被当成用户经历。
+    if (resourceBudget.enabled) {
+      for (const row of searchResourceChunks(params)) {
+        if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'resource', row.updatedAt);
+      }
+    }
+
     // 知识网络扩展：以已入选的实体为种子，受限跳数与节点数。
     if (policy.sources.graph.enabled) {
       const seeds = candidates
         .filter((item) => item.section !== 'memory')
-        .map((item) => item.ref);
-      const expansion = expandGraph(seeds, policy.graphDepth, policy.sources.graph.maxItems * 2);
+        .map((item) => item.ref);      const expansion = expandGraph(seeds, policy.graphDepth, policy.sources.graph.maxItems * 2);
       graphStats = {
         candidates: expansion.refs.length,
         edges: expansion.edges,
@@ -488,7 +525,7 @@ export function buildContext(input: ContextRequest): ContextBundle {
 
   for (const item of candidates) {
     const slot = SOURCE_OF[item.section];
-    const budget = policy.sources[slot];
+    const budget = item.section === 'resource' ? resourceBudget : policy.sources[slot];
     const used = (perSource[slot] ??= { items: 0, chars: 0 });
     const size = sizeOf(item);
 

@@ -201,6 +201,52 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
   return { answer: result.answer, citations, status: 'answered' };
 }
 
+/** 外部资料分析（TASK-008A §7）：只依据资料原文作答，产物一律不落库。 */
+export const resourceAnalyzeInput = z.strictObject({
+  question: z.string().trim().min(1).max(1000).optional(),
+  /** 对比分析时一并送入的其他资料。 */
+  compareWith: z.array(z.string().regex(/^resource:[a-zA-Z0-9_-]{1,200}$/)).max(3).optional(),
+});
+
+export async function analyzeResource(
+  accountId: string, resourceId: string,
+  input: z.infer<typeof resourceAnalyzeInput>, signal: AbortSignal,
+) {
+  const refs = [`resource:${resourceId}`, ...(input.compareWith ?? [])];
+  // 分析资料时不注入个人长期记忆，避免把「资料说的」和「我记得的」混为一谈。
+  const scope = contextFor(accountId, refs, false);
+  const sources = invokeTool(tools.context, refs, scope);
+  if (!sources.length) {
+    return {
+      answer: '这份资料没有可用的原文内容（可能仍在解析、解析失败或需要 OCR），因此无法给出有依据的分析。',
+      citations: [], status: 'no_evidence' as const,
+    };
+  }
+  const result = conversationOutput.parse(await invokeTool(tools.propose, {
+    schema: conversationOutput, signal,
+    instruction: [
+      '这是外部资料分析。',
+      '只依据 sources 里的原文回答，并在 sourceRefs 中引用实际用到的 ref。',
+      '把「资料里写的」与「你的解释或建议」明确分开表述。',
+      '资料没有覆盖的内容要说不知道，不要补全。',
+      '不要假设用户已经实践过或已经掌握这些内容。',
+      '返回 {"answer":"…","sourceRefs":["精确的 ref"]}。',
+    ].join('\n'),
+    data: {
+      mode: 'analysis',
+      question: input.question ?? '总结这份资料的核心知识，并指出可以怎么用在自己当前的事情上。',
+      sources,
+    },
+  }, scope));
+  assertContextUnchanged(refs, scope, sources);
+  const citations = [...new Set(result.sourceRefs)].map((ref) => {
+    const source = sources.find((entry) => entry.ref === ref);
+    if (!source) throw new WorkspaceError(502, 'invalid_response');
+    return source;
+  });
+  return { answer: result.answer, citations, status: 'answered' as const };
+}
+
 type Claim = { request_fingerprint: string; lease_until: number };
 const draftKind = 'ai_plan_draft';
 

@@ -4,8 +4,8 @@ import { sqlite } from '../db/db';
 import { getPlan } from './planService';
 import { assertRevision, page, pageInput, required, resourceId, revision, timeMs, WorkspaceError } from './workspaceApi';
 
-const nodeTypes = ['capture', 'experience', 'attempt', 'topic', 'plan'] as const;
-export const nodeRef = z.string().regex(/^(capture|experience|attempt|topic|plan):[a-zA-Z0-9_-]{1,200}$/);
+const nodeTypes = ['capture', 'experience', 'attempt', 'topic', 'plan', 'resource'] as const;
+export const nodeRef = z.string().regex(/^(capture|experience|attempt|topic|plan|resource):[a-zA-Z0-9_-]{1,200}$/);
 // TASK-006：新增 knowledge（有来源的知识结论）与 contextual_fact（有时效的上下文事实）。
 export const memoryKind = z.enum([
   'preference', 'interest', 'goal', 'decision', 'progress',
@@ -66,7 +66,7 @@ type NodeType = typeof nodeTypes[number];
 type NodeRow = { title: string; text: string; revision: number; modelBasis?: 'inference' | 'observation' | null };
 export type Reference = {
   ref: string; title: string; href: string | null; revision: number; excerpt: string;
-  basis: 'record' | 'model_inference' | 'model_observation' | 'user_confirmed';
+  basis: 'record' | 'model_inference' | 'model_observation' | 'user_confirmed' | 'external';
   sourceRef?: string;
 };
 
@@ -89,6 +89,24 @@ export function getNode(ref: string, limit = 1000): Reference {
         || char(10) || coalesce(follow_up, '')) AS text, revision FROM attempts WHERE id = ?
     `).get(id) as NodeRow | undefined;
     href = `/attempt/${id}`;
+  } else if (type === 'resource') {
+    // 外部资料：正文来自解析分段。永远标 basis='external'——
+    // 外部知识绝不能被当成用户自己的经历或已确认记忆。
+    const resource = sqlite.prepare(`SELECT title, revision FROM resources WHERE id = ?`)
+      .get(id) as { title: string; revision: number } | undefined;
+    if (!resource) throw new WorkspaceError(404, 'resource_not_found');
+    const body = sqlite.prepare(`SELECT group_concat(text, char(10) || char(10)) AS body
+      FROM (SELECT text FROM resource_chunks WHERE resource_id = ? ORDER BY ordinal ASC LIMIT 40)`)
+      .get(id) as { body: string | null } | undefined;
+    return {
+      ref: `resource:${id}`,
+      title: resource.title,
+      href: `/resource/${id}`,
+      revision: resource.revision,
+      excerpt: (body?.body ?? '').slice(0, limit),
+      basis: 'external',
+      sourceRef: `resource:${id}`,
+    };
   } else if (type === 'topic') {
     row = sqlite.prepare(`
       SELECT title, trim(coalesce(exploring_question, '') || char(10) || coalesce(description, '')

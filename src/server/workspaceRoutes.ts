@@ -10,6 +10,7 @@ import * as practice from './practiceService';
 import { empty, idParams, resourceId, revision, route, timeMs, WorkspaceError } from './workspaceApi';
 import { buildOpenApiPaths, catalogStats, setOperation } from './apiCatalog';
 import { buildContext, contextPayload } from './contextEngine';
+import * as resources from './resourceService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -89,7 +90,7 @@ const relation = z.object({
 });
 const reference = z.object({
   ref: ai.contextRef, title: z.string(), excerpt: z.string(), revision, href: z.string().nullable(),
-  basis: z.enum(['record', 'model_inference', 'model_observation', 'user_confirmed']), sourceRef: knowledge.nodeRef.optional(),
+  basis: z.enum(['record', 'model_inference', 'model_observation', 'user_confirmed', 'external']), sourceRef: knowledge.nodeRef.optional(),
 });
 const attempt = z.object({
   id: resourceId, captureId: resourceId.nullable(), topicId: resourceId.nullable(), planId: resourceId.nullable(),
@@ -279,6 +280,100 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       memory: knowledge.setMemoryStatus(id(req), memoryRevisionOnly.parse(req.body).revision, status),
     }));
   }
+
+  // ---- 外部资料（TASK-008A） ------------------------------------------------
+  const resourceBody = z.object({
+    id: resourceId,
+    title: z.string(),
+    description: z.string().nullable(),
+    resourceType: z.enum(['text', 'pdf', 'url', 'github', 'doc', 'paper']),
+    sourceUrl: z.string().nullable(),
+    contentType: z.string().nullable(),
+    contentHash: z.string().nullable(),
+    extractionStatus: z.enum(['pending', 'processing', 'completed', 'failed']),
+    extractionError: z.string().nullable(),
+    sourceMetadata: z.unknown().nullable(),
+    charCount: z.number(),
+    revision,
+    ...dates,
+    chunks: z.array(z.object({
+      ordinal: z.number(), page: z.number().nullable(),
+      startOffset: z.number(), text: z.string(),
+    })).optional(),
+  });
+  const resourceResult = z.object({ resource: resourceBody, duplicate: z.boolean() });
+  const resourceErrors = { 404: 'resource_not_found' as const };
+
+  bind('GET', '/api/resources', 'List saved external resources', {
+    query: resources.resourceList, result: paged(resourceBody),
+  }, (req) => resources.listResources(resources.resourceList.parse(req.query)));
+
+  bind('GET', '/api/resources/search', 'Search inside resource text with page locations', {
+    query: resources.resourceSearch,
+    result: z.object({
+      matches: z.array(z.object({
+        resourceId: resourceId, ref: z.string(), title: z.string(), resourceType: z.string(),
+        extractionStatus: z.string(), revision, ordinal: z.number(),
+        page: z.number().nullable(), startOffset: z.number(), excerpt: z.string(),
+      })),
+    }),
+  }, (req) => ({ matches: resources.searchResources(resources.resourceSearch.parse(req.query)) }));
+
+  bind('POST', '/api/resources', 'Save a text resource', {
+    body: resources.resourceCreateText, result: resourceResult, creates: true,
+  }, (req, reply) => {
+    const result = resources.createTextResource(resources.resourceCreateText.parse(req.body));
+    return reply.code(result.duplicate ? 200 : 201).send(result);
+  });
+
+  bind('POST', '/api/resources/upload', 'Upload a PDF resource and extract its text', {
+    body: resources.resourceUpload, result: resourceResult, creates: true, errors: resourceErrors,
+  }, (req, reply) => {
+    const result = resources.uploadResource(resources.resourceUpload.parse(req.body));
+    return reply.code(result.duplicate ? 200 : 201).send(result);
+  });
+
+  bind('POST', '/api/resources/import-url', 'Save a web link and fetch its body when allowed', {
+    body: resources.resourceImportUrl, result: resourceResult, creates: true,
+    errors: { 502: 'fetch_failed' as const, 415: 'unsupported_content_type' as const, 413: 'resource_too_large' as const },
+  }, async (req, reply) => {
+    const result = await resources.importUrlResource(resources.resourceImportUrl.parse(req.body));
+    return reply.code(result.duplicate ? 200 : 201).send(result);
+  });
+
+  bind('GET', '/api/resources/:id', 'Get a resource with its parsed segments', {
+    result: z.object({ resource: resourceBody }), errors: resourceErrors,
+  }, (req) => ({ resource: resources.getResource(id(req)) }));
+
+  bind('PATCH', '/api/resources/:id', 'Edit resource title or notes', {
+    body: resources.resourceEdit, result: z.object({ resource: resourceBody }), errors: resourceErrors,
+  }, (req) => ({ resource: resources.editResource(id(req), resources.resourceEdit.parse(req.body)) }));
+
+  bind('DELETE', '/api/resources/:id', 'Delete a resource, its segments and relations', {
+    body: resources.resourceDelete, result: ok, errors: resourceErrors,
+  }, (req) => {
+    resources.deleteResource(id(req), resources.resourceDelete.parse(req.body).revision);
+    return { ok: true };
+  });
+
+  bind('POST', '/api/resources/:id/retry-extraction', 'Retry PDF text extraction', {
+    body: z.strictObject({ revision }), result: z.object({ resource: resourceBody }), errors: resourceErrors,
+  }, (req) => ({ resource: resources.retryExtraction(id(req)) }));
+
+  // AI 资料分析：只依据原文作答；不写记忆、不建计划、不生成经验。
+  bind('POST', '/api/resources/:id/analyze', 'Analyze a resource with AI using its original text', {
+    body: ai.resourceAnalyzeInput,
+    result: z.object({
+      answer: z.string(), citations: z.array(reference),
+      status: z.enum(['answered', 'no_evidence']),
+    }),
+    errors: resourceErrors,
+  }, (req, reply) => {
+    resources.getResource(id(req));
+    return ai.analyzeResource(
+      req.session.accountId!, id(req), ai.resourceAnalyzeInput.parse(req.body), responseSignal(reply),
+    );
+  });
 
   bind('GET', '/api/knowledge-relations', 'Query real and proposed relations', {
     query: knowledge.relationList, result: paged(relation).extend({ focus: reference.nullable(), nodes: z.array(reference) }),
