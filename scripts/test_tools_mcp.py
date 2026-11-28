@@ -175,7 +175,11 @@ def serve(work):
            "SHINIAN_MASTER_KEY_FILE": str(Path(work) / "master.key"),
            "SHINIAN_RESOURCE_DIR": str(Path(work) / "files"),
            # 受信任自部署：显式允许连接本地 MCP Server
-           "SHINIAN_MCP_ALLOW_LOCAL": "1"}
+           "SHINIAN_MCP_ALLOW_LOCAL": "1",
+           # TASK-009C-01 / P0-03：第三方 MCP 执行默认关闭。
+           # 本套件验证的是协议本身能否往返，因此显式打开「受控测试模式」开关；
+           # 关闭状态下的零接收断言见 scripts/test_tool_authorization.py。
+           "SHINIAN_ALLOW_MCP_EXECUTION": "1"}
     env.pop("SHINIAN_RESET_OWNER_PASSWORD", None)
     log = (Path(work) / "app.log").open("w+", encoding="utf-8")
     proc = subprocess.Popen(["node", "--import", "tsx", "src/server/index.ts"], cwd=ROOT,
@@ -216,6 +220,8 @@ def run(client, mcp_port, model_base):
     assert not any(tool["riskLevel"] in ("L2", "L3") for tool in tools["internalCatalog"]), \
         "L2/L3 工具不得注册"
     assert tools["mcpAllowLocal"] is True
+    assert tools["mcpExecutionEnabled"] is True, "受控测试模式应显式打开执行闸门"
+    assert all(tool["executable"] for tool in tools["tools"]), "执行闸门打开时工具应可执行"
     print("PASS +  只注册 L0/L1 工具；L2/L3 模型根本看不到")
 
     # ---------- A. 内部工具查询 ----------

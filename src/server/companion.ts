@@ -160,8 +160,9 @@ export async function respond(
 
   const policy = clampInitiative(policyFor(resolution.intent, { useMemory: input.useMemory }));
   const allTools = availableTools();
-  const scoped = allTools.filter((tool) =>
-    policy.toolScopes.some((prefix) => tool.id.startsWith(prefix)));
+  // `executable` 由服务端策略决定（外部 MCP 默认不可执行），不是模型或前端说了算。
+  const scoped = allTools.filter((tool) => tool.executable
+    && policy.toolScopes.some((prefix) => tool.id.startsWith(prefix)));
   const usable = input.useMcp === true ? scoped : scoped.filter((tool) => tool.source === 'internal');
 
   // 需要工具的意图：交给已有的有界工具循环，不另起一套。

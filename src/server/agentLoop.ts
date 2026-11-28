@@ -57,7 +57,9 @@ export async function runAgent(
   if (!row.enabled) throw new WorkspaceError(409, 'ai_disabled');
 
   const all = availableTools();
-  const tools = input.useMcp === true ? all : all.filter((tool) => tool.source === 'internal');
+  // 只把「服务端允许执行」的工具交给模型：发现不等于授权（AUDIT-009B P0-03）。
+  const tools = all.filter((tool) => tool.executable
+    && (input.useMcp === true || tool.source === 'internal'));
 
   const maxSteps = input.maxSteps ?? TOOL_LIMITS.maxDepth;
   const budget = { calls: 0, maxCalls: TOOL_LIMITS.maxCallsPerRequest };

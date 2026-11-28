@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { sqlite } from '../db/db';
 import { callMcpTool } from './mcpClient';
 import { getInternalTool, listInternalTools, type RiskLevel, type ToolContext, type ToolResult } from './toolRegistry';
+import { MCP_EXECUTION_DISABLED_CODE, mcpExecutionEnabled } from './toolAuthorization';
 import { WorkspaceError } from './workspaceApi';
 
 export const TOOL_LIMITS = {
@@ -116,8 +117,16 @@ function disabledToolsOf(serverId: string): Set<string> {
   }
 }
 
-/** 当前可用的工具清单（内部 L0/L1 + 已连接 Server 的已启用工具）。 */
+/**
+ * 当前可用的工具清单（内部 L0/L1 + 已连接 Server 的已启用工具）。
+ *
+ * `executable` 与「能不能被发现」是两件事：
+ *  - 内部 L2/L3 从不注册，所以这里内部工具恒为 executable；
+ *  - 外部 MCP 工具即使被发现、被启用，服务端总闸门关闭时也只是「可见不可执行」。
+ * 编排层与 AgentLoop 必须按 `executable` 过滤，不得把发现当成授权。
+ */
 export function availableTools() {
+  const mcpExecutable = mcpExecutionEnabled();
   const internal = listInternalTools().map((tool) => ({
     id: tool.id,
     name: tool.name,
@@ -126,6 +135,7 @@ export function availableTools() {
     serverId: null as string | null,
     riskLevel: tool.riskLevel,
     readOnly: tool.readOnly,
+    executable: true,
   }));
 
   const servers = sqlite.prepare(`SELECT id, name, tools_json AS toolsJson, disabled_tools_json AS disabledJson
@@ -152,6 +162,8 @@ export function availableTools() {
         // 外部工具一律按只读处理，不采信其自述
         riskLevel: 'L0' as RiskLevel,
         readOnly: true,
+        // 发现 ≠ 授权：总闸门关闭时外部工具不可执行
+        executable: mcpExecutable,
       }));
   });
 
@@ -242,6 +254,11 @@ export async function executeTool(
   }
 
   // MCP 工具
+  // 服务端总闸门（AUDIT-009B P0-03 临时风险控制）：V1 默认不开放第三方 MCP 执行。
+  // 这里在解析路由之前拒绝，确保「已连接 / 已启用 / 模型请求了」都不是授权证明。
+  if (!mcpExecutionEnabled()) {
+    return deny(MCP_EXECUTION_DISABLED_CODE, '服务端当前未开放第三方 MCP 工具执行。', 'L0');
+  }
   const route = resolveMcpTool(toolId);
   if (!route) return deny('tool_not_found', '工具不存在或已被停用。', 'L0');
   if (disabledToolsOf(route.serverId).has(route.toolName)) {

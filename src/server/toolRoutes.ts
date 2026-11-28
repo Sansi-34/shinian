@@ -10,6 +10,7 @@ import { sqlite } from '../db/db';
 import { agentInput, runAgent } from './agentLoop';
 import { connectAndDiscover, mcpAllowLocal, saveMcpToken } from './mcpClient';
 import { availableTools, listExecutions } from './toolExecutor';
+import { mcpExecutionEnabled } from './toolAuthorization';
 import { toolCatalog } from './toolRegistry';
 import { WorkspaceError } from './workspaceApi';
 
@@ -74,6 +75,11 @@ export function registerToolRoutes(fastify: FastifyInstance): void {
     internalCatalog: toolCatalog(),
     /** 外部 MCP 是否允许连接本机/内网（自部署管理员配置）。 */
     mcpAllowLocal: mcpAllowLocal(),
+    /**
+     * 服务端是否允许**执行**第三方 MCP 工具（AUDIT-009B P0-03 临时风险控制）。
+     * V1 默认 false：可以配置、连接、发现工具，但不能执行。
+     */
+    mcpExecutionEnabled: mcpExecutionEnabled(),
   }));
 
   fastify.get('/api/tool-executions', { preHandler: requireAuth }, async (req) => {
