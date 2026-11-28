@@ -12,7 +12,17 @@ import { fingerprint, readReceipt, resourceId, WorkspaceError, writeReceipt } fr
 
 const prompt = z.string().trim().min(1).max(4000);
 const modes = ['capture', 'discuss', 'explore', 'plan', 'recall', 'review'] as const;
-export const intentInput = z.strictObject({ input: prompt, mode: z.enum(modes).optional() });
+export const intentInput = z.strictObject({
+  input: prompt,
+  mode: z.enum(modes).optional(),
+  /** TASK-009A：13 意图体系下允许用户显式指定意图。 */
+  intent: z.enum([
+    'chat', 'capture', 'discuss', 'explore', 'plan', 'schedule',
+    'recall', 'practice', 'reflect', 'research', 'knowledge', 'memory',
+  ]).optional(),
+  page: z.string().trim().max(40).optional(),
+  topicId: resourceId.optional(),
+});
 export const contextRef = z.union([nodeRef, z.string().regex(/^memory:[a-zA-Z0-9_-]{1,200}$/)]);
 const selected = z.array(contextRef).max(8).optional();
 export const conversationInput = z.strictObject({

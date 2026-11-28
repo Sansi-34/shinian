@@ -23,6 +23,7 @@
     "test:resources": "python scripts/test_resources.py",
     "test:research:explore": "python scripts/test_research_explore.py",
     "test:tools": "python scripts/test_tools_mcp.py",
+    "test:companion": "python scripts/test_companion.py",
     "test:search": "python scripts/test_search.py",
     "test:consistency": "python scripts/test_consistency.py",
     "test:ai": "python scripts/test_ai.py",

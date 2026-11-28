@@ -75,9 +75,10 @@ def check_workspace(client, db, provider_base):
     get = lambda path: request(client, "GET", path, 200)
     post = lambda path, code, payload: request(client, "POST", path, code, payload)
     assert get("/openapi.json")["paths"]["/api/plan-drafts/{id}/accept"]["post"]["requestBody"]
-    assert post("/ai/intent", 200, {"mode": "capture", "input": "直接记录"}) == {
-        "mode": "capture", "requiresChoice": False,
-    }
+    _intent = post("/ai/intent", 200, {"mode": "capture", "input": "直接记录"})
+    # TASK-009A 起该接口为增量扩展（新增 intent / confidence / signals 等字段），
+    # 这里只校验对既有调用方承诺的两个字段。
+    assert _intent["mode"] == "capture" and _intent["requiresChoice"] is False
     assert post("/ai/respond", 200, {"mode": "recall", "input": "无来源"})["status"] == "no_evidence"
     request(client, "POST", "/ai/plan-drafts", 409, {"prompt": "test", "operationId": "unconfigured"}, "ai_not_configured")
 

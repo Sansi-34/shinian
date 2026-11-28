@@ -11,6 +11,8 @@ import { empty, idParams, resourceId, revision, route, timeMs, WorkspaceError } 
 import { buildOpenApiPaths, catalogStats, setOperation } from './apiCatalog';
 import { buildContext, contextPayload } from './contextEngine';
 import * as resources from './resourceService';
+import * as companion from './companion';
+import * as intentRouter from './intentRouter';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -396,11 +398,61 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     body: ai.relationSuggestion, result: z.object({ relation: relation.nullable() }), errors: providerErrors,
   }, async (req, reply) => ({ relation: await ai.suggestRelation(req.session.accountId!, ai.relationSuggestion.parse(req.body), responseSignal(reply)) }));
 
-  bind('POST', '/api/ai/intent', 'Suggest a mode without calling a model', {
-    body: ai.intentInput, result: z.object({
-      mode: z.enum(['capture', 'discuss', 'explore', 'plan', 'recall', 'review']), requiresChoice: z.boolean(),
+  bind('POST', '/api/ai/intent', 'Suggest an intent without calling a model', {
+    body: ai.intentInput,
+    result: z.object({
+      // 兼容既有调用方的 6 种 mode
+      mode: z.enum(['capture', 'discuss', 'explore', 'plan', 'recall', 'review']),
+      requiresChoice: z.boolean(),
+      // TASK-009A 增量字段
+      intent: z.string(),
+      confidence: z.string(),
+      signals: z.array(z.string()),
+      others: z.array(z.object({ intent: z.string(), score: z.number(), signals: z.array(z.string()) })),
+      needsConfirmation: z.boolean(),
+      question: z.string().nullable(),
+      candidates: z.array(z.object({ kind: z.string(), id: z.string(), title: z.string() })),
     }),
-  }, (req) => ai.routeIntent(ai.intentInput.parse(req.body)));
+  }, (req) => {
+    const body = ai.intentInput.parse(req.body);
+    const resolved = intentRouter.resolveIntent({
+      input: body.input, mode: body.mode, intent: body.intent,
+      page: body.page, topicId: body.topicId ?? null,
+    });
+    return {
+      mode: intentRouter.toLegacyMode(resolved.intent) as 'capture' | 'discuss' | 'explore' | 'plan' | 'recall' | 'review',
+      requiresChoice: resolved.confidence !== 'explicit',
+      intent: resolved.intent,
+      confidence: resolved.confidence,
+      signals: resolved.signals,
+      others: resolved.others,
+      needsConfirmation: resolved.needsConfirmation,
+      question: resolved.question,
+      candidates: resolved.candidates,
+    };
+  });
+
+  // 统一 AI 伙伴入口：一个身份，按意图调度已有能力（§05/§10）。
+  bind('POST', '/api/ai/chat', 'Unified companion entry: intent → policy → context/tools', {
+    body: companion.chatInput,
+    result: z.object({
+      status: z.enum(['answered', 'needs_confirmation', 'no_evidence']),
+      intent: z.unknown(),
+      policy: z.unknown(),
+      answer: z.string().nullable(),
+      question: z.string().nullable(),
+      candidates: z.array(z.object({ kind: z.string(), id: z.string(), title: z.string() })),
+      citations: z.array(reference),
+      steps: z.array(z.object({
+        toolId: z.string(), permissionStatus: z.string(), executionStatus: z.string(),
+      })).optional(),
+      degraded: z.string(),
+      observability: z.unknown(),
+    }),
+    errors: providerErrors,
+  }, (req, reply) => companion.respond(
+    req.session.accountId!, companion.chatInput.parse(req.body), responseSignal(reply),
+  ));
   bind('GET', '/api/ai/recall', 'Find local evidence before choosing what to send', {
     query: ai.recallSearch, result: z.object({ records: z.array(reference) }),
   }, (req) => ai.searchRecall(ai.recallSearch.parse(req.query)));
