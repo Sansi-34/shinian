@@ -38,8 +38,9 @@ import type {
   WorkspaceChangedEvent,
 } from './ipcValidators.js';
 import type { RecentVaultEntry, VaultInfo } from './vaultTypes.js';
+import type { OfflineBackupSummaryItem } from './offlineBackup.js';
 
-/** 契约 §3.2：11 个 invoke 通道名逐字冻结（前 7 个来自 001A，一字不得改）。 */
+/** 冻结的 invoke 通道名白名单（前 7 个来自 001A，#8..#11 来自 001BC，#12..#15 来自阶段三停机恢复与恢复密钥）。 */
 const CH = {
   vaultSelectDir: 'shinian:vault:select-dir',
   vaultSwitch: 'shinian:vault:switch',
@@ -52,6 +53,10 @@ const CH = {
   vaultOpen: 'shinian:vault:open',
   vaultRecent: 'shinian:vault:recent',
   desktopState: 'shinian:desktop:state',
+  backupList: 'shinian:backup:list',
+  backupRestore: 'shinian:backup:restore',
+  recoveryExport: 'shinian:recovery:export',
+  recoveryImport: 'shinian:recovery:import',
 } as const satisfies Record<string, IpcChannel>;
 
 /** 契约 §3.3：推事件通道名逐字冻结（main → renderer）。 */
@@ -73,8 +78,42 @@ export interface OfflineBackupResult {
   manifestSha256: string | null;
   exitCode: number;
   stderrTail: string;
-  /** 加法字段（Lead 批准）：`dev-cli` = 源码态走灾备 CLI；`packaged-unavailable` = 打包版暂无此能力。 */
-  mode?: 'dev-cli' | 'packaged-unavailable';
+  /** `builtin-offline` = 内置停机一致备份（开发态/打包态统一）；保留旧取值兼容。 */
+  mode?: 'builtin-offline' | 'dev-cli' | 'packaged-unavailable';
+  fileCount?: number;
+  attachmentCount?: number;
+  totalBytes?: number;
+}
+
+export interface OfflineRestoreResult {
+  ok: boolean;
+  restoredFrom: string | null;
+  safetyBackupPath: string | null;
+  restoredFiles: number;
+  restoredAttachments: number;
+  manifestSha256: string | null;
+  code: string | null;
+  message: string;
+}
+
+export interface RecoveryKeyExportResult {
+  saved: boolean;
+  canceled: boolean;
+  filePath: string | null;
+  vaultId: string | null;
+  masterKeyFingerprint: string | null;
+  createdAt: string | null;
+  message: string;
+}
+
+export interface RecoveryKeyImportResult {
+  imported: boolean;
+  canceled: boolean;
+  vaultId: string | null;
+  masterKeyFingerprint: string | null;
+  backend: 'safeStorage' | 'passphrase' | null;
+  matchesActiveVault: boolean;
+  message: string;
 }
 
 export interface AppMeta {
@@ -87,8 +126,7 @@ export interface AppMeta {
 }
 
 /**
- * 契约 §3.1：`window.shinianDesktop` 的完整暴露面。
- * 共 **11 个 invoke 方法 + 1 个事件订阅**，顺序即契约顺序。
+ * `window.shinianDesktop` 的完整暴露面（15 个具名 invoke 方法 + 1 个事件订阅，零泛型 invoke）。
  */
 export interface ShinianDesktopApi {
   // —— 001A 既有 7 个（通道名与返回形状一字不得改）——
@@ -108,6 +146,11 @@ export interface ShinianDesktopApi {
   getRecentVaults(): Promise<RecentVaultEntry[]>;
   /** 一次性拉取完整桌面状态（初始化状态 + Vault + Core + 错误）。 */
   getDesktopState(): Promise<DesktopState>;
+  // —— 阶段三新增 4 个（内置停机备份清单/恢复 + 恢复密钥导出/导入）——
+  listOfflineBackups(): Promise<OfflineBackupSummaryItem[]>;
+  restoreOfflineBackup(options: { bundlePath: string }): Promise<OfflineRestoreResult>;
+  exportRecoveryKey(options: { passphrase: string }): Promise<RecoveryKeyExportResult>;
+  importRecoveryKey(options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult>;
   // —— 001BC 新增 1 个事件订阅（契约 §3.3）——
   /** 订阅工作空间 / Core 状态变化；返回取消订阅函数。 */
   onWorkspaceChanged(listener: (event: WorkspaceChangedEvent) => void): () => void;
@@ -286,6 +329,20 @@ const api = {
   // `core.lastStop` / `core.lockOwner` / `core.generation` / `workspace.rejection` /
   // `workspace.canRetry` 以及错误里的 `detail` / `causeCode` 都原封不动到达渲染层。
   getDesktopState: (): Promise<DesktopState> => invoke<DesktopState>(CH.desktopState),
+  // —— 阶段三新增 4 个 ——
+  listOfflineBackups: (): Promise<OfflineBackupSummaryItem[]> =>
+    invoke<OfflineBackupSummaryItem[]>(CH.backupList),
+  restoreOfflineBackup: (options: { bundlePath: string }): Promise<OfflineRestoreResult> =>
+    invoke<OfflineRestoreResult>(CH.backupRestore, { bundlePath: options.bundlePath }),
+  exportRecoveryKey: (options: { passphrase: string }): Promise<RecoveryKeyExportResult> =>
+    invoke<RecoveryKeyExportResult>(CH.recoveryExport, { passphrase: options.passphrase }),
+  importRecoveryKey: (options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult> =>
+    invoke<RecoveryKeyImportResult>(
+      CH.recoveryImport,
+      options.allowOtherVault === undefined
+        ? { passphrase: options.passphrase }
+        : { passphrase: options.passphrase, allowOtherVault: options.allowOtherVault },
+    ),
   // —— 001BC 新增 1 个事件订阅（契约 §3.3）——
   onWorkspaceChanged(listener: (event: WorkspaceChangedEvent) => void): () => void {
     // 渲染进程传了非函数 → fail closed：不注册任何监听，返回空取消函数。

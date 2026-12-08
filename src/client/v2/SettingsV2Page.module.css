@@ -327,8 +327,33 @@
   flex-direction: column;
   gap: 5px;
 }
-.backupMeta p {
-  margin: 0;
+.backupMeta p,
+.warnBox p,
+.okBox p {
+  margin: 0 0 6px;
+}
+.backupMeta p:last-child,
+.warnBox p:last-child,
+.okBox p:last-child {
+  margin-bottom: 0;
+}
+.backupList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.backupItem {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mutedTag {
+  font-size: 11.5px;
+  color: var(--ink-3);
 }
 .pre {
   margin: 6px 0 0;

@@ -55,6 +55,11 @@ export const IPC_CHANNELS = {
   vaultOpen: 'shinian:vault:open',
   vaultRecent: 'shinian:vault:recent',
   desktopState: 'shinian:desktop:state',
+  // —— 阶段三新增 4 个（打包态内置停机恢复与恢复密钥导出/导入）——
+  backupList: 'shinian:backup:list',
+  backupRestore: 'shinian:backup:restore',
+  recoveryExport: 'shinian:recovery:export',
+  recoveryImport: 'shinian:recovery:import',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -69,7 +74,7 @@ export const IPC_EVENT_CHANNELS = {
 
 export type IpcEventChannel = (typeof IPC_EVENT_CHANNELS)[keyof typeof IPC_EVENT_CHANNELS];
 
-/** 全部 invoke 通道名的只读清单（供注册/注销与静态自检使用；恰好 11 项）。 */
+/** 全部 invoke 通道名的只读清单（供注册/注销与静态自检使用）。 */
 export const ALL_IPC_CHANNELS: readonly IpcChannel[] = [
   IPC_CHANNELS.vaultSelectDir,
   IPC_CHANNELS.vaultSwitch,
@@ -82,6 +87,10 @@ export const ALL_IPC_CHANNELS: readonly IpcChannel[] = [
   IPC_CHANNELS.vaultOpen,
   IPC_CHANNELS.vaultRecent,
   IPC_CHANNELS.desktopState,
+  IPC_CHANNELS.backupList,
+  IPC_CHANNELS.backupRestore,
+  IPC_CHANNELS.recoveryExport,
+  IPC_CHANNELS.recoveryImport,
 ];
 
 /* ==========================================================================
@@ -166,6 +175,18 @@ export const IPC_INPUT_SCHEMAS = {
   }),
   vaultRecent: z.undefined(),
   desktopState: z.undefined(),
+  // —— 阶段三新增 4 个（停机恢复与恢复密钥导出/导入，strict 拒绝多余字段）——
+  backupList: z.undefined(),
+  backupRestore: z.strictObject({
+    bundlePath: z.string().min(1).max(DIR_PATH_MAX),
+  }),
+  recoveryExport: z.strictObject({
+    passphrase: z.string().min(10).max(256),
+  }),
+  recoveryImport: z.strictObject({
+    passphrase: z.string().min(1).max(256),
+    allowOtherVault: z.boolean().optional(),
+  }),
 } as const;
 
 export type IpcInputMap = {

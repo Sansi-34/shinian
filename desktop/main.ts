@@ -39,7 +39,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, screen, session, shell } from 'electron';
@@ -51,6 +50,8 @@ import type {
   OpenDialogOptions,
   OpenDialogReturnValue,
   Rectangle,
+  SaveDialogOptions,
+  SaveDialogReturnValue,
 } from 'electron';
 import { forkCore, isTrustedStopEvidence } from './coreRunner.js';
 import type {
@@ -92,8 +93,24 @@ import {
   getKeyStoreDiagnostic,
   getStorageBackend,
   loadVaultMasterKey,
+  saveVaultMasterKey,
   setSafeStorage,
 } from './keyStore.js';
+import {
+  createOfflineBackup,
+  listOfflineBackups,
+  restoreOfflineBackup,
+} from './offlineBackup.js';
+import type {
+  OfflineBackupStopReceiptSummary,
+  OfflineBackupSummaryItem,
+} from './offlineBackup.js';
+import {
+  createRecoveryEnvelope,
+  isRecoveryKeyError,
+  parseRecoveryEnvelopeJson,
+  unlockWithRecoveryKey,
+} from './recoveryKey.js';
 import {
   acquireVaultLock,
   createVault,
@@ -244,6 +261,12 @@ async function showOpenDialogToMain(options: OpenDialogOptions): Promise<OpenDia
   return mainWindow === null
     ? dialog.showOpenDialog(options)
     : dialog.showOpenDialog(mainWindow, options);
+}
+
+async function showSaveDialogToMain(options: SaveDialogOptions): Promise<SaveDialogReturnValue> {
+  return mainWindow === null
+    ? dialog.showSaveDialog(options)
+    : dialog.showSaveDialog(mainWindow, options);
 }
 
 const trustedWebContents = new Set<number>();
@@ -2227,158 +2250,438 @@ interface OfflineBackupResult {
   readonly manifestSha256: string | null;
   readonly exitCode: number;
   readonly stderrTail: string;
-  /** 加法字段（Lead 批准）：`dev-cli` = 源码态走灾备 CLI；`packaged-unavailable` = 打包版无该能力。 */
-  readonly mode?: 'dev-cli' | 'packaged-unavailable';
+  readonly mode?: 'builtin-offline' | 'dev-cli' | 'packaged-unavailable';
+  readonly fileCount?: number;
+  readonly attachmentCount?: number;
+  readonly totalBytes?: number;
 }
 
-/** 打包版停机备份不可用时，返回给渲染进程的结构化原因（不得伪装成功、不得静默失败）。 */
-const BACKUP_NOT_PACKAGED = 'backup_module_not_packaged';
+interface OfflineRestoreResult {
+  readonly ok: boolean;
+  readonly restoredFrom: string | null;
+  readonly safetyBackupPath: string | null;
+  readonly restoredFiles: number;
+  readonly restoredAttachments: number;
+  readonly manifestSha256: string | null;
+  readonly code: string | null;
+  readonly message: string;
+}
+
+interface RecoveryKeyExportResult {
+  readonly saved: boolean;
+  readonly canceled: boolean;
+  readonly filePath: string | null;
+  readonly vaultId: string | null;
+  readonly masterKeyFingerprint: string | null;
+  readonly createdAt: string | null;
+  readonly message: string;
+}
+
+interface RecoveryKeyImportResult {
+  readonly imported: boolean;
+  readonly canceled: boolean;
+  readonly vaultId: string | null;
+  readonly masterKeyFingerprint: string | null;
+  readonly backend: 'safeStorage' | 'passphrase' | null;
+  readonly matchesActiveVault: boolean;
+  readonly message: string;
+}
 
 /**
- * 停机离线备份入口。
- *
- * 能力边界（Lead 裁决，如实登记为 **DESKTOP-001B 已知能力缺口**）：
- *  - **打包版**：`scripts/**` 依契约 §4.1 被排除出安装包（避免把隔离底座/白名单/测试守卫打进产物），
- *    因此返回 `{ ok:false, bundlePath:null, manifestSha256:null, exitCode:0,
- *    stderrTail:'backup_module_not_packaged', mode:'packaged-unavailable' }`；
- *    UI 应提示「打包版停机备份待 DESKTOP-001B 将灾备核心模块化后提供」。绝不假装成功。
- *  - **源码/dev 态**：走 `scripts/backup-all.mjs --offline`，返回体带 `mode:'dev-cli'` 以示区别。
- *
- * 密钥纪律：主密钥**不落盘、不进 argv**（故不传 `--key-file`，备份包只含指纹口径）；
- * Vault 路径经 argv 传给 CLI（路径不是密钥/令牌）；打包态用 `ELECTRON_RUN_AS_NODE=1` 让应用自身
- * 以 Node 身份执行 CLI —— 该环境变量只承载「运行身份」，不承载任何敏感值。
+ * 停机维护窗口编排（停机备份 / 停机恢复共用）：
+ *  1. 串行互斥并置位 `vaultBusy`；
+ *  2. 复核 Vault 排他锁所有权（维护期间**绝不释放锁**，防止外部进程趁机写入）；
+ *  3. 停止 Core 子进程并等待可信退出回执（未确认退出绝不继续执行）；
+ *  4. 执行停机任务；
+ *  5. 无论成功与否，均在 `finally` 中安全重启 Core 并重绑令牌；若端口变更或要求强制刷新，
+ *     延迟 180ms（确保当前 IPC 响应已抵达渲染进程）后平滑重载窗口到新端口并保留当前路由。
+ */
+async function withStoppedCoreForMaintenance<T>(
+  reason: string,
+  options: { readonly forceReloadAfter?: boolean },
+  task: (active: ActiveVaultSession, stopReceipt: OfflineBackupStopReceiptSummary | null) => Promise<T> | T,
+): Promise<T> {
+  return await runWorkspaceExclusive(reason, async () => {
+    assertNotExiting(reason);
+    const active = vaultSession;
+    if (active === null) {
+      throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机维护操作。');
+    }
+    if (!recheckLockOwnership(active.lock)) {
+      throw new IpcRejection('ipc_unsupported_in_state', '本地工作空间排他锁所有权复核失败，已拒绝执行停机维护。');
+    }
+
+    const previousPort = corePort;
+    let stopReceiptSummary: OfflineBackupStopReceiptSummary | null = null;
+    vaultBusy = true;
+    installApplicationMenu();
+
+    try {
+      const handle = core;
+      if (handle !== null) {
+        setCoreLifecycle('stopping');
+        const stopResult = await handle.stop(reason);
+        recordCoreStop(stopResult, reason);
+        const trusted = stopResult.confirmed && isTrustedStopEvidence(stopResult.evidence);
+        lastCoreLifecycle = stopOutcomeState(stopResult.confirmed);
+        if (!trusted) {
+          setCoreLastError('core_stop_unconfirmed', '停机维护前旧 Core 未在安全窗口内确认退出，已中止操作以保护数据。');
+          throw new Error(
+            `core_stop_unconfirmed：本地核心未能在安全窗口内确认退出（evidence=${stopResult.evidence}），拒绝执行停机操作。`,
+          );
+        }
+        stopReceiptSummary = {
+          confirmed: true,
+          evidence: stopResult.evidence,
+          dbClose: stopResult.receipt?.dbClose ?? 'unknown',
+          walCheckpoint: stopResult.receipt?.walCheckpoint ?? 'unknown',
+        };
+        core = null;
+        corePort = null;
+        desktopToken = null;
+        setCoreLifecycle('stopped');
+      }
+
+      return await task(active, stopReceiptSummary);
+    } finally {
+      let nextPort: number | null = null;
+      if (!exitLatch && vaultSession !== null && core === null) {
+        try {
+          resetCoreErrorState();
+          nextPort = await startCore();
+          coreReadyAt = new Date().toISOString();
+          clearCoreLastError();
+          setCoreLifecycle('ready');
+          if (mainWindow !== null && !mainWindow.isDestroyed()) {
+            bindDesktopTokenToWebContents(mainWindow);
+          }
+          emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: vaultSession.info });
+        } catch (restartError: unknown) {
+          const detail = restartError instanceof Error ? restartError.message : String(restartError);
+          logLine('error', `停机维护（${reason}）后重启 Core 失败：${detail}`);
+          setCoreLastError('core_ready_failed', `停机维护后未能重新启动本地核心：${detail}`);
+        }
+      }
+      vaultBusy = false;
+      installApplicationMenu();
+
+      // 若端口变更或恢复后需重置前端内存态，待 IPC 响应落地后平滑切到新端口并保留当前页路径
+      if (
+        nextPort !== null
+        && (options.forceReloadAfter === true || nextPort !== previousPort)
+        && mainWindow !== null
+        && !mainWindow.isDestroyed()
+      ) {
+        const targetPort = nextPort;
+        const win = mainWindow;
+        setTimeout(() => {
+          if (win.isDestroyed()) return;
+          let routeSuffix = '/';
+          try {
+            const current = new URL(win.webContents.getURL());
+            routeSuffix = `${current.pathname}${current.search}${current.hash}`;
+          } catch {
+            routeSuffix = '/';
+          }
+          void win.loadURL(`http://127.0.0.1:${targetPort}${routeSuffix}`).catch((loadErr: unknown) => {
+            logLine('warn', `停机维护后重载窗口失败：${loadErr instanceof Error ? loadErr.message : String(loadErr)}`);
+          });
+        }, 180);
+      }
+    }
+  });
+}
+
+/**
+ * 停机离线备份入口（开发态与打包态统一走内置纯 Node 停机灾备引擎）。
+ * 严格执行：停 Core 确认退出（保留 Vault 锁）→ 逐文件流式备份与 SHA-256 清单 → 重启 Core。
  */
 async function runOfflineBackup(): Promise<OfflineBackupResult> {
-  const active = vaultSession;
-  if (active === null) {
+  if (vaultSession === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机备份。');
   }
 
-  if (app.isPackaged) {
-    logLine('warn', '打包版未包含灾备 CLI（scripts/** 按契约排除），停机备份不可用（DESKTOP-001B 待办）。');
-    return {
-      ok: false,
-      bundlePath: null,
-      manifestSha256: null,
-      exitCode: 0,
-      stderrTail: BACKUP_NOT_PACKAGED,
-      mode: 'packaged-unavailable',
-    };
-  }
+  try {
+    const outcome = await withStoppedCoreForMaintenance(
+      'offline-backup',
+      { forceReloadAfter: false },
+      (active, stopReceipt) =>
+        createOfflineBackup({
+          vault: active.info,
+          paths: active.paths,
+          backupsDir: active.paths.backupsDir,
+          appVersion: app.getVersion(),
+          writersConfirmedStopped: true,
+          kind: 'offline-backup',
+          stopReceipt,
+        }),
+    );
 
-  const cliPath = path.join(app.getAppPath(), 'scripts', 'backup-all.mjs');
-  if (!fs.existsSync(cliPath)) {
-    return {
-      ok: false,
-      bundlePath: null,
-      manifestSha256: null,
-      exitCode: -1,
-      stderrTail: 'backup_cli_missing: scripts/backup-all.mjs 不在当前工作目录。',
-      mode: 'dev-cli',
-    };
-  }
-
-  // DESKTOP-002 修复（io-audit BLOCKER B-1）：**不得在写入者仍在运行时宣称停机一致性**。
-  // 原实现直接带 `--offline` 调 CLI，而 Core 子进程（唯一的业务写入者）仍在运行；
-  // CLI 的空闲探针只有 400ms，看不到写入就写出 `stop-the-world-verified` /
-  // `sameRestorePointGuaranteed:true` —— 这是把"没检查到写入"当成"已证明没有写入"，
-  // 属 Vault 契约 §6.5 与架构 §9.4 明令禁止的假停机一致。
-  //
-  // 本轮不做「停 Core → 备份 → 重启 Core」的完整编排（那是 003 的阻断项，见交付报告），
-  // 因为该编排必须做实机验证，而本轮禁止启动 Electron。这里采取**不改变任何运行时状态**
-  // 的最小阻断：Core 在跑就如实拒绝，绝不再产出虚假声明。
-  if (core !== null) {
-    logLine('warn', '停机备份被拒绝：Core 子进程仍在运行，无法证明所有写入者已停止。');
-    return {
-      ok: false,
-      bundlePath: null,
-      manifestSha256: null,
-      exitCode: 0,
-      stderrTail:
-        'backup_requires_quiescence: Core 仍在运行，无法证明所有写入者已停止，'
-        + '因此拒绝生成「停机一致」备份（不得以空闲探针代替写入者停止证明）。'
-        + '请关闭拾念后使用 CLI 完整灾备，或等待 DESKTOP-003 落地「停 Core → 备份 → 重启 Core」编排。',
-      mode: 'dev-cli',
-    };
-  }
-
-  const startedAt = Date.now();
-  const args = [
-    cliPath,
-    '--offline',
-    '--out',
-    active.paths.backupsDir,
-    '--control',
-    active.paths.controlDb,
-    '--tenant',
-    active.paths.tenantDb,
-    '--resource-dir',
-    active.paths.attachmentsDir,
-  ];
-
-  const outcome = await new Promise<{ exitCode: number; stderr: string }>((resolve) => {
-    let stderr = '';
-    const child = spawn(process.execPath, args, {
-      cwd: app.getAppPath(),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-      if (stderr.length > 64_000) stderr = stderr.slice(-64_000);
-    });
-    child.on('error', (error: Error) => {
-      resolve({ exitCode: -1, stderr: `${stderr}\nspawn 失败：${error.message}` });
-    });
-    child.on('close', (code) => {
-      resolve({ exitCode: code === null ? -1 : code, stderr });
-    });
-  });
-
-  const stderrTail = outcome.stderr.slice(-2000);
-  const bundlePath = outcome.exitCode === 0 ? findNewestBackupBundle(active.paths.backupsDir, startedAt) : null;
-  let manifestSha256: string | null = null;
-  if (bundlePath !== null) {
-    const manifestFile = path.join(bundlePath, 'manifest.json');
-    if (fs.existsSync(manifestFile)) {
-      try {
-        manifestSha256 = await hashFileSha256(manifestFile);
-      } catch {
-        manifestSha256 = null;
-      }
+    if (!outcome.ok) {
+      logLine('warn', `内置停机备份未完成：code=${outcome.code} msg=${outcome.message}`);
+      return {
+        ok: false,
+        bundlePath: null,
+        manifestSha256: null,
+        exitCode: outcome.code === 'backup_requires_quiescence' || outcome.code === 'backup_unclean_wal' ? 2 : 1,
+        stderrTail: `${outcome.code}: ${outcome.message}`,
+        mode: 'builtin-offline',
+      };
     }
+
+    logLine(
+      'info',
+      `内置停机备份完成：bundle=${outcome.bundleName} files=${outcome.fileCount} attachments=${outcome.attachmentCount} bytes=${outcome.totalBytes}`,
+    );
+    return {
+      ok: true,
+      bundlePath: outcome.bundlePath,
+      manifestSha256: outcome.manifestSha256,
+      exitCode: 0,
+      stderrTail: '',
+      mode: 'builtin-offline',
+      fileCount: outcome.fileCount,
+      attachmentCount: outcome.attachmentCount,
+      totalBytes: outcome.totalBytes,
+    };
+  } catch (error: unknown) {
+    if (error instanceof IpcRejection) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    logLine('error', `停机备份编排异常：${message}`);
+    return {
+      ok: false,
+      bundlePath: null,
+      manifestSha256: null,
+      exitCode: 1,
+      stderrTail: message,
+      mode: 'builtin-offline',
+    };
+  }
+}
+
+/** 列出当前活跃 Vault 备份目录下的全部备份包（只读）。 */
+function handleListOfflineBackups(): OfflineBackupSummaryItem[] {
+  const active = vaultSession;
+  if (active === null) {
+    throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法查看备份列表。');
+  }
+  return [...listOfflineBackups(active.paths.backupsDir)];
+}
+
+/** 校验目标备份目录确实位于当前 Vault 的 backupsDir 直接一级子目录下（拒绝路径穿越）。 */
+function assertBundleInsideActiveBackupsDir(bundlePath: string, backupsDir: string): string {
+  const resolvedBackups = path.resolve(backupsDir);
+  const resolvedBundle = path.resolve(bundlePath);
+  const parent = path.dirname(resolvedBundle);
+  const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (norm(parent) !== norm(resolvedBackups)) {
+    throw new IpcRejection('ipc_path_not_granted', '仅允许从当前工作空间 backups/ 目录下的受信任备份包执行恢复。');
+  }
+  return resolvedBundle;
+}
+
+/**
+ * 停机恢复入口：先核验路径位于 backupsDir 内 → 停 Core 确认退出 → 逐文件 SHA-256 验包 →
+ * 留存 pre-restore 安全回滚点 → 原子替换库与附件 → 重启 Core 并刷新窗口。
+ */
+async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRestoreResult> {
+  const current = vaultSession;
+  if (current === null) {
+    throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机恢复。');
+  }
+  const safeBundlePath = assertBundleInsideActiveBackupsDir(bundlePath, current.paths.backupsDir);
+
+  let succeeded = false;
+  const outcome = await withStoppedCoreForMaintenance(
+    'offline-restore',
+    { forceReloadAfter: true },
+    (active, stopReceipt) => {
+      const res = restoreOfflineBackup({
+        bundlePath: safeBundlePath,
+        vault: active.info,
+        paths: active.paths,
+        backupsDir: active.paths.backupsDir,
+        appVersion: app.getVersion(),
+        writersConfirmedStopped: true,
+        stopReceipt,
+      });
+      succeeded = res.ok;
+      return res;
+    },
+  );
+
+  if (!outcome.ok) {
+    logLine('warn', `停机恢复未完成：code=${outcome.code} msg=${outcome.message}`);
+    return {
+      ok: false,
+      restoredFrom: safeBundlePath,
+      safetyBackupPath: outcome.safetyBackupPath ?? null,
+      restoredFiles: 0,
+      restoredAttachments: 0,
+      manifestSha256: null,
+      code: outcome.code,
+      message: outcome.message,
+    };
   }
 
   logLine(
-    outcome.exitCode === 0 ? 'info' : 'error',
-    `停机备份结束：exitCode=${outcome.exitCode} bundle=${bundlePath === null ? 'none' : path.basename(bundlePath)}`,
+    'info',
+    `停机恢复完成：from=${path.basename(safeBundlePath)} safety=${path.basename(outcome.safetyBackupPath)} files=${outcome.restoredFiles} succeeded=${String(succeeded)}`,
   );
-
-  return { ok: outcome.exitCode === 0, bundlePath, manifestSha256, exitCode: outcome.exitCode, stderrTail };
+  return {
+    ok: true,
+    restoredFrom: outcome.restoredFrom,
+    safetyBackupPath: outcome.safetyBackupPath,
+    restoredFiles: outcome.restoredFiles,
+    restoredAttachments: outcome.restoredAttachments,
+    manifestSha256: outcome.manifestSha256,
+    code: null,
+    message: '已通过逐文件 SHA-256 校验并完成停机恢复，恢复前数据已自动留存于安全回滚点。',
+  };
 }
 
-/** 备份包定位：取 `backupsDir` 下在本次运行开始后创建/修改的最新目录（启发式，UNVERIFIED）。 */
-function findNewestBackupBundle(backupsDir: string, sinceMs: number): string | null {
-  let entries: string[];
+/**
+ * 导出恢复密钥信封（仅保存 scrypt + AES-256-GCM 密文 JSON，绝不向渲染进程暴露主密钥明文）。
+ */
+async function handleExportRecoveryKey(passphrase: string): Promise<RecoveryKeyExportResult> {
+  const active = vaultSession;
+  if (active === null) {
+    throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法导出恢复密钥。');
+  }
+
+  const defaultName = `shinian-recovery-${active.info.vaultId.slice(0, 8)}.json`;
+  const saveResult = await showSaveDialogToMain({
+    title: '保存拾念恢复密钥信封文件',
+    defaultPath: path.join(app.getPath('documents'), defaultName),
+    filters: [{ name: '拾念恢复密钥文件 (JSON)', extensions: ['json'] }],
+    properties: ['showOverwriteConfirmation'],
+  });
+  if (saveResult.canceled || !saveResult.filePath) {
+    return {
+      saved: false,
+      canceled: true,
+      filePath: null,
+      vaultId: active.info.vaultId,
+      masterKeyFingerprint: active.info.masterKeyFingerprint,
+      createdAt: null,
+      message: '已取消导出恢复密钥。',
+    };
+  }
+
+  const keyCopy = Buffer.from(active.masterKey);
   try {
-    entries = fs.readdirSync(backupsDir);
-  } catch {
-    return null;
-  }
-  let best: { readonly dir: string; readonly mtimeMs: number } | null = null;
-  for (const name of entries) {
-    const dir = path.join(backupsDir, name);
+    const envelope = await createRecoveryEnvelope(active.info.vaultId, keyCopy, passphrase);
+    const outPath = path.resolve(saveResult.filePath);
+    const tmpPath = `${outPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+    const payload = `${JSON.stringify(envelope, null, 2)}\n`;
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
     try {
-      const stat = fs.statSync(dir);
-      if (!stat.isDirectory()) continue;
-      if (stat.mtimeMs < sinceMs - 2000) continue;
-      if (best === null || stat.mtimeMs > best.mtimeMs) best = { dir, mtimeMs: stat.mtimeMs };
+      fs.renameSync(tmpPath, outPath);
     } catch {
-      // 忽略不可读项。
+      if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+      fs.renameSync(tmpPath, outPath);
     }
+    logLine('info', `已导出恢复密钥信封：vaultId=${envelope.vaultId} file=${path.basename(outPath)}`);
+    return {
+      saved: true,
+      canceled: false,
+      filePath: outPath,
+      vaultId: envelope.vaultId,
+      masterKeyFingerprint: envelope.masterKeyFingerprint,
+      createdAt: envelope.createdAt,
+      message: '恢复密钥信封已加密导出。请将信封文件与恢复口令分开妥善保管。',
+    };
+  } catch (error: unknown) {
+    if (isRecoveryKeyError(error)) {
+      throw new IpcRejection('ipc_invalid_input', error.message);
+    }
+    throw error;
+  } finally {
+    keyCopy.fill(0);
   }
-  return best === null ? null : best.dir;
+}
+
+/**
+ * 导入恢复密钥信封并重封写入当前机器的 OS 安全存储（支持本机重封验证及换机导入旧 Vault 密钥）。
+ */
+async function handleImportRecoveryKey(
+  passphrase: string,
+  allowOtherVault = false,
+): Promise<RecoveryKeyImportResult> {
+  const openResult = await showOpenDialogToMain({
+    title: '选择拾念恢复密钥信封文件（.json）',
+    properties: ['openFile'],
+    filters: [{ name: '拾念恢复密钥文件 (JSON)', extensions: ['json'] }],
+  });
+  if (openResult.canceled || openResult.filePaths.length === 0) {
+    return {
+      imported: false,
+      canceled: true,
+      vaultId: null,
+      masterKeyFingerprint: null,
+      backend: null,
+      matchesActiveVault: false,
+      message: '已取消导入恢复密钥。',
+    };
+  }
+
+  const filePath = path.resolve(openResult.filePaths[0]);
+  const stat = await fs.promises.lstat(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new IpcRejection('ipc_invalid_input', '所选路径不是有效的常规文件。');
+  }
+  if (stat.size > 64 * 1024) {
+    throw new IpcRejection('ipc_invalid_input', '所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
+  }
+
+  const rawText = await fs.promises.readFile(filePath, 'utf8');
+  const parsed = parseRecoveryEnvelopeJson(rawText);
+  if (!parsed.ok) {
+    throw new IpcRejection('ipc_invalid_input', parsed.message);
+  }
+
+  const envelope = parsed.envelope;
+  const active = vaultSession;
+  const matchesActiveVault =
+    active !== null && active.info.vaultId.toLowerCase() === envelope.vaultId.toLowerCase();
+
+  if (active !== null && !matchesActiveVault && !allowOtherVault) {
+    throw new IpcRejection(
+      'ipc_vault_mismatch',
+      '该恢复密钥属于另一个工作空间（vaultId 不匹配）。若您正在换机迁移，请勾选「允许导入其他工作空间的恢复密钥（换机模式）」后再重试。',
+    );
+  }
+  if (matchesActiveVault && active !== null && active.info.masterKeyFingerprint !== envelope.masterKeyFingerprint) {
+    throw new IpcRejection('ipc_invalid_input', '该恢复密钥信封的指纹与当前工作空间记录不一致，已拒绝覆盖。');
+  }
+
+  let unlocked: Buffer | null = null;
+  try {
+    unlocked = await unlockWithRecoveryKey(envelope, passphrase);
+    const saved = await saveVaultMasterKey(envelope.vaultId, keyStoreDir, unlocked);
+    logLine(
+      'info',
+      `已通过恢复密钥重封主密钥：vaultId=${envelope.vaultId} backend=${saved.backend} matchesActive=${String(matchesActiveVault)}`,
+    );
+    return {
+      imported: true,
+      canceled: false,
+      vaultId: envelope.vaultId,
+      masterKeyFingerprint: envelope.masterKeyFingerprint,
+      backend: saved.backend,
+      matchesActiveVault,
+      message: matchesActiveVault
+        ? `已校验并重新封装当前工作空间的主密钥（后端：${saved.backend}）。`
+        : `已为工作空间 ${envelope.vaultId.slice(0, 8)}… 解封并写入本机密钥托管（后端：${saved.backend}）。现在可通过顶部菜单「文件 → 打开既有数据目录」直接打开从旧设备复制过来的工作空间。`,
+    };
+  } catch (error: unknown) {
+    if (isRecoveryKeyError(error)) {
+      throw new IpcRejection('ipc_invalid_input', error.message);
+    }
+    throw error;
+  } finally {
+    if (unlocked !== null) unlocked.fill(0);
+  }
 }
 
 /**
@@ -2542,7 +2845,43 @@ function registerIpcHandlers(): void {
     (): DesktopState => buildDesktopState(),
   );
 
-  logLine('info', `已登记 ${guard.registeredChannels().length} 个 IPC 通道（契约 §3.2 固定 11 个 invoke + 1 个推事件）`);
+  /* --- #12 阶段三：列出备份包清单（只读）-------------------------------------- */
+  guard.register(
+    { channel: IPC_CHANNELS.backupList, input: IPC_INPUT_SCHEMAS.backupList, requiresActiveVault: true },
+    (): OfflineBackupSummaryItem[] => handleListOfflineBackups(),
+  );
+
+  /* --- #13 阶段三：停机恢复指定备份包（停 Core → 验哈希 → 安全点 → 恢复 → 重启）*/
+  guard.register(
+    { channel: IPC_CHANNELS.backupRestore, input: IPC_INPUT_SCHEMAS.backupRestore, requiresActiveVault: true },
+    async (input: { bundlePath: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
+      ctx.assertGenerationCurrent();
+      return await handleRestoreOfflineBackup(input.bundlePath);
+    },
+  );
+
+  /* --- #14 阶段三：加密导出恢复密钥信封 --------------------------------------- */
+  guard.register(
+    { channel: IPC_CHANNELS.recoveryExport, input: IPC_INPUT_SCHEMAS.recoveryExport, requiresActiveVault: true },
+    async (input: { passphrase: string }, ctx: GuardedContext): Promise<RecoveryKeyExportResult> => {
+      ctx.assertGenerationCurrent();
+      return await handleExportRecoveryKey(input.passphrase);
+    },
+  );
+
+  /* --- #15 阶段三：导入恢复密钥信封并重封本机 OS 安全存储 ---------------------- */
+  guard.register(
+    { channel: IPC_CHANNELS.recoveryImport, input: IPC_INPUT_SCHEMAS.recoveryImport },
+    async (
+      input: { passphrase: string; allowOtherVault?: boolean },
+      ctx: GuardedContext,
+    ): Promise<RecoveryKeyImportResult> => {
+      ctx.assertGenerationCurrent();
+      return await handleImportRecoveryKey(input.passphrase, input.allowOtherVault === true);
+    },
+  );
+
+  logLine('info', `已登记 ${guard.registeredChannels().length} 个 IPC 通道（含停机灾备与恢复密钥闭环）`);
 }
 
 /* ==========================================================================

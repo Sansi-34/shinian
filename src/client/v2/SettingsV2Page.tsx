@@ -31,6 +31,7 @@ import {
 } from './preferences';
 import { useV2Theme } from './theme';
 import ToolsMcpSettingsSection from './companion/ToolsMcpSettingsSection';
+import BackupRecoverySection from './settings/BackupRecoverySection';
 import V2Shell from './V2Shell';
 import Button from './ui/Button';
 import Pill from './ui/Pill';
@@ -231,10 +232,6 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
     setSidebarCollapsed,
     rightPanelOpen,
     setRightPanelOpen,
-    backupRunning,
-    lastBackupResult,
-    lastBackupError,
-    triggerOfflineBackup,
     workspaceTransitionBusy,
     pushNotice,
   } = useDesktop();
@@ -1088,14 +1085,14 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                   <strong>应用隐私锁不等于数据库静态加密</strong>，全盘静态加密请依赖操作系统磁盘加密（如 Windows BitLocker / macOS FileVault）。
                 </li>
                 <li>
-                  <strong>模型数据出站授权（P0-01）</strong>：每次 AI 回复均披露实际引用、实际发送、检索候选与被扣留来源。未通过安全验收的模型能力继续保持受限。
+                  <strong>模型数据出站授权（P0-01）</strong>：全部业务出站通道均受显式服务端授权（grant + ledger）与发送时 fail-closed 复检把关，每次 AI 回复如实披露实际引用、实际发送、检索候选与被扣留来源。
                 </li>
                 <li>
                   <strong>主密钥信封与恢复</strong>：
                   {isDesktop && workspace.keyProtection
                     ? `当前主密钥信封后端为 ${workspace.keyProtection.backend}（OS 安全存储：${
                         workspace.keyProtection.osSecureAvailable ? '可用' : '不可用'
-                      }${workspace.keyProtection.degraded ? ` · 已降级：${workspace.keyProtection.reason}` : ''}）。恢复密钥图形向导尚未开放。`
+                      }${workspace.keyProtection.degraded ? ` · 已降级：${workspace.keyProtection.reason}` : ''}）。可前往「备份与恢复」导出或导入加密恢复密钥信封。`
                     : '仅用于加密保存 AI / GitHub / MCP 凭据，不加密业务数据库表。'}
                 </li>
                 <li>
@@ -1236,70 +1233,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
         )}
 
         {/* 8. 备份与恢复 */}
-        {activeSection === 'backup' && (
-          <section className={styles.section}>
-            <h1>完整灾备与恢复（P0-02 停机口径）</h1>
-            <p className={styles.lead}>
-              正式完整灾备要求停止写入并逐文件校验数据库与附件 SHA-256 哈希，确保跨库处于同一恢复点。
-            </p>
-
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>停机完整备份</h2>
-                <Pill kind={isDesktop ? 'active' : 'idle'}>{isDesktop ? '经主进程 IPC 触发' : 'Web CLI 口径'}</Pill>
-              </div>
-
-              {isDesktop ? (
-                <>
-                  <p className={styles.note}>
-                    点击后由桌面主进程校验停机前提并执行 P0-02 一致性校验。若本地核心仍在运行（<code>backup_requires_quiescence</code>）或打包版暂不具备内置灾备（<code>packaged-unavailable</code>），系统会如实中止并说明原因，绝不伪装成功。
-                  </p>
-                  <div className={styles.actions}>
-                    <Button
-                      variant="primary"
-                      disabled={backupRunning || workspaceTransitionBusy}
-                      onClick={() => void triggerOfflineBackup()}
-                    >
-                      {backupRunning ? '正在执行停机备份…' : '执行停机完整备份'}
-                    </Button>
-                  </div>
-                  {lastBackupError && <p className={styles.warnBox}>{lastBackupError}</p>}
-                  {lastBackupResult && (
-                    <div className={styles.backupMeta}>
-                      <p>
-                        状态：{lastBackupResult.ok ? '成功' : '未完成'} · 退出码：{lastBackupResult.exitCode}
-                        {lastBackupResult.mode ? ` · 模式：${lastBackupResult.mode}` : ''}
-                      </p>
-                      {lastBackupResult.bundlePath && (
-                        <p className={styles.mono}>备份包路径：{lastBackupResult.bundlePath}</p>
-                      )}
-                      {lastBackupResult.manifestSha256 && (
-                        <p className={styles.mono}>清单摘要：{lastBackupResult.manifestSha256}</p>
-                      )}
-                      {lastBackupResult.stderrTail && (
-                        <details>
-                          <summary>技术日志尾段</summary>
-                          <pre className={styles.pre}>{lastBackupResult.stderrTail}</pre>
-                        </details>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <p className={styles.note}>
-                  Web 自部署模式下，请在停止服务后于部署主机运行 <code>node scripts/backup-all.mjs --offline</code> 生成完整备份包，并使用 <code>scripts/restore-backup.mjs</code> 校验恢复。
-                </p>
-              )}
-            </div>
-
-            <div className={styles.card}>
-              <h2>图形化恢复与恢复密钥向导</h2>
-              <p className={styles.note}>
-                应用内图形化灾备恢复向导与恢复密钥导入/导出向导（<code>recovery_not_implemented</code>）暂未在当前版本开放，敬请等待后续桌面主进程安全验收后上线。
-              </p>
-            </div>
-          </section>
-        )}
+        {activeSection === 'backup' && <BackupRecoverySection />}
 
         {/* 9. 关于拾念 */}
         {activeSection === 'about' && (

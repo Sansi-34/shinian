@@ -1,67 +1,53 @@
 /**
- * 拾念 SHINIAN · DESKTOP-001BC · 恢复密钥（Recovery Key）接口契约
- * 归属：KEYSTORE 工作流独占新增文件（契约 `docs/DESKTOP-001BC-CONTRACT.md` §1 / §6.2）。
+ * 拾念 SHINIAN · 恢复密钥（Recovery Key）加密信封与解封引擎
  *
- * ===== 本轮范围（必须如实告知调用方，不得夸大为「已完成恢复能力」） =====
- * 本轮**只建立接口契约**：类型 + 纯函数结构校验 + 显式「未实现即抛错」的桩。
- * **本轮建立接口契约，不强制开发完整恢复向导**（导出/导入 UI、口令策略与提示、跨机迁移流程、
- * 密钥轮换与吊销均不在本轮范围内）。
- *
- * `createRecoveryEnvelope()` / `unlockWithRecoveryKey()` 是**显式桩**：
- *   - 调用即 reject，错误码固定为 `recovery_not_implemented`（见 `RECOVERY_NOT_IMPLEMENTED_CODE`）；
- *   - **禁止静默假装可用**、**禁止返回任何假数据/占位密钥/空 Buffer**；
- *   - 桩函数在抛错前**不做**任何文件 I/O、不解密、不生成密钥、不写盘。
- *
- * `verifyRecoveryEnvelope()` 是**真实的纯函数校验**（无 I/O、无状态、不接触任何密钥材料）：
- *   字段形状 → `formatVersion` → `kdf`/`cipher` 白名单 → base64 合法性与长度 →
- *   `mk1:` 指纹形状 → scrypt 参数安全下界与内存预算。
- *   注意：结构校验通过**不等于**信封可解封（本轮无解封实现）。
- *
- * ===== 安全口径（不得混同，报告与 UI 文案必须一致） =====
- * 1. 恢复密钥解决的是「主密钥信封丢失 / 换机 / 换 OS 用户后如何取回主密钥」，保护对象是
- *    第 [7] 层的主密钥信封本身（`<userData>/keystore/<vaultId>.key.enc`）。
+ * ===== 安全口径（必须与 UI 文案一致，绝不混同） =====
+ * 1. 恢复密钥保护的是第 [7] 层的**主密钥信封**（用于在换机、重装系统或更换 OS 用户后取回
+ *    Vault 主密钥，从而解开本地保存的 AI / GitHub / MCP 加密凭据与加密材料）。
  * 2. 它**不等于数据库静态加密**：`control.sqlite` / `tenant.sqlite` 仍是明文 SQLite 文件，
- *    任何拥有本机文件读权限的进程都能直接读取。本模块**不得**出现「数据库已加密」这类表述。
- * 3. **应用隐私锁 ≠ 数据库静态加密**：隐私锁只遮挡 UI 交互（同机同用户会话内的「防肩窥」），
- *    既不加密磁盘文件，也不替代 OS 全盘加密（BitLocker / FileVault / LUKS）。
- * 4. 信封内**永不出现主密钥明文**：`wrappedKeyB64` 是 AES-256-GCM 密文；
- *    `masterKeyFingerprint` 是单向 `mk1:` 摘要，仅用于非敏感一致性比对。
- *
- * ===== 信封字段约定（本轮定稿，供后续实现与跨版本兼容） =====
- * - `saltB64`：scrypt 盐，16 字节；
- * - `ivB64`：AES-256-GCM 随机 IV，12 字节（96-bit，GCM 推荐长度）；
- * - `wrappedKeyB64`：`ciphertext(32B 主密钥) || authTag(16B)` 共 48 字节的 base64
- *   （本契约不为认证标签单设字段，故必须内联在 `wrappedKeyB64` 中）；
- * - `scrypt.N/r/p`：**不得低于**既有 `desktop/keyStore.ts` 的实现取值（N=32768, r=8, p=1），
- *   且 `128*N*r` 必须落在既有内存预算内，防止以「参数降级」换取更便宜的离线爆破或内存 DoS。
+ *    全盘静态加密请依赖操作系统磁盘加密（BitLocker / FileVault / LUKS）。
+ * 3. **应用隐私锁 ≠ 数据库静态加密**：隐私锁只遮挡界面交互，不加密磁盘文件。
+ * 4. 恢复信封中**永不出现主密钥明文**：`wrappedKeyB64` 是 AES-256-GCM 密文与认证标签拼接
+ *    （`ciphertext(32B) || authTag(16B)` = 48 字节），AAD 绑定协议版本与 `vaultId`，
+ *    `masterKeyFingerprint` 为单向 `mk1:` 摘要，解封后做常量时间二次核验。
  *
  * ===== 红线 =====
- * - 本文件**不 import `electron`**，无任何 Electron / IPC / 文件系统依赖，可独立 `tsc --strict`；
- * - 不使用宽泛类型与编译器抑制注释（严格 `tsc --strict` 通过），无明文密钥兜底分支；
- * - 示例值只能是明显占位符，不得出现任何可用口令或真实指纹。
- *
- * 运行时状态：**UNVERIFIED**（本轮无任何运行时证据，仅做源码与静态类型检查）。
+ * - 本文件**不 import `electron`**，无任何文件 I/O 或 IPC 依赖，可独立 `tsc --strict` 与单测；
+ * - 派生出的 KEK 在 `finally` 中立即 `fill(0)` 擦除；
+ * - 任何结构/参数/口令异常一律 fail closed，绝不返回空 Buffer 或占位密钥。
  */
 
-import { FINGERPRINT_PATTERN, MASTER_KEY_BYTES } from './vaultTypes.js';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  randomInt,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto';
+import { FINGERPRINT_PATTERN, FINGERPRINT_PREFIX, MASTER_KEY_BYTES } from './vaultTypes.js';
 
 /* ==========================================================================
  * 错误码与类型
  * ========================================================================== */
 
-/**
- * 「本功能尚未实现」的唯一错误码。
- *
- * 桩函数必须抛出该码，调用方（SHELL / UI）据此**如实**告知用户「恢复能力尚未提供」，
- * 不得把它当成「口令错误」「信封损坏」等其它语义处理。
- */
+/** 保留历史错误码常量，确保旧调用方与前端错误映射零破坏兼容。 */
 export const RECOVERY_NOT_IMPLEMENTED_CODE = 'recovery_not_implemented' as const;
 
+export type RecoveryKeyErrorCode =
+  | typeof RECOVERY_NOT_IMPLEMENTED_CODE
+  | 'recovery_vault_id_invalid'
+  | 'recovery_master_key_invalid'
+  | 'recovery_passphrase_invalid'
+  | 'recovery_passphrase_too_short'
+  | 'recovery_envelope_invalid'
+  | 'recovery_kdf_failed'
+  | 'recovery_unlock_failed'
+  | 'recovery_fingerprint_mismatch';
+
 /**
- * 恢复密钥信封（磁盘/跨机交换的 JSON 结构）。
- *
- * 该信封可作为独立文件导出（不含 Vault 任何业务数据），也可由后续实现嵌入「恢复密钥文件」。
- * 字段全部只读，构造后不得原地改写。
+ * 恢复密钥信封（跨机/离线保存的 JSON 结构，不含任何业务数据与明文密钥）。
  */
 export interface RecoveryKeyEnvelope {
   readonly formatVersion: 1;
@@ -76,13 +62,13 @@ export interface RecoveryKeyEnvelope {
   readonly createdAt: string;
 }
 
-/** `verifyRecoveryEnvelope()` 的结果。`reason` 为稳定的 ASCII 原因码，**不含任何密钥材料**。 */
+/** `verifyRecoveryEnvelope()` 的结果。`reason` 为稳定 ASCII 原因码，不含任何密钥材料。 */
 export interface RecoveryVerifyResult {
   readonly ok: boolean;
   readonly reason: string;
 }
 
-/** 契约 §6.2 的恢复密钥接口面（本轮由显式桩实现，见文件头说明）。 */
+/** 恢复密钥接口契约。 */
 export interface RecoveryKeyApi {
   createRecoveryEnvelope(
     vaultId: string,
@@ -93,24 +79,25 @@ export interface RecoveryKeyApi {
   unlockWithRecoveryKey(envelope: RecoveryKeyEnvelope, passphrase: string): Promise<Buffer>;
 }
 
-/**
- * 「恢复能力未实现」错误。
- *
- * 只承载错误码与固定说明，**绝不携带**主密钥、口令、盐、密文或指纹。
- */
-export class RecoveryNotImplementedError extends Error {
-  public readonly code: typeof RECOVERY_NOT_IMPLEMENTED_CODE = RECOVERY_NOT_IMPLEMENTED_CODE;
+/** 结构化恢复密钥错误：绝不携带主密钥、口令、盐、密文或指纹。 */
+export class RecoveryKeyError extends Error {
+  public readonly code: RecoveryKeyErrorCode;
 
+  constructor(code: RecoveryKeyErrorCode, message: string) {
+    super(message);
+    this.name = 'RecoveryKeyError';
+    this.code = code;
+  }
+}
+
+/** 保留旧异常类以便历史类型引用兼容。 */
+export class RecoveryNotImplementedError extends RecoveryKeyError {
   constructor(operation: string) {
-    super(
-      `${operation} 尚未实现：本轮只建立恢复密钥接口契约，不开发完整恢复向导；`
-        + '恢复密钥的生成与解封能力在上线前必须补齐，当前不得视为可用。',
-    );
+    super(RECOVERY_NOT_IMPLEMENTED_CODE, `${operation} 暂不可用。`);
     this.name = 'RecoveryNotImplementedError';
   }
 }
 
-/** 判定任意 catch 到的值是否为「恢复能力未实现」错误（供 SHELL / UI 精确分支，避免误报为口令错误）。 */
 export function isRecoveryNotImplementedError(err: unknown): boolean {
   return err instanceof RecoveryNotImplementedError
     || (typeof err === 'object'
@@ -119,34 +106,43 @@ export function isRecoveryNotImplementedError(err: unknown): boolean {
       && (err as { code?: unknown }).code === RECOVERY_NOT_IMPLEMENTED_CODE);
 }
 
+export function isRecoveryKeyError(err: unknown): err is RecoveryKeyError {
+  return err instanceof RecoveryKeyError;
+}
+
 /* ==========================================================================
- * 校验参数常量
+ * 密码学与校验参数常量
  * ========================================================================== */
 
-/**
- * scrypt 参数安全下界 = 既有 `desktop/keyStore.ts` 的实现取值（`SCRYPT_PARAMS`）。
- *
- * 该下界**只允许上调、不允许下调**：低于下界的信封一律拒绝，避免「把参数改小」这种方式
- * 让同一份密文的离线口令爆破成本成数量级下降。
- */
+/** scrypt 安全下界：与 `desktop/keyStore.ts` 一致，只允许上调不允许下调。 */
 export const RECOVERY_SCRYPT_MINIMUMS = { N: 32768, r: 8, p: 1 } as const;
 
-/** scrypt 参数上限（防内存 DoS / 恶意信封把派生过程拖死）。 */
+/** scrypt 参数上限（防内存 DoS）。 */
 export const RECOVERY_SCRYPT_MAXIMUMS = { N: 1048576, r: 64, p: 16 } as const;
 
-/** scrypt 内存预算：与 `desktop/keyStore.ts` 的 `SCRYPT_MAXMEM` 同口径（64 MiB）。 */
+/** scrypt 内存预算（64 MiB）。 */
 export const RECOVERY_SCRYPT_MAX_MEM_BYTES = 64 * 1024 * 1024;
 
-/** scrypt 盐字节数。 */
+/** scrypt 盐字节数（128-bit）。 */
 export const RECOVERY_SALT_BYTES = 16;
 /** AES-256-GCM IV 字节数（96-bit）。 */
 export const RECOVERY_IV_BYTES = 12;
-/** AES-256-GCM 认证标签字节数。 */
+/** AES-256-GCM 认证标签字节数（128-bit）。 */
 export const RECOVERY_GCM_TAG_BYTES = 16;
 /** `wrappedKeyB64` 解出的字节数：32B 密文 + 16B 认证标签。 */
 export const RECOVERY_WRAPPED_KEY_BYTES = MASTER_KEY_BYTES + RECOVERY_GCM_TAG_BYTES;
 
-/** 信封顶层字段白名单（**严格**：出现白名单外字段即拒绝，防止把明文密钥伪装成额外字段夹带进来）。 */
+/** 恢复口令最短有效长度（去首尾空白后），防止极弱口令降低离线抗爆破能力。 */
+export const RECOVERY_PASSPHRASE_MIN_LENGTH = 10;
+/** 恢复口令最长长度（防异常超长输入）。 */
+export const RECOVERY_PASSPHRASE_MAX_LENGTH = 256;
+
+const RECOVERY_AAD_PREFIX = 'shinian:recovery:v1:';
+
+/** 易抄写无歧义字符集（去掉 0/O/1/I/L，共 31 字符）。 */
+const PASSPHRASE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/** 信封顶层字段白名单（严格拒绝未知字段，防止夹带明文）。 */
 const ENVELOPE_FIELDS: readonly string[] = [
   'formatVersion',
   'vaultId',
@@ -160,44 +156,39 @@ const ENVELOPE_FIELDS: readonly string[] = [
   'createdAt',
 ];
 
-/** `scrypt` 子对象字段白名单。 */
 const SCRYPT_FIELDS: readonly string[] = ['N', 'r', 'p'];
-
-/** vaultId 必须是 UUID 字面（与 `desktop/keyStore.ts` 的密钥文件命名约束同口径，防路径穿越）。 */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-/** `createdAt` 必须是 UTC ISO-8601（与本项目其它时间字段同口径）。 */
 const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 /* ==========================================================================
- * 纯函数校验（真实实现，无 I/O、无状态）
+ * 高熵恢复口令生成（可选辅助，默认 6×4 = 24 字符 ≈ 120-bit 熵）
  * ========================================================================== */
 
 /**
- * 校验恢复密钥信封的结构与参数安全性（**纯函数**）。
- *
- * 调用方可以把**未受信任**的 `JSON.parse` 结果直接传进来：本函数对每个字段做运行时类型检查，
- * 不信任 TypeScript 的静态类型。函数不读磁盘、不派生密钥、不解密、不改动入参。
- *
- * 返回的 `reason` 为稳定 ASCII 原因码（便于 UI 映射与测试断言），**绝不含密钥材料**：
- *   `ok`
- *   `envelope_not_object` / `envelope_has_unexpected_field`
- *   `unsupported_format_version`
- *   `vault_id_invalid`
- *   `kdf_not_allowed` / `cipher_not_allowed`
- *   `scrypt_params_missing` / `scrypt_params_unexpected_field` /
- *   `scrypt_N_invalid` / `scrypt_r_invalid` / `scrypt_p_invalid` /
- *   `scrypt_N_not_power_of_two` / `scrypt_N_below_minimum` / `scrypt_r_below_minimum` /
- *   `scrypt_p_below_minimum` / `scrypt_N_above_cap` / `scrypt_r_above_cap` / `scrypt_p_above_cap` /
- *   `scrypt_params_exceed_memory_budget`
- *   `salt_not_base64` / `salt_bad_length`
- *   `iv_not_base64` / `iv_bad_length`
- *   `wrapped_key_not_base64` / `wrapped_key_bad_length`
- *   `master_key_fingerprint_invalid`
- *   `created_at_invalid`
- *
- * **重要**：`ok === true` 只表示「结构与参数合规」，**不代表信封可解封**——
- * 本轮没有 `unlockWithRecoveryKey()` 的实现。
+ * 生成高熵可读恢复口令（例如 `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`）。
+ * 使用 `node:crypto` 的 CSPRNG `randomInt`，不依赖 `Math.random`。
+ */
+export function generateRecoveryPassphrase(groups = 6, groupLength = 4): string {
+  const safeGroups = Math.max(4, Math.min(8, Math.trunc(groups)));
+  const safeLen = Math.max(4, Math.min(6, Math.trunc(groupLength)));
+  const parts: string[] = [];
+  for (let g = 0; g < safeGroups; g += 1) {
+    let token = '';
+    for (let i = 0; i < safeLen; i += 1) {
+      token += PASSPHRASE_ALPHABET[randomInt(0, PASSPHRASE_ALPHABET.length)];
+    }
+    parts.push(token);
+  }
+  return parts.join('-');
+}
+
+/* ==========================================================================
+ * 纯函数结构校验与安全 JSON 解析
+ * ========================================================================== */
+
+/**
+ * 校验恢复密钥信封的结构与参数安全性（纯函数，无 I/O、无状态）。
  */
 export function verifyRecoveryEnvelope(envelope: RecoveryKeyEnvelope): RecoveryVerifyResult {
   const raw: unknown = envelope;
@@ -248,49 +239,169 @@ export function verifyRecoveryEnvelope(envelope: RecoveryKeyEnvelope): RecoveryV
   return { ok: true, reason: 'ok' };
 }
 
+/**
+ * 从未受信任的 JSON 字符串解析并校验恢复密钥信封。
+ */
+export function parseRecoveryEnvelopeJson(
+  rawText: string,
+): { readonly ok: true; readonly envelope: RecoveryKeyEnvelope } | { readonly ok: false; readonly reason: string; readonly message: string } {
+  if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+    return { ok: false, reason: 'envelope_empty', message: '恢复密钥文件为空。' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, reason: 'envelope_invalid_json', message: '恢复密钥文件不是有效的 JSON 格式。' };
+  }
+  const check = verifyRecoveryEnvelope(parsed as RecoveryKeyEnvelope);
+  if (!check.ok) {
+    return {
+      ok: false,
+      reason: check.reason,
+      message: `恢复密钥信封结构校验失败（${check.reason}）。`,
+    };
+  }
+  const env = parsed as RecoveryKeyEnvelope;
+  return {
+    ok: true,
+    envelope: Object.freeze({
+      formatVersion: 1,
+      vaultId: env.vaultId,
+      kdf: 'scrypt',
+      saltB64: env.saltB64,
+      scrypt: Object.freeze({ N: env.scrypt.N, r: env.scrypt.r, p: env.scrypt.p }),
+      cipher: 'aes-256-gcm',
+      ivB64: env.ivB64,
+      wrappedKeyB64: env.wrappedKeyB64,
+      masterKeyFingerprint: env.masterKeyFingerprint,
+      createdAt: env.createdAt,
+    }),
+  };
+}
+
 /* ==========================================================================
- * 显式桩（未实现即抛错，禁止静默假装可用）
+ * 真实加密封装与解封实现（scrypt + AES-256-GCM + AAD + 指纹常量时间复核）
  * ========================================================================== */
 
 /**
- * 生成恢复密钥信封 —— **本轮为显式桩**。
+ * 生成恢复密钥信封：使用 scrypt + AES-256-GCM 封装 32 字节主密钥。
  *
- * 行为：立即 reject `recovery_not_implemented`（`RECOVERY_NOT_IMPLEMENTED_CODE`）。
- * 不生成密钥、不派生 KEK、不写盘、不返回任何占位信封。
- * 后续实现必须满足：主密钥明文仅存在于内存、信封内只存 AES-256-GCM 密文与 `mk1:` 指纹、
- * scrypt 参数不低于 `RECOVERY_SCRYPT_MINIMUMS`。
+ * - 绝不改写调用方传入的 `masterKey` Buffer；
+ * - 内部派生出的 KEK 与临时 IV 在 `finally` 中立即 `fill(0)` 清零；
+ * - 信封通过 AAD 绑定 `vaultId`，防止跨 Vault 篡改替换。
  */
 export async function createRecoveryEnvelope(
   vaultId: string,
   masterKey: Buffer,
   passphrase: string,
 ): Promise<RecoveryKeyEnvelope> {
-  void vaultId;
-  void masterKey;
-  void passphrase;
-  throw new RecoveryNotImplementedError('createRecoveryEnvelope');
+  if (typeof vaultId !== 'string' || !UUID_PATTERN.test(vaultId)) {
+    throw new RecoveryKeyError('recovery_vault_id_invalid', 'vaultId 格式非法，无法生成恢复密钥信封。');
+  }
+  if (!Buffer.isBuffer(masterKey) || masterKey.length !== MASTER_KEY_BYTES) {
+    throw new RecoveryKeyError('recovery_master_key_invalid', `主密钥必须是 ${MASTER_KEY_BYTES} 字节 Buffer。`);
+  }
+  validatePassphraseForCreate(passphrase);
+
+  const normalizedVaultId = vaultId.toLowerCase();
+  const salt = randomBytes(RECOVERY_SALT_BYTES);
+  const iv = randomBytes(RECOVERY_IV_BYTES);
+  const scryptParams = { ...RECOVERY_SCRYPT_MINIMUMS };
+  const kek = deriveRecoveryKek(passphrase, salt, scryptParams);
+
+  try {
+    const cipher = createCipheriv('aes-256-gcm', kek, iv);
+    cipher.setAAD(aadForVault(normalizedVaultId));
+    const ciphertext = Buffer.concat([cipher.update(masterKey), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const wrapped = Buffer.concat([ciphertext, authTag]);
+
+    const envelope: RecoveryKeyEnvelope = Object.freeze({
+      formatVersion: 1,
+      vaultId: normalizedVaultId,
+      kdf: 'scrypt',
+      saltB64: salt.toString('base64'),
+      scrypt: Object.freeze({ N: scryptParams.N, r: scryptParams.r, p: scryptParams.p }),
+      cipher: 'aes-256-gcm',
+      ivB64: iv.toString('base64'),
+      wrappedKeyB64: wrapped.toString('base64'),
+      masterKeyFingerprint: computeMasterKeyFingerprint(masterKey),
+      createdAt: new Date().toISOString(),
+    });
+
+    const selfCheck = verifyRecoveryEnvelope(envelope);
+    if (!selfCheck.ok) {
+      throw new RecoveryKeyError('recovery_envelope_invalid', `生成的恢复信封未通过自检（${selfCheck.reason}）。`);
+    }
+    return envelope;
+  } finally {
+    kek.fill(0);
+    iv.fill(0);
+  }
 }
 
 /**
- * 用恢复密钥口令解封主密钥 —— **本轮为显式桩**。
+ * 使用恢复口令解封恢复密钥信封，返回 32 字节主密钥内存 `Buffer`。
  *
- * 行为：立即 reject `recovery_not_implemented`。不派生 KEK、不解密、**不返回任何 Buffer**
- * （包括空 Buffer 或零填充占位主密钥 —— 那会让调用方误以为已恢复成功）。
+ * 调用方责任：用完后立即对返回的 Buffer 调用 `fill(0)`。
  */
 export async function unlockWithRecoveryKey(
   envelope: RecoveryKeyEnvelope,
   passphrase: string,
 ): Promise<Buffer> {
-  void envelope;
-  void passphrase;
-  throw new RecoveryNotImplementedError('unlockWithRecoveryKey');
+  const check = verifyRecoveryEnvelope(envelope);
+  if (!check.ok) {
+    throw new RecoveryKeyError('recovery_envelope_invalid', `恢复密钥信封校验未通过（${check.reason}）。`);
+  }
+  if (typeof passphrase !== 'string' || passphrase.length === 0 || passphrase.length > RECOVERY_PASSPHRASE_MAX_LENGTH) {
+    throw new RecoveryKeyError('recovery_passphrase_invalid', '请输入有效的恢复口令。');
+  }
+  if (CONTROL_CHAR_PATTERN.test(passphrase)) {
+    throw new RecoveryKeyError('recovery_passphrase_invalid', '恢复口令包含非法控制字符。');
+  }
+
+  const salt = decodeBase64Canonical(envelope.saltB64);
+  const iv = decodeBase64Canonical(envelope.ivB64);
+  const wrapped = decodeBase64Canonical(envelope.wrappedKeyB64);
+  if (salt === null || iv === null || wrapped === null) {
+    throw new RecoveryKeyError('recovery_envelope_invalid', '恢复密钥信封编码无效。');
+  }
+
+  const ciphertext = wrapped.subarray(0, MASTER_KEY_BYTES);
+  const authTag = wrapped.subarray(MASTER_KEY_BYTES, RECOVERY_WRAPPED_KEY_BYTES);
+  const kek = deriveRecoveryKek(passphrase, salt, envelope.scrypt);
+
+  let plain: Buffer | null = null;
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', kek, iv);
+    decipher.setAAD(aadForVault(envelope.vaultId.toLowerCase()));
+    decipher.setAuthTag(authTag);
+    plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    throw new RecoveryKeyError('recovery_unlock_failed', '恢复口令错误或恢复密钥信封已被篡改，无法解封主密钥。');
+  } finally {
+    kek.fill(0);
+    iv.fill(0);
+  }
+
+  if (plain.length !== MASTER_KEY_BYTES) {
+    plain.fill(0);
+    throw new RecoveryKeyError('recovery_unlock_failed', '解封结果长度异常，拒绝使用该恢复信封。');
+  }
+
+  const actualFp = computeMasterKeyFingerprint(plain);
+  const expectedBuf = Buffer.from(envelope.masterKeyFingerprint, 'utf8');
+  const actualBuf = Buffer.from(actualFp, 'utf8');
+  if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+    plain.fill(0);
+    throw new RecoveryKeyError('recovery_fingerprint_mismatch', '解封出的主密钥与信封声明的指纹不匹配，已拒绝使用。');
+  }
+
+  return plain;
 }
 
-/**
- * 契约 §6.2 的接口对象形式（便于 SHELL/UI 统一注入或替换实现）。
- *
- * 三个成员与上面的具名导出**完全同源**，不存在第二份实现。
- */
+/** 恢复密钥接口对象形式（与具名导出完全同源）。 */
 export const recoveryKeyApi: RecoveryKeyApi = {
   createRecoveryEnvelope,
   verifyRecoveryEnvelope,
@@ -301,6 +412,52 @@ export const recoveryKeyApi: RecoveryKeyApi = {
  * 内部工具（全部纯函数）
  * ========================================================================== */
 
+function computeMasterKeyFingerprint(masterKey: Buffer): string {
+  return `${FINGERPRINT_PREFIX}${createHash('sha256').update(masterKey).digest('hex')}`;
+}
+
+function aadForVault(normalizedVaultId: string): Buffer {
+  return Buffer.from(`${RECOVERY_AAD_PREFIX}${normalizedVaultId}`, 'utf8');
+}
+
+function validatePassphraseForCreate(passphrase: string): void {
+  if (typeof passphrase !== 'string' || passphrase.length === 0) {
+    throw new RecoveryKeyError('recovery_passphrase_invalid', '恢复口令不能为空。');
+  }
+  if (passphrase.length > RECOVERY_PASSPHRASE_MAX_LENGTH) {
+    throw new RecoveryKeyError(
+      'recovery_passphrase_invalid',
+      `恢复口令长度不能超过 ${RECOVERY_PASSPHRASE_MAX_LENGTH} 个字符。`,
+    );
+  }
+  if (CONTROL_CHAR_PATTERN.test(passphrase)) {
+    throw new RecoveryKeyError('recovery_passphrase_invalid', '恢复口令不得包含控制字符或换行符。');
+  }
+  if (passphrase.trim().length < RECOVERY_PASSPHRASE_MIN_LENGTH) {
+    throw new RecoveryKeyError(
+      'recovery_passphrase_too_short',
+      `为了防止离线暴力破解，恢复口令去除首尾空格后至少需要 ${RECOVERY_PASSPHRASE_MIN_LENGTH} 个字符。`,
+    );
+  }
+}
+
+function deriveRecoveryKek(
+  passphrase: string,
+  salt: Buffer,
+  params: { readonly N: number; readonly r: number; readonly p: number },
+): Buffer {
+  try {
+    return scryptSync(passphrase, salt, MASTER_KEY_BYTES, {
+      N: params.N,
+      r: params.r,
+      p: params.p,
+      maxmem: RECOVERY_SCRYPT_MAX_MEM_BYTES,
+    });
+  } catch {
+    throw new RecoveryKeyError('recovery_kdf_failed', 'scrypt 密钥派生失败（参数或内存受限）。');
+  }
+}
+
 function fail(reason: string): RecoveryVerifyResult {
   return { ok: false, reason };
 }
@@ -309,10 +466,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * 校验 scrypt 参数：整数、2 的幂、下界（既有实现取值）、上限（防 DoS）与内存预算。
- * 返回 `null` 表示通过，否则返回原因码。
- */
 function checkScryptParams(params: Record<string, unknown>): string | null {
   const { N, r, p } = params;
   if (!isPositiveSafeInteger(N)) return 'scrypt_N_invalid';
@@ -325,7 +478,6 @@ function checkScryptParams(params: Record<string, unknown>): string | null {
   if (N > RECOVERY_SCRYPT_MAXIMUMS.N) return 'scrypt_N_above_cap';
   if (r > RECOVERY_SCRYPT_MAXIMUMS.r) return 'scrypt_r_above_cap';
   if (p > RECOVERY_SCRYPT_MAXIMUMS.p) return 'scrypt_p_above_cap';
-  // 至此 N ≤ 2^20、r ≤ 64，乘积不会溢出安全整数范围。
   if (128 * N * r > RECOVERY_SCRYPT_MAX_MEM_BYTES) return 'scrypt_params_exceed_memory_budget';
   return null;
 }
@@ -338,11 +490,6 @@ function isPowerOfTwo(value: number): boolean {
   return value > 0 && (value & (value - 1)) === 0;
 }
 
-/**
- * 严格 base64 解码：必须是标准字母表、长度是 4 的倍数、`=` 补齐合法，且**重编码后与原串一致**
- * （拒绝 URL-safe 变体、夹杂空白、非规范补位等「看起来像 base64」的输入）。
- * 非字符串或任何不合规情形返回 `null`。
- */
 function decodeBase64Canonical(value: unknown): Buffer | null {
   if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) return null;
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;

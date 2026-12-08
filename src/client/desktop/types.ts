@@ -276,8 +276,8 @@ export interface PdfFilePick {
 /**
  * `runOfflineBackup()` 的返回。
  *
- * `mode` 是 001A 已批准的加法字段：`dev-cli` = 源码态走灾备 CLI；
- * `packaged-unavailable` = 打包版暂无此能力（**不伪装成功**）。
+ * `mode`：`builtin-offline` = 内置停机一致备份（开发态/打包态统一）；
+ * 保留 `dev-cli` / `packaged-unavailable` 兼容旧主进程。
  */
 export interface OfflineBackupResult {
   readonly ok: boolean;
@@ -285,7 +285,60 @@ export interface OfflineBackupResult {
   readonly manifestSha256: string | null;
   readonly exitCode: number;
   readonly stderrTail: string;
-  readonly mode?: 'dev-cli' | 'packaged-unavailable';
+  readonly mode?: 'builtin-offline' | 'dev-cli' | 'packaged-unavailable';
+  readonly fileCount?: number;
+  readonly attachmentCount?: number;
+  readonly totalBytes?: number;
+}
+
+export type BackupBundleKind = 'offline-backup' | 'pre-restore' | 'pre-migration';
+
+export interface OfflineBackupSummaryItem {
+  readonly bundleName: string;
+  readonly bundlePath: string;
+  readonly kind: BackupBundleKind;
+  readonly createdAt: string;
+  readonly appVersion: string | null;
+  readonly vaultId: string | null;
+  readonly vaultLabel: string | null;
+  readonly masterKeyFingerprint: string | null;
+  readonly fileCount: number;
+  readonly attachmentCount: number;
+  readonly totalBytes: number;
+  readonly manifestSha256: string | null;
+  readonly restorable: boolean;
+  readonly note: string | null;
+}
+
+export interface OfflineRestoreResult {
+  readonly ok: boolean;
+  readonly restoredFrom: string | null;
+  readonly safetyBackupPath: string | null;
+  readonly restoredFiles: number;
+  readonly restoredAttachments: number;
+  readonly manifestSha256: string | null;
+  readonly code: string | null;
+  readonly message: string;
+}
+
+export interface RecoveryKeyExportResult {
+  readonly saved: boolean;
+  readonly canceled: boolean;
+  readonly filePath: string | null;
+  readonly vaultId: string | null;
+  readonly masterKeyFingerprint: string | null;
+  readonly createdAt: string | null;
+  readonly message: string;
+}
+
+export interface RecoveryKeyImportResult {
+  readonly imported: boolean;
+  readonly canceled: boolean;
+  readonly vaultId: string | null;
+  readonly masterKeyFingerprint: string | null;
+  readonly backend: 'safeStorage' | 'passphrase' | null;
+  readonly matchesActiveVault: boolean;
+  readonly message: string;
 }
 
 /** `getAppMeta()` 的返回：只含非敏感版本/平台信息与当前 vaultId。 */
@@ -334,8 +387,16 @@ export interface ShinianDesktopApiV2 extends ShinianDesktopApiV1 {
   onWorkspaceChanged(listener: (event: WorkspaceChangedEvent) => void): () => void;
 }
 
-/** 最终对外类型（契约 §3.1 末行：`export type ShinianDesktopApi = ShinianDesktopApiV2;`）。 */
-export type ShinianDesktopApi = ShinianDesktopApiV2;
+/** 阶段三新增 4 个方法（内置停机备份列表/恢复 + 恢复密钥导出/导入）。 */
+export interface ShinianDesktopApiV3 extends ShinianDesktopApiV2 {
+  listOfflineBackups(): Promise<OfflineBackupSummaryItem[]>;
+  restoreOfflineBackup(options: { bundlePath: string }): Promise<OfflineRestoreResult>;
+  exportRecoveryKey(options: { passphrase: string }): Promise<RecoveryKeyExportResult>;
+  importRecoveryKey(options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult>;
+}
+
+/** 最终对外类型。 */
+export type ShinianDesktopApi = ShinianDesktopApiV3;
 
 // ---------------------------------------------------------------------------
 // 5. 全局声明

@@ -14,8 +14,12 @@ import {
 import type {
   AppMeta,
   OfflineBackupResult,
+  OfflineBackupSummaryItem,
+  OfflineRestoreResult,
   OpenExternalResult,
   PdfFilePick,
+  RecoveryKeyExportResult,
+  RecoveryKeyImportResult,
   ShinianDesktopApi,
 } from '../../desktop/types';
 import type { DesktopResult } from '../../desktop/workspace';
@@ -39,6 +43,25 @@ export function pickPdfFileDesktop(): Promise<DesktopResult<PdfFilePick | null>>
 
 export function runOfflineBackupDesktop(): Promise<DesktopResult<OfflineBackupResult>> {
   return callDesktop((api) => api.runOfflineBackup());
+}
+
+export function listOfflineBackupsDesktop(): Promise<DesktopResult<OfflineBackupSummaryItem[]>> {
+  return callDesktop((api) => api.listOfflineBackups());
+}
+
+export function restoreOfflineBackupDesktop(bundlePath: string): Promise<DesktopResult<OfflineRestoreResult>> {
+  return callDesktop((api) => api.restoreOfflineBackup({ bundlePath }));
+}
+
+export function exportRecoveryKeyDesktop(passphrase: string): Promise<DesktopResult<RecoveryKeyExportResult>> {
+  return callDesktop((api) => api.exportRecoveryKey({ passphrase }));
+}
+
+export function importRecoveryKeyDesktop(
+  passphrase: string,
+  allowOtherVault = false,
+): Promise<DesktopResult<RecoveryKeyImportResult>> {
+  return callDesktop((api) => api.importRecoveryKey({ passphrase, allowOtherVault }));
 }
 
 export function openExternalUrlDesktop(url: string): Promise<DesktopResult<OpenExternalResult>> {

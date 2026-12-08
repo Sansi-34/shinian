@@ -82,8 +82,20 @@ const V2_METHOD_NAMES = [
   'onWorkspaceChanged',
 ] as const;
 
-/** 全部 12 个成员名（顺序 = 契约顺序），供文档 / 诊断 / 缺失项展示。 */
-export const DESKTOP_METHOD_NAMES: readonly string[] = [...V1_METHOD_NAMES, ...V2_METHOD_NAMES];
+/** 阶段三新增 4 个方法（停机灾备列表/恢复 + 恢复密钥导出/导入）。 */
+const V3_METHOD_NAMES = [
+  'listOfflineBackups',
+  'restoreOfflineBackup',
+  'exportRecoveryKey',
+  'importRecoveryKey',
+] as const;
+
+/** 全部成员名，供文档 / 诊断 / 缺失项展示。 */
+export const DESKTOP_METHOD_NAMES: readonly string[] = [
+  ...V1_METHOD_NAMES,
+  ...V2_METHOD_NAMES,
+  ...V3_METHOD_NAMES,
+];
 
 /** 能力报告：UI 可以如实告诉用户「缺什么」，而不是笼统地说「不可用」。 */
 export interface DesktopCapabilityReport {
