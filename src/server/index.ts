@@ -1,17 +1,52 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import { STATUS_CODES } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db, sqlite, defaultTenant, enterTenant, runWithTenant } from '../db/db';
+import {
+  DATA_PATHS,
+  backupDir,
+  closeAllDatabases,
+  controlMigrationsDir,
+  controlPath,
+  db,
+  defaultTenant,
+  enterTenant,
+  getKeyProvider,
+  initDatabase,
+  resourceDir,
+  runWithTenant,
+  setKeyProvider,
+  sqlite,
+  tenantMigrationsDir,
+  tenantPath,
+  type DatabaseCloseReport,
+} from '../db/db';
+import {
+  DEFAULT_BUSY_TIMEOUT_MS,
+  resolveOfflineOnly,
+  validateRuntimeConfig,
+  type RuntimeConfig,
+} from '../core/runtimeConfig';
+import {
+  getRuntimeInstanceId,
+  isCoreAutostartSuppressed,
+  isLoopbackHostname,
+  setCoreInstanceId,
+  setOfflineOnly,
+  setRuntimeMode,
+} from '../core/runtimeState';
 import { recordRoute } from './apiCatalog';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
 import { practiceView } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
 import { registerExperienceDraftRoutes } from './experienceDraftService';
 import { getWorkspaceExportRows } from './workspaceExport';
+import { cancelAllTurns, recoverInterruptedTurns } from './conversationService';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
 const ATTEMPT_STEP_MAX = 500;
@@ -110,8 +145,10 @@ import {
   SESSION_COOKIE,
   assertTenantIsolationReady,
   createSession,
+  ensureDesktopLocalAccount,
   getActiveAccount,
   getWorkspaceOwner,
+  matchesDesktopToken,
   matchesOwnerPassword,
   provisionWorkspaceOwner,
   validPassword,
@@ -149,12 +186,71 @@ declare module 'fastify' {
   }
 }
 
-provisionWorkspaceOwner();
+// ---------- DESKTOP-001A：Core 装配（createApp）----------
+
+/**
+ * 桌面模式自动绑定的本地默认单用户 ID（进程内缓存）。
+ * 桌面模式没有多用户切换语义（SHELL 负责单实例锁 + Vault 排他锁），
+ * 缓存可避免每个请求都查一次 accounts 表。
+ */
+let cachedDesktopAccountId: string | null = null;
+
+/**
+ * 桌面模式 Host 校验：只接受回环主机名（127.0.0.0/8、::1、localhost）。
+ * 伪造 `Host` → 403。使用者：buildServer 的 desktop onRequest 分支。状态：UNVERIFIED。
+ */
+function desktopHostAllowed(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  try {
+    return isLoopbackHostname(new URL(`http://${hostHeader}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 桌面模式 Origin 校验：缺省（同源导航通常不带 Origin）放行；一旦携带则必须是
+ * 回环地址且与本次 `Host` 完全同源（http 协议、host:port 一致），否则 403。
+ * 状态：UNVERIFIED。
+ */
+function desktopOriginAllowed(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin) return true;
+  if (!hostHeader) return false;
+  try {
+    const originUrl = new URL(origin);
+    if (originUrl.protocol !== 'http:') return false;
+    if (!isLoopbackHostname(originUrl.hostname)) return false;
+    return originUrl.host === new URL(`http://${hostHeader}`).host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 构建（但**不监听**）一个 Core 实例。
+ *
+ * DESKTOP-001A 说明：本函数体就是原 `src/server/index.ts` 的模块级代码，**逐行原样**
+ * 收进函数作用域，只做了三处最小参数化：
+ *   1. `Fastify()` 选项新增 `bodyLimit`（契约 §3.3.3）；
+ *   2. `onRequest` 前面插入 `runtimeMode === 'desktop'` 的独立鉴权分支（Web 分支一行未改）；
+ *   3. 静态站点目录改由 `config.clientDir` 注入（null = 不注册静态路由）。
+ * 刻意不重新缩进函数体，以保证 diff 可逐行复核、路由注册顺序零变化。
+ */
+async function buildServer(config: RuntimeConfig): Promise<FastifyInstance> {
+// 账号初始化：Web 模式沿用环境变量（SHINIAN_OWNER_USERNAME / PASSWORD / RESET）；
+// 桌面模式不读、也不要求任何环境变量密码（改由 ensureDesktopLocalAccount 自动建单用户）。
+if (config.runtimeMode === 'web') {
+  provisionWorkspaceOwner();
+}
 // 租户隔离（P2）落地前，禁止多账号共用同一个业务库。
 assertTenantIsolationReady();
 
 const fastify = Fastify({
   logController: new Fastify.LogController({ disableRequestLogging: true }),
+  // DESKTOP-001A：bodyLimit 由 Fastify 默认 1 MiB 提升到 16 MiB。
+  // 原因：10 MiB PDF 的 Base64 约 13.3 MiB，默认 1 MiB 会让资料导入直接 413；
+  // 桌面端后续优先走流式导入，但 Web 兼容路径仍需一次性容纳该请求体。
+  bodyLimit: 16 * 1024 * 1024,
   logger: {
     level: 'info',
     // 普通日志不记录请求体（用户正文）
@@ -189,10 +285,88 @@ fastify.addHook('onRoute', (route) => {
   recordRoute(route.method, route.url);
 });
 
+// ---------- DESKTOP-006 §6：统一错误语义（全局唯一出口） ----------
+// 静态缺口（证据见 output/desktop-006）：
+//  1. 全仓原本**没有** `setErrorHandler`（src/**、desktop/** 各 0 处）。因此凡未被
+//     `route()`（workspaceApi.ts:55，仅 workspaceRoutes 使用）或各模块自带
+//     `sendError()`（experienceRoutes.ts:22 / topicRoutes.ts:40 / topicExportRoutes.ts:14）
+//     兜住的异常，都会落到 Fastify 默认处理器，返回
+//     `{ statusCode, error: 'Internal Server Error', message }`：
+//     既与全仓统一的 `{ error: 'code' }` 形状不一致（服务端 177 处均为后者），
+//     又把内部异常原文（例如 experienceService.ts:1024 的 `experience insert failed`）
+//     原样回传给客户端。
+//  2. `SQLITE_BUSY` 在全仓只出现于注释（src/db/db.ts:80），没有任何代码把
+//     「busy_timeout 已用尽」翻译成可重试语义；`ENOSPC` / `SQLITE_FULL` 全仓 0 处，
+//     磁盘写满时只能得到 500 internal_error。
+// 本处理器只做「归类 + 脱敏 + 记录」，不改动任何业务判定：
+//  - 4xx：**完全保留** Fastify 原语义（状态码 + 标准短语 + message），零回归；
+//  - SQLITE_BUSY/LOCKED/BUSY_SNAPSHOT → 503 `db_busy`（明确可重试，不谎报成功）；
+//  - SQLITE_FULL/ENOSPC → 507 `disk_full`；EACCES/EPERM/SQLITE_READONLY → 403 `permission_denied`；
+//  - 其余 5xx → 500 `internal_error`（原始 message 只进日志，不出站）。
+fastify.setErrorHandler((error, request, reply) => {
+  const statusCode = (error as { statusCode?: unknown }).statusCode;
+  const status = typeof statusCode === 'number' ? statusCode : 500;
+  const rawCode = typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '';
+  const message = error instanceof Error ? error.message : String(error);
+
+  if (status >= 400 && status < 500) {
+    // 4xx 保持 Fastify 默认行为：不新增语义、不改写、不吞掉。
+    return reply.code(status).send({
+      statusCode: status,
+      error: STATUS_CODES[status] ?? 'Client Error',
+      message,
+    });
+  }
+
+  request.log.error({ err: error, route: request.routeOptions?.url ?? request.url }, 'request failed');
+
+  if (rawCode === 'SQLITE_BUSY' || rawCode === 'SQLITE_LOCKED' || rawCode === 'SQLITE_BUSY_SNAPSHOT') {
+    return reply.code(503).send({ error: 'db_busy', retryable: true });
+  }
+  if (rawCode === 'SQLITE_FULL' || rawCode === 'ENOSPC' || /database or disk is full|no space left on device/i.test(message)) {
+    return reply.code(507).send({ error: 'disk_full' });
+  }
+  if (rawCode === 'EACCES' || rawCode === 'EPERM' || rawCode === 'SQLITE_READONLY' || rawCode === 'SQLITE_CANTOPEN') {
+    return reply.code(403).send({ error: 'permission_denied' });
+  }
+  return reply.code(500).send({ error: 'internal_error' });
+});
+
 // 会话与 Host 校验：Cookie 只携带服务端签发的随机会话 ID。
 // Host 校验覆盖读写请求；写请求额外拒绝跨站 Origin。
 fastify.addHook('onRequest', async (request, reply) => {
   request.session = { accountId: null };
+
+  // ---- DESKTOP-001A：桌面模式鉴权分支（Web 模式完全不进入此分支）----
+  // 桌面模式下没有 Cookie 登录：每次请求必须带专属 `X-Shinian-Desktop-Token`，
+  // 通过后自动绑定本地默认单用户；不依赖任何环境变量密码。
+  if (config.runtimeMode === 'desktop') {
+    // 1) Host / Origin 必须是回环同源（伪造 Host / Origin → 403）
+    if (!desktopHostAllowed(request.headers.host)) {
+      return reply.code(403).send({ error: 'host rejected' });
+    }
+    if (!desktopOriginAllowed(request.headers.origin, request.headers.host)) {
+      return reply.code(403).send({ error: 'origin rejected' });
+    }
+    // 2) 恒定时间校验桌面令牌（缺失 / 不匹配 → 401）
+    const rawToken = request.headers['x-shinian-desktop-token'];
+    const receivedToken = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+    if (!matchesDesktopToken(config.desktopToken ?? '', receivedToken)) {
+      return reply.code(401).send({ error: 'desktop_token_required' });
+    }
+    // 3) 自动初始化并绑定本地默认单用户
+    if (!cachedDesktopAccountId) {
+      cachedDesktopAccountId = ensureDesktopLocalAccount().id;
+    }
+    request.session.accountId = cachedDesktopAccountId;
+    enterTenant(defaultTenant);
+    const desktopPath = request.url.split('?', 1)[0];
+    if (desktopPath === '/api' || desktopPath.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store');
+    }
+    return;
+  }
+
   const host = request.headers.host;
   if (!isAllowedHost(host)) {
     return reply.code(403).send({ error: 'host rejected' });
@@ -234,6 +408,50 @@ function setSessionCookie(reply: any, token: string, expiresAt: number, secure: 
     secure,
     sameSite: 'lax',
     expires: new Date(expiresAt),
+  });
+}
+
+// ---------- 测试实例身份探测（仅隔离测试模式启用，绝不进入业务库或暴露用户数据） ----------
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  try {
+    const hostname = new URL(`http://${hostHeader}`).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
+const rawTestInstanceId = process.env.SHINIAN_TEST_INSTANCE_ID;
+const hasValidTestInstanceId =
+  typeof rawTestInstanceId === 'string' &&
+  rawTestInstanceId.length >= 16 &&
+  rawTestInstanceId === rawTestInstanceId.trim() &&
+  !/[\x00-\x1f\x7f]/.test(rawTestInstanceId);
+
+if (
+  process.env.NODE_ENV === 'test' &&
+  Boolean(process.env.SHINIAN_TEST_ROOT) &&
+  DATA_PATHS.testRoot !== null &&
+  hasValidTestInstanceId
+) {
+  const testInstanceId = rawTestInstanceId;
+  const testRootSha256 = createHash('sha256').update(DATA_PATHS.testRoot, 'utf8').digest('hex');
+  fastify.get('/__test/instance', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!isLoopbackHostHeader(request.headers.host)) {
+      return reply.code(403).send({ error: 'loopback host required' });
+    }
+    const address = fastify.server.address();
+    const boundPort = typeof address === 'object' && address !== null ? address.port : null;
+    return {
+      ok: true,
+      service: 'shinian-test-server',
+      instanceId: testInstanceId,
+      pid: process.pid,
+      testRootSha256,
+      port: boundPort,
+    };
   });
 }
 
@@ -1358,10 +1576,12 @@ if (fs.existsSync(landingHtmlPath)) {
 }
 
 // ---------- 静态前端 ----------
-const clientDir = path.resolve(__dirname, '../../dist/client');
-const hasClient = fs.existsSync(path.join(clientDir, 'index.html'));
+// DESKTOP-001A：站点目录改由 RuntimeConfig 注入（Web 仍传 dist/client，行为不变）；
+// clientDir === null 表示"不注册任何静态路由"（桌面模式由壳层自带站点）。
+const clientDir = config.clientDir ?? null;
+const hasClient = clientDir !== null && fs.existsSync(path.join(clientDir, 'index.html'));
 
-if (hasClient) {
+if (clientDir !== null && hasClient) {
   await fastify.register(fastifyStatic, {
     root: clientDir,
     prefix: '/',
@@ -1372,20 +1592,220 @@ if (hasClient) {
     }
     return reply.sendFile('index.html');
   });
+} else if (clientDir === null) {
+  // 桌面模式：不注册静态站点，未知路径一律 404（不回落 index.html）。
+  fastify.setNotFoundHandler(async (req, reply) => {
+    if (req.url.startsWith('/api/')) {
+      return reply.code(404).send({ error: 'not found' });
+    }
+    return reply.code(404).send({ error: 'not found' });
+  });
 } else {
   fastify.get('/', async () => ({
     message: '拾念 SHINIAN v0.1 API（前端未构建，请运行 npm run build）',
   }));
 }
 
-const start = async () => {
+return fastify;
+}
+
+// ---------- Core 工厂与进程入口（DESKTOP-001A §3.3）--------------------------
+
+/** `createApp()` 的返回值：一个已监听、可优雅关闭的 Core 实例。 */
+export interface RunningCore {
+  /** 实际监听端口（`port: 0` 时由 OS 分配）。 */
+  port: number;
+  instanceId: string;
+  /**
+   * Fastify 实例（**新增**字段，便于壳层/未来 `fastify.inject()` 的零端口 PoC）。
+   * SHELL 只需 `port` 与 `instanceId`；不要用它绕过上面的桌面鉴权钩子。
+   */
+  app: FastifyInstance;
+  /**
+   * 幂等优雅关闭：停止接收 → 关闭 Fastify → wal_checkpoint + 关闭所有连接。
+   *
+   * DESKTOP-BOOT-003C FIX-C03：返回**数据库侧的真实结论**（逐库 WAL checkpoint / close），
+   * 供子进程在停机回执里如实上报；「进程退出」与「数据库正常停机」因此可以分别记录。
+   */
+  close(): Promise<DatabaseCloseReport>;
+}
+
+/**
+ * 读取当前 Core 实例身份（未装配时为 null）。
+ *
+ * 复用 `src/core/runtimeState.ts` 中的同一份状态，**不新造第二套身份**；
+ * `SHINIAN_TEST_INSTANCE_ID`（测试探针）保持既有独立语义，未被合并或改写。
+ */
+export function getCoreInstanceId(): string | null {
+  return getRuntimeInstanceId();
+}
+
+/**
+ * 装配并启动一个 Core 实例（Web 与桌面共用）。
+ *
+ * 契约要点（§3.3）：
+ *  1. **不读 env 的端口/路径**：host / port / clientDir / database.* 全部来自 `config`；
+ *     `port: 0` 时由 OS 分配并回报实际端口。
+ *  2. 构造期 `validateRuntimeConfig()` fail closed，非法组合不推迟到请求期。
+ *  3. 桌面模式离线门禁：`offlineOnly` 默认 true（`resolveOfflineOnly`）。
+ *  4. 数据库惰性化后由这里显式 `initDatabase(config.database)`（含 KeyProvider 注入）。
+ *
+ * 使用者：`main()`（Web 自启动）、`src/core/desktopCoreEntry.ts`（桌面子进程入口）。
+ * 状态：UNVERIFIED — 本轮仅源码与静态检查，未真实启动服务。
+ */
+export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
+  validateRuntimeConfig(config);
+
+  const offlineOnly = resolveOfflineOnly(config);
+  setRuntimeMode(config.runtimeMode);
+  setOfflineOnly(offlineOnly);
+
+  if (config.database.keyProvider !== undefined) {
+    setKeyProvider(config.database.keyProvider ?? null);
+  }
+  // DESKTOP-001A 收紧（Vault 契约第 [7] 层 / §5.1「主密钥永无明文落盘」）：
+  // 桌面模式必须由 SHELL 经私有 IPC 注入内存 KeyProvider。**不得**降级为
+  // 「console.warn 后回落 masterKeyFile」——那条回落分支会在磁盘上新建明文主密钥
+  // （且 masterKeyFile 未随 Vault 注入，落点会是仓库默认 db/master.key）。
+  // 因此这里与 `validateRuntimeConfig()` 一致，采取构造期 fail closed。
+  if (config.runtimeMode === 'desktop' && !getKeyProvider()) {
+    throw new Error(
+      '[core] 拒绝启动：desktop 模式必须注入 KeyProvider（内存主密钥）。'
+        + '不得回落主密钥文件，见 docs/DESKTOP-001A-VAULT-CONTRACT.md §5.1。',
+    );
+  }
+
+  // 惰性化后的数据库入口：显式初始化（等价于改造前 import 期开库）
+  initDatabase(config.database);
+  // CONVERSATION-001：在租户上下文内将上次异常退出遗留的 pending/streaming 会话消息真实恢复为 interrupted（保留已落库内容）。
+  try {
+    const recovered = runWithTenant(defaultTenant, () => recoverInterruptedTurns());
+    if (recovered.recovered > 0) {
+      console.log(`[conversation] recovered ${recovered.recovered} interrupted turn(s) after restart`);
+    }
+  } catch (err) {
+    console.warn('[conversation] startup recovery skipped:', err);
+  }
+
+  const instanceId = config.instanceId ?? randomUUID();
+  setCoreInstanceId(instanceId);
+
+  const host = config.host ?? '127.0.0.1';
+  const requestedPort = config.port ?? 0;
+
+  // 装配失败必须回收已打开的资源：数据库在 createApp 里是显式打开的，若此后的
+  // buildServer() / listen() 抛错（端口占用、静态目录非法、插件注册失败等），
+  // 不回收就会留下「半初始化」状态 —— 进程内连接未关（可能残留 -wal/-shm），
+  // 且外层若重试会撞上 `initDatabase` 的「已初始化」拒绝分支。
+  // 因此与 `close()` 使用同一套回收路径，保证失败后回到「未初始化」。
+  let app: FastifyInstance | null = null;
+  let actualPort = requestedPort;
+  try {
+    app = await buildServer(config);
+    await app.listen({ host, port: requestedPort });
+    const address = app.server.address();
+    actualPort =
+      typeof address === 'object' && address !== null ? address.port : requestedPort;
+  } catch (error) {
+    if (app !== null) {
+      try {
+        await app.close();
+      } catch {
+        // 关闭失败不得掩盖原始启动错误
+      }
+    }
+    closeAllDatabases();
+    setCoreInstanceId(null);
+    throw error;
+  }
+
+  // 窄化：try 成功则已赋值，catch 已 rethrow，故此处必为实例。
+  if (app === null) {
+    throw new Error('[core] 装配失败：Fastify 实例缺失。');
+  }
+  const runningApp: FastifyInstance = app;
+
+  let closed = false;
+  /** 幂等关闭的结论缓存（重复 close 返回同一份，不重复关闭）。 */
+  let closeReport: DatabaseCloseReport | null = null;
+  return {
+    port: actualPort,
+    instanceId,
+    app: runningApp,
+    async close(): Promise<DatabaseCloseReport> {
+      if (closeReport !== null) return closeReport;
+      if (closed) {
+        // 理论上不可达（closeReport 与 closed 同步设置），保守返回「未初始化」。
+        return { databases: [], dbClose: 'not-initialized', walCheckpoint: 'not-initialized' };
+      }
+      closed = true;
+      let fastifyError: unknown = null;
+      // 停机前在租户上下文内安全中止所有在途对话生成并把已生成内容落库为 interrupted
+      try {
+        runWithTenant(defaultTenant, () => cancelAllTurns());
+      } catch {
+        // 停机清理失败不得阻塞关闭数据库
+      }
+      try {
+        // 先停止接收新请求并等待进行中的请求结束
+        await runningApp.close();
+      } catch (error: unknown) {
+        fastifyError = error;
+      } finally {
+        // 再执行 wal_checkpoint(TRUNCATE) 并关闭全部连接（幂等），并如实带出数据库侧结论。
+        const report = closeAllDatabases();
+        setCoreInstanceId(null);
+        closeReport = fastifyError === null
+          ? report
+          : {
+              databases: report.databases,
+              // Fastify 关闭失败不影响数据库是否已关闭的记录，但整体停机按失败处理。
+              dbClose: report.dbClose === 'ok' ? 'failed' : report.dbClose,
+              walCheckpoint: report.walCheckpoint,
+            };
+      }
+      return closeReport ?? { databases: [], dbClose: 'failed', walCheckpoint: 'failed' };
+    },
+  };
+}
+
+/** Web 模式装配：沿用 env 中的 PORT / HOST 与仓库默认路径（与改造前完全一致）。 */
+let bootstrapApp: FastifyInstance | null = null;
+
+async function main(): Promise<void> {
   const port = parseInt(process.env.PORT ?? '3000', 10);
   const host = process.env.HOST ?? '127.0.0.1';
-  await fastify.listen({ port, host });
-  fastify.log.info(`拾念本地服务: http://${host}:${port}`);
-};
+  const core = await createApp({
+    runtimeMode: 'web',
+    host,
+    port,
+    clientDir: path.resolve(__dirname, '../../dist/client'),
+    database: {
+      controlDbPath: controlPath,
+      tenantDbPath: tenantPath,
+      resourceDir,
+      backupDir,
+      migrationsDir: tenantMigrationsDir,
+      controlMigrationsDir,
+      busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS,
+      keyProvider: null,
+    },
+  });
+  bootstrapApp = core.app;
+  core.app.log.info(`拾念本地服务: http://${host}:${port}`);
+}
 
-start().catch((err) => {
-  fastify.log.error(err);
-  process.exit(1);
-});
+// 直接运行（`npm run serve` / `node --import tsx src/server/index.ts`）即启动 Web 服务，
+// 退出码与日志保持既有行为；桌面模式由 `src/core/desktopCoreEntry.ts` 抑制本分支后
+// 显式调用 `createApp()`（见 `isCoreAutostartSuppressed`）。
+if (!isCoreAutostartSuppressed()) {
+  main().catch((err) => {
+    if (bootstrapApp) {
+      bootstrapApp.log.error(err);
+    } else {
+      // createApp 在 Fastify 实例创建之前就失败时没有 logger 可用，退回 console（仍是 exit 1）。
+      console.error(err);
+    }
+    process.exit(1);
+  });
+}

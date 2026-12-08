@@ -9,9 +9,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { z } from 'zod';
-import { sqlite } from '../db/db';
+import { resourceDir, sqlite } from '../db/db';
 import { createGuardedFetch } from './aiSettings';
 import { chunkText, extractPdfText } from './pdfText';
 import { page, pageInput, required, resourceId, revision, WorkspaceError } from './workspaceApi';
@@ -87,10 +87,13 @@ const selectResource = `SELECT id, title, description, resource_type AS resource
   char_count AS charCount, revision, created_at AS createdAt, updated_at AS updatedAt
   FROM resources`;
 
-function storageDir(): string {
-  const dir = resolve(process.env.SHINIAN_RESOURCE_DIR ?? 'db/resources');
-  mkdirSync(dir, { recursive: true });
-  return dir;
+/**
+ * 直接消费 db.ts 在启动前已规范化并校验的确定绝对目录；
+ * 不再重新读取 process.env 或回退 'db/resources'。
+ */
+function ensureStorageDir(): string {
+  mkdirSync(resourceDir, { recursive: true });
+  return resourceDir;
 }
 
 const metadataOf = (row: ResourceRow) => {
@@ -229,7 +232,7 @@ export async function importUrlResource(input: z.infer<typeof resourceImportUrl>
   }
 
   // SSRF：永不允许本地/私网地址，重定向同样受检。
-  const fetchGuarded = createGuardedFetch({ allowLocal: false });
+  const fetchGuarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
   let response: Response;
   try {
     response = await fetchGuarded(url, {
@@ -294,7 +297,7 @@ export function uploadResource(input: z.infer<typeof resourceUpload>) {
     const extracted = extractPdfText(buffer);
     const id = randomUUID();
     const now = Date.now();
-    const dir = storageDir();
+    const dir = ensureStorageDir();
     const fileRef = `${id}.pdf`;
     writeFileSync(join(dir, fileRef), buffer);
 
@@ -352,7 +355,7 @@ export function deleteResource(id: string, expected: number): void {
     sqlite.prepare('DELETE FROM resources WHERE id = ?').run(id);
     if (current.fileRef) {
       try {
-        rmSync(join(storageDir(), current.fileRef), { force: true });
+        rmSync(join(resourceDir, current.fileRef), { force: true });
       } catch {
         // 文件已不存在不影响数据一致性
       }

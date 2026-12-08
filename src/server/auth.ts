@@ -147,6 +147,60 @@ export function assertTenantIsolationReady(): void {
   }
 }
 
+/**
+ * 桌面模式本地默认单用户（DESKTOP-001A §3.3）。
+ *
+ * - 控制库已有 active 账号 → 直接复用（**不覆盖**用户已有身份与密码）；
+ * - 否则创建一个本地账号，密码散列为**随机不可知值**（`scrypt(randomBytes(32))`），
+ *   因此无法经 `/api/session/create` 登录，也**不依赖任何环境变量密码**。
+ * - 并发首启的插入冲突（username 唯一索引）时重新读取一次，保持幂等。
+ *
+ * 使用者：`src/server/index.ts` 的 desktop 鉴权分支（`runtimeMode==='desktop'`）。
+ * 安全：本函数不产生、不读取、不记录任何明文密码。状态：UNVERIFIED — 未真实开库验证。
+ */
+export function ensureDesktopLocalAccount(): { id: string; username: string } {
+  const owner = getWorkspaceOwner();
+  if (owner) return { id: owner.id, username: owner.username };
+
+  const id = randomUUID();
+  try {
+    control
+      .prepare(`INSERT INTO accounts (id, username, email, password_hash, created_at)
+        VALUES (?, ?, NULL, ?, ?)`)
+      .run(id, DESKTOP_LOCAL_USERNAME, newUnusablePasswordHash(), Date.now());
+  } catch (error) {
+    const again = getWorkspaceOwner();
+    if (again) return { id: again.id, username: again.username };
+    throw error;
+  }
+  return { id, username: DESKTOP_LOCAL_USERNAME };
+}
+
+/** 桌面本地账号的用户名（固定值，不是秘密）。 */
+export const DESKTOP_LOCAL_USERNAME = 'desktop-local';
+
+/** 生成一个"不可登录"的密码散列：随机口令 → scrypt，口令本身即刻丢弃。 */
+function newUnusablePasswordHash(): string {
+  const salt = randomBytes(16).toString('hex');
+  const throwawayPassword = randomBytes(32).toString('hex');
+  return `${salt}:${hashPassword(throwawayPassword, salt).toString('hex')}`;
+}
+
+/**
+ * 恒定时间比较桌面令牌（DESKTOP-001A §3.3）。
+ *
+ * 两侧先各自 sha256 再 `timingSafeEqual`：输出长度恒为 32 字节，
+ * 因此比较耗时既不随长度变化、也不随匹配前缀长度变化（不泄漏令牌内容）。
+ * 令牌缺失/空串直接 false —— "有没有携带令牌"不是需要保密的秘密。
+ * 使用者：`src/server/index.ts` 的 desktop `onRequest` 钩子。状态：UNVERIFIED。
+ */
+export function matchesDesktopToken(expected: string, received: string | undefined): boolean {
+  if (!expected || typeof received !== 'string' || received.length === 0) return false;
+  const left = createHash('sha256').update(expected, 'utf8').digest();
+  const right = createHash('sha256').update(received, 'utf8').digest();
+  return timingSafeEqual(left, right);
+}
+
 function newPasswordHash(password: string): string {
   const salt = randomBytes(16).toString('hex');
   return `${salt}:${hashPassword(password, salt).toString('hex')}`;

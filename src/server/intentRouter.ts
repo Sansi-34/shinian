@@ -33,7 +33,7 @@ export type IntentResolution = {
   /** 需要确认时要问的问题。 */
   question: string | null;
   /** 歧义时可选的真实对象（只查当前账号自己的数据）。 */
-  candidates: Array<{ kind: 'topic' | 'plan'; id: string; title: string }>;
+  candidates: Array<{ kind: 'topic' | 'plan' | 'conversation'; id: string; title: string }>;
   signals: string[];
 };
 

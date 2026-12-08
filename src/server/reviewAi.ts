@@ -6,6 +6,7 @@ import { db, sqlite } from '../db/db';
 import { stageReviews, type StageReview } from '../db/schema';
 import { AiError, classifyError, decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { callModel, extractJsonText, type ModelCallResult, type ProviderConfig } from './aiProvider';
+import { declareOutbound, type OutboundDeclaration } from './outboundGuard';
 import {
   makeReviewRange,
   parseReviewRange,
@@ -222,17 +223,42 @@ export function buildReviewUserPrompt(input: ReviewPromptInput): string {
 export type GenerateReviewInput = ReviewPromptInput & { signal?: AbortSignal };
 export type GenerateReviewResult = { content: ReviewContent; usage: ModelCallResult['usage']; durationMs: number };
 
+/**
+ * 旧周期回顾的来源声明（TASK-009C-01D 缺陷 F，此前**完全没有声明**）。
+ *
+ * 这条链路把「自由文本业务资料」（念头 / 尝试 / 引用正文）直接发给模型，出站门禁的
+ * 结构化扫描在纯文本里看不到任何标记，于是它是一条**无法验证授权的自动出站旁路**。
+ * 现在把它接进同一条可信来源机制：
+ *  - `sources`：`user_input`（本轮用户发起的回顾请求）+ `record`（用户勾选的业务记录）；
+ *  - `refs`：实际发送的每条记录的稳定 ID（`capture:` / `attempt:` / `reference:`）；
+ *  - `memoryDerived: false` 是**结构事实**：本文件与 `reviewData` 从不查询 `memories` 表，
+ *    这条链路取不到任何长期记忆内容。
+ * 断言由传输层 `assertOutboundGrant()` 用真正发出去的字节核对（含封条）。
+ */
+export function reviewDeclaration(records: ReviewRecord[]): OutboundDeclaration {
+  const refs = [...new Set(records.map((record) => record.key))];
+  return {
+    channel: 'reviewAi.generateReview',
+    sources: refs.length > 0 ? ['user_input', 'record', 'explicit'] : ['user_input'],
+    refs,
+    memoryDerived: false,
+  };
+}
+
 export async function generateReview(
   config: ProviderConfig,
   input: GenerateReviewInput
 ): Promise<GenerateReviewResult> {
+  const system = REVIEW_SYSTEM_PROMPT;
+  const prompt = buildReviewUserPrompt(input);
   const result = await callModel(config, {
-    system: REVIEW_SYSTEM_PROMPT,
-    prompt: buildReviewUserPrompt(input),
+    system,
+    prompt,
     maxOutputTokens: 1200,
     temperature: 0.2,
     timeoutMs: getAiTimeoutMs(),
     signal: input.signal,
+    outbound: declareOutbound({ system, prompt, declaration: reviewDeclaration(input.records) }),
   });
   const content = parseReviewOutput(
     result.text,

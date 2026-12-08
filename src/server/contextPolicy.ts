@@ -17,7 +17,14 @@ export type Scene =
   | 'review'
   | 'knowledge_explore';
 
-export type SourceKey = 'conversation' | 'topic_state' | 'memory' | 'records' | 'graph';
+/**
+ * 来源键（DESKTOP-003D §06）。
+ *
+ * `conversation` 指**当前会话短期上下文**，与 `memory`（跨会话长期记忆）严格区分：
+ * 二者预算、授权与失效规则都不同，不得互相顶替。
+ * `tools` 指工具返回结果——它是资料，不是用户事实，单独计配额、单独标注。
+ */
+export type SourceKey = 'conversation' | 'topic_state' | 'memory' | 'records' | 'graph' | 'tools';
 
 export type SourceBudget = { enabled: boolean; maxItems: number; maxChars: number };
 
@@ -53,10 +60,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(6, 2400), topic_state: on(2, 1200),
+          conversation: on(10, 3600), topic_state: on(2, 1200),
           memory: on(4, 3000), records: on(5, 5000), graph: on(3, 2400),
+          tools: on(4, 4000),
         },
-        total: { maxItems: 8, maxChars: 12000 },
+        total: { maxItems: 8, maxChars: 14000 },
         graphDepth: 1,
       };
     case 'knowledge_explore':
@@ -64,10 +72,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(4, 1600), topic_state: on(2, 1200),
+          conversation: on(8, 2800), topic_state: on(2, 1200),
           memory: on(2, 1200), records: on(4, 3600), graph: on(4, 3600),
+          tools: on(4, 4000),
         },
-        total: { maxItems: 8, maxChars: 12000 },
+        total: { maxItems: 8, maxChars: 13000 },
         graphDepth: 2,
       };
     case 'planning':
@@ -75,10 +84,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(6, 2400), topic_state: on(4, 3600),
+          conversation: on(12, 4200), topic_state: on(4, 3600),
           memory: on(2, 1200), records: on(2, 1600), graph: off,
+          tools: on(2, 2000),
         },
-        total: { maxItems: 8, maxChars: 12000 },
+        total: { maxItems: 8, maxChars: 14000 },
         graphDepth: 0,
       };
     case 'scheduling':
@@ -86,10 +96,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(4, 1600), topic_state: on(3, 2400),
+          conversation: on(8, 2800), topic_state: on(3, 2400),
           memory: on(1, 600), records: on(2, 1200), graph: off,
+          tools: on(2, 1600),
         },
-        total: { maxItems: 6, maxChars: 8000 },
+        total: { maxItems: 6, maxChars: 10000 },
         graphDepth: 0,
       };
     case 'review':
@@ -99,6 +110,7 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
         sources: {
           conversation: off, topic_state: on(2, 1200),
           memory: on(2, 1200), records: on(6, 6000), graph: off,
+          tools: off,
         },
         total: { maxItems: 8, maxChars: 12000 },
         graphDepth: 0,
@@ -108,10 +120,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(6, 2400), topic_state: on(4, 4800),
+          conversation: on(12, 4200), topic_state: on(4, 4800),
           memory: on(3, 1800), records: on(3, 3000), graph: on(2, 1600),
+          tools: on(3, 3000),
         },
-        total: { maxItems: 8, maxChars: 14000 },
+        total: { maxItems: 8, maxChars: 16000 },
         graphDepth: 1,
       };
     case 'discussion':
@@ -119,10 +132,11 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene, reason,
         sources: {
-          conversation: on(6, 2400), topic_state: on(2, 1200),
+          conversation: on(12, 4200), topic_state: on(2, 1200),
           memory: on(3, 2400), records: on(4, 4000), graph: on(2, 1600),
+          tools: on(2, 2000),
         },
-        total: { maxItems: 8, maxChars: 12000 },
+        total: { maxItems: 8, maxChars: 14000 },
         graphDepth: 1,
       };
     case 'general':
@@ -131,11 +145,12 @@ export function resolvePolicy(input: PolicyInput): ContextPolicy {
       return {
         scene: 'general', reason,
         sources: {
-          conversation: on(6, 2400),
+          conversation: on(12, 4200),
           topic_state: input.topicId ? on(1, 1200) : off,
           memory: off, records: off, graph: off,
+          tools: off,
         },
-        total: { maxItems: 4, maxChars: 6000 },
+        total: { maxItems: 4, maxChars: 8000 },
         graphDepth: 0,
       };
   }

@@ -16,7 +16,9 @@ import { z } from 'zod';
 import { callModel, extractJsonText } from './aiProvider';
 import { decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { sqlite } from '../db/db';
-import { buildContext } from './contextEngine';
+import { buildContext, contextDeclaration, type ContextBundle } from './contextEngine';
+import { declareOutbound } from './outboundGuard';
+import { longTermMemoryEnabled } from './workspaceSettings';
 import {
   providerById, providersForMode, type ExternalSource, type ProviderOutcome,
 } from './searchProviders';
@@ -199,17 +201,29 @@ export async function runExplore(
   if (replay) return toPublic(replay);
 
   const startedAt = Date.now();
-  const usePersonal = input.usePersonalContext === true || input.mode === 'personalized';
+  // P0-01C：用户显式关闭优先于模式默认值。
+  // 显式 false → 禁止个人上下文；显式 true → 仍受服务端全局授权约束；
+  // 未指定 → 仅此时才由 personalized 模式决定。
+  const usePersonal = input.usePersonalContext === false
+    ? false
+    : input.usePersonalContext === true
+      ? true
+      : input.mode === 'personalized';
+  // §08：全局总闸门关闭时，显式 true 与 personalized 模式都不得开启个人上下文。
+  const personalAllowed = usePersonal && longTermMemoryEnabled();
   const notes: string[] = [];
 
   // 个人上下文只在这里生成，只用于本地排序与措辞。
   let personalTerms: string[] = [];
   let personalSummary: string | null = null;
-  if (usePersonal) {
-    const bundle = buildContext({
+  // P0-01：把 bundle 提到外层，出站时要用它的 grant/ledger 声明来源。
+  let contextBundle: ContextBundle | null = null;
+  if (personalAllowed) {
+    contextBundle = buildContext({
       query: input.question, mode: 'discuss',
-      topicId: input.topicId ?? null, useMemory: true, maxItems: 6,
+      topicId: input.topicId ?? null, useMemory: personalAllowed, maxItems: 6,
     });
+    const bundle = contextBundle;
     personalTerms = bundle.items
       .filter((item) => item.section === 'memory')
       .flatMap((item) => item.excerpt.split(/[\s,，、。]+/).filter((word) => word.length >= 2))
@@ -240,7 +254,7 @@ export async function runExplore(
     (id, question, mode, status, use_personal_context, topic_id, providers_json, sources_json,
      notes_json, budget_json, operation_id, revision, created_at, updated_at)
     VALUES (?, ?, ?, 'running', ?, ?, '[]', '[]', ?, ?, ?, 1, ?, ?)`)
-    .run(id, input.question, input.mode, usePersonal ? 1 : 0, input.topicId ?? null,
+    .run(id, input.question, input.mode, personalAllowed ? 1 : 0, input.topicId ?? null,
       JSON.stringify(notes), JSON.stringify(budget), input.operationId, now, now);
   running.set(id, controller);
 
@@ -314,7 +328,7 @@ export async function runExplore(
     notes.push('本次没有取回任何外部来源，因此不生成结论。');
   } else {
     try {
-      report = await synthesize(input, ranked, personalSummary, controller.signal);
+      report = await synthesize(input, ranked, personalSummary, contextBundle, controller.signal);
       usage = { synthesized: true };
     } catch (error) {
       // 模型不可用不应让整个研究失败——已取回的来源仍然可用。
@@ -346,6 +360,7 @@ async function synthesize(
   input: z.infer<typeof exploreCreate>,
   sources: ExternalSource[],
   personalSummary: string | null,
+  bundle: ContextBundle | null,
   signal: AbortSignal,
 ): Promise<ExploreReport> {
   const sourceList = sources.map((source) => ({
@@ -363,32 +378,50 @@ async function synthesize(
 
   let apiKey = '';
   let raw = '';
+  const systemText = [
+    '你是「拾念」的外部研究助手。',
+    '严格只使用 sources 中的内容作答；evidenceRefs 只能用给定的 key，不许编造。',
+    '必须把「外部来源说的」与「你的推断或建议」分开。',
+    '不确定或来源没覆盖的，写进 uncertainty，不要补全。',
+    '不要声称用户已经做过、学过或掌握任何东西。',
+    '只输出 JSON。',
+  ].join('\n');
+  const promptText = JSON.stringify({
+    question: input.question,
+    mode: input.mode,
+    sources: sourceList,
+    personalContext: personalSummary,
+    note: personalSummary
+      ? 'personalContext 仅用于判断相关性，不得当作外部事实引用。'
+      : '本次未使用个人上下文。',
+  });
   try {
     apiKey = decryptApiKey(row.apiKeyCiphertext);
     const response = await callModel({
       apiKey, baseUrl: row.baseUrl, modelId: row.modelId, allowLocal: Boolean(row.allowLocal),
     }, {
-      system: [
-        '你是「拾念」的外部研究助手。',
-        '严格只使用 sources 中的内容作答；evidenceRefs 只能用给定的 key，不许编造。',
-        '必须把「外部来源说的」与「你的推断或建议」分开。',
-        '不确定或来源没覆盖的，写进 uncertainty，不要补全。',
-        '不要声称用户已经做过、学过或掌握任何东西。',
-        '只输出 JSON。',
-      ].join('\n'),
-      prompt: JSON.stringify({
-        question: input.question,
-        mode: input.mode,
-        sources: sourceList,
-        personalContext: personalSummary,
-        note: personalSummary
-          ? 'personalContext 仅用于判断相关性，不得当作外部事实引用。'
-          : '本次未使用个人上下文。',
-      }),
+      system: systemText,
+      prompt: promptText,
       maxOutputTokens: EXPLORE_LIMITS.modelMaxOutputTokens,
       temperature: 0.2,
       timeoutMs: getAiTimeoutMs(),
       signal,
+      // P0-01：个性化研究里的 personalSummary 是「记忆派生」内容，
+      // 必须携带 ContextEngine 的 grant/ledger，否则传输层会拒发（fail-closed）。
+      outbound: declareOutbound({
+        system: systemText,
+        prompt: promptText,
+        grant: bundle?.grant ?? null,
+        ledger: bundle?.ledger ?? null,
+        declaration: bundle
+          ? contextDeclaration(bundle, 'researchEngine.report')
+          : {
+            channel: 'researchEngine.report',
+            sources: ['user_input', 'resource'],
+            refs: [],
+            memoryDerived: false,
+          },
+      }),
     });
     raw = response.text;
   } catch {

@@ -12,6 +12,7 @@ import {
   getSettingsRow,
 } from './aiSettings';
 import { callModel, extractJsonText, type ModelCallResult, type ProviderConfig } from './aiProvider';
+import { declareOutbound, OutboundDenied } from './outboundGuard';
 import {
   askContextToken,
   askListItemOf,
@@ -266,13 +267,29 @@ export async function generateAskAnswer(
   config: ProviderConfig,
   input: AskPromptInput & { signal?: AbortSignal }
 ): Promise<GenerateAskResult> {
+  const system = ASK_SYSTEM_PROMPT;
+  const prompt = buildAskUserPrompt(input);
   const result = await callModel(config, {
-    system: ASK_SYSTEM_PROMPT,
-    prompt: buildAskUserPrompt(input),
+    system,
+    prompt,
     maxOutputTokens: 1000,
     temperature: 0.2,
     timeoutMs: getAiTimeoutMs(),
     signal: input.signal,
+    // P0-01：这条链路只发用户自己点选的记录（attempt / capture），
+    // 不读长期记忆。声明写死，传输层会再核对载荷里没有任何记忆派生标记。
+    outbound: declareOutbound({
+      system,
+      prompt,
+      declaration: {
+        channel: 'askAi.generateAskAnswer',
+        sources: input.records.length > 0
+          ? ['user_input', 'record', 'explicit']
+          : ['user_input'],
+        refs: input.records.map((record) => record.sourceKey),
+        memoryDerived: false,
+      },
+    }),
   });
   const answer = parseAskAnswer(
     result.text,
@@ -368,6 +385,21 @@ async function runAsk(
         queryId
       );
   } catch (error) {
+    // P0-01：出站拒绝要如实记为「没有发送」，不能被归类成网络错误。
+    if (error instanceof OutboundDenied) {
+      const durationMs = Date.now() - startedAt;
+      const finishedAt = Date.now();
+      sqlite
+        .prepare(
+          `UPDATE record_queries
+              SET status = 'failed', error_code = ?, error_detail = ?,
+                  duration_ms = ?, finished_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'pending'`
+        )
+        .run(error.error, String(error.details.reason ?? error.error).slice(0, 500), durationMs, finishedAt, finishedAt, queryId);
+      fastify.log.info({ queryId, errorCode: error.error }, '出站授权拒绝，未发送模型请求');
+      return;
+    }
     const classified = classifyError(error, apiKey ? [apiKey] : []);
     const durationMs = Date.now() - startedAt;
     const finishedAt = Date.now();

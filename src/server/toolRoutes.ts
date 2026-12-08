@@ -9,10 +9,11 @@ import { randomUUID } from 'node:crypto';
 import { sqlite } from '../db/db';
 import { agentInput, runAgent } from './agentLoop';
 import { connectAndDiscover, mcpAllowLocal, saveMcpToken } from './mcpClient';
-import { availableTools, listExecutions } from './toolExecutor';
-import { mcpExecutionEnabled } from './toolAuthorization';
+import { availableTools, listExecutions, TOOL_LIMITS } from './toolExecutor';
+import { issueToolAuthorization, mcpExecutionEnabled, mcpWriteExecutionEnabled } from './toolAuthorization';
 import { toolCatalog } from './toolRegistry';
 import { WorkspaceError } from './workspaceApi';
+import { longTermMemoryEnabled } from './workspaceSettings';
 
 function requireAuth(req: any, reply: any, done: any) {
   if (!req.session?.accountId) {
@@ -80,6 +81,11 @@ export function registerToolRoutes(fastify: FastifyInstance): void {
      * V1 默认 false：可以配置、连接、发现工具，但不能执行。
      */
     mcpExecutionEnabled: mcpExecutionEnabled(),
+    /**
+     * 服务端是否接受「第三方工具的写入边界无法核验」。
+     * V1 默认 false：外部工具一律按未经核验的写操作对待，不开放执行。
+     */
+    mcpWriteExecutionEnabled: mcpWriteExecutionEnabled(),
   }));
 
   fastify.get('/api/tool-executions', { preHandler: requireAuth }, async (req) => {
@@ -227,7 +233,19 @@ export function registerToolRoutes(fastify: FastifyInstance): void {
     const controller = new AbortController();
     reply.raw.on('close', () => controller.abort());
     try {
-      const result = await runAgent(req.session!.accountId!, parsed.data, controller.signal);
+      // 本轮授权在这里签发（AUDIT-009B P0-03）：
+      // 工具集合由服务端生成，用户只能选择「是否用外部工具 / 是否读记忆 / 绑定哪个主题」，
+      // 而且外部工具还要服务端闸门同意；执行器稍后会拿这份授权再核对一次。
+      const authorization = issueToolAuthorization({
+        accountId: req.session!.accountId!,
+        flow: 'agent',
+        useMcp: parsed.data.useMcp === true,
+        // §3 统一有效授权：全局关闭时，请求传 useMemory=true 也不得扩大授权。
+        memoryAccess: parsed.data.useMemory === true && longTermMemoryEnabled(),
+        dataScope: { topicId: parsed.data.topicId ?? null },
+        maxCalls: TOOL_LIMITS.maxCallsPerRequest,
+      });
+      const result = await runAgent(req.session!.accountId!, parsed.data, controller.signal, authorization);
       return result;
     } catch (error) {
       return fail(reply, error);

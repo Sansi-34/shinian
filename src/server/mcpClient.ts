@@ -12,6 +12,8 @@
  *    显式设置 SHINIAN_MCP_ALLOW_LOCAL=1 时才允许本地/内网地址。
  *  - Server 返回的一切（名称、描述、Schema、结果）都是**不可信数据**，
  *    这里只做协议解析，不做任何信任提升。
+ *  - 发现阶段**不改写** Server 的 Schema 声明：没声明就记成 schemaMissing，
+ *    绝不用宽松默认 Schema 兜底（否则「缺 Schema」会被下游误当成「允许任意参数」）。
  */
 import { decryptSecret, encryptSecret, createGuardedFetch } from './aiSettings';
 import { sqlite } from '../db/db';
@@ -55,7 +57,23 @@ function parseBody(raw: string, contentType: string): JsonRpcResponse {
   }
 }
 
-export type McpTool = { name: string; description: string; inputSchema: unknown };
+/**
+ * 发现到的工具条目。
+ *
+ * **Schema 缺失状态必须保留**（REAUDIT-009C-01B §10 第 1 例的根因）：
+ * 旧实现在这里把「Server 没声明 inputSchema」补成宽松的 `{type:'object'}`，
+ * 于是「没声明」与「声明了空约束」在后续执行链上无法区分，实际 tools/call 仍然发出去了。
+ * 现在原样保存 Server 声明的内容，并用 `schemaMissing` 显式记录缺失，
+ * 缺失就是缺失：执行端据此拒绝（`mcp_schema_missing`），目录据此不给执行资格。
+ */
+export type McpTool = {
+  name: string;
+  description: string;
+  /** Server 原样声明的参数 Schema（未声明时为 `null`，**不补默认值**）。 */
+  inputSchema: unknown;
+  /** true = 该工具没有可用的参数 Schema（缺声明 / 声明不是对象）。 */
+  schemaMissing: boolean;
+};
 
 export type McpSession = {
   endpoint: string;
@@ -66,7 +84,7 @@ export type McpSession = {
 async function openSession(
   endpoint: string, token: string | null, signal?: AbortSignal,
 ): Promise<{ sessionId: string | null; call: McpSession['rpc']; serverInfo: unknown }> {
-  const fetchGuarded = createGuardedFetch({ allowLocal: mcpAllowLocal() });
+  const fetchGuarded = createGuardedFetch({ allowLocal: mcpAllowLocal(), capability: 'research' });
   let sessionId: string | null = null;
   let nextId = 1;
 
@@ -155,11 +173,19 @@ export async function connectAndDiscover(
     const tools: McpTool[] = (listed?.tools ?? [])
       .filter((tool) => typeof tool.name === 'string' && tool.name.length > 0)
       .slice(0, 50)
-      .map((tool) => ({
-        name: tool.name!,
-        description: (tool.description ?? '').slice(0, 1000),
-        inputSchema: tool.inputSchema ?? { type: 'object' },
-      }));
+      .map((tool) => {
+        // 只有「对象形态的 JSON Schema」才算真正声明了参数契约。
+        // 数组 / 字符串 / 布尔（含 `true`）都不是 MCP 要求的 object Schema：
+        // 一律按缺失处理，并把原始值原样留在 inputSchema 里备查（不静默改写成宽松默认）。
+        const declared = tool.inputSchema;
+        const usable = typeof declared === 'object' && declared !== null && !Array.isArray(declared);
+        return {
+          name: tool.name!,
+          description: (tool.description ?? '').slice(0, 1000),
+          inputSchema: declared === undefined ? null : declared,
+          schemaMissing: !usable,
+        };
+      });
     sqlite.prepare(`UPDATE mcp_servers SET status = 'connected', tools_json = ?,
         server_info_json = ?, last_connected_at = ?, last_error = NULL,
         revision = revision + 1, updated_at = ? WHERE id = ?`)

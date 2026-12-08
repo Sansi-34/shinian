@@ -67,6 +67,28 @@ export const draftRequest = z.strictObject({
   operationId,
   /** 允许模型在信息不足时先反问，而不是硬凑一份计划。默认关闭，保持既有行为。 */
   allowClarify: z.boolean().optional(),
+  /**
+   * TASK-009C-01C §4：**自动回传的历史必须与当前用户输入分开传**。
+   * 前端不得把助手回答 / 研究摘要 / 既有草案拼进 `prompt` 伪装成用户原始输入；
+   * 条目可携带服务端签发的 `provenance` 令牌，服务端独立验签并按有效授权决定是否回传。
+   */
+  history: z.array(z.strictObject({
+    role: z.enum(['user', 'assistant']),
+    text: z.string().trim().min(1).max(8000),
+    provenance: z.string().trim().max(4096).optional(),
+  })).max(6).optional(),
+  /**
+   * 声明 `prompt` 的来源（TASK-009C-01D 缺陷 D）。
+   *
+   * `user` = 用户自己输入的指令；其余取值都表示 `prompt` 是由**自动生成内容**拼装的：
+   * `discussion` 讨论中的助手回答、`research` 研究摘要、`draft` 既有草案正文、
+   * `tool` 工具结果。
+   *
+   * 自动来源**必须**同时提供已验签的 `history[]`：服务端无法从自由文本里可靠区分
+   * 「用户自己写的」与「助手自动生成的」，因此这类请求一律要求可信来源凭据，
+   * 缺凭据直接拒绝（`history_source_not_authorized`），**绝不降级成普通用户输入**。
+   */
+  promptSource: z.enum(['user', 'discussion', 'research', 'draft', 'tool']).optional(),
 });
 
 /** 步骤的用户决定：完成 / 跳过 / 重开。AI 无权写入。 */

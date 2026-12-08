@@ -15,13 +15,75 @@
 import { sqlite } from '../db/db';
 import { getNode, memoryReference, type Reference } from './knowledgeService';
 import { getPlan } from './planService';
+import { longTermMemoryEnabled } from './workspaceSettings';
 import { resolvePolicy, type ContextPolicy, type Scene, type SourceKey } from './contextPolicy';
+import { conversationHistory, type ConversationSummaryMeta } from './conversationService';
+// MEMORY-001 R-01：主题范围判定与 `memoryRetrieval.memoryScopeAllows` 共用同一份 SQL 谓词。
+import { MEMORY_SCOPE_SQL } from './memoryRetrieval';
+import {
+  PERSONAL_CONTEXT_MARKER,
+  declareOutbound,
+  grantFor,
+  isMemoryRef,
+  type OutboundAttestation,
+  type OutboundDeclaration,
+  type OutboundGrant,
+  type OutboundLedger,
+  type OutboundSource,
+  type OutboundWithheld,
+} from './outboundGuard';
 
 const DEFAULT_BUDGET_CHARS = 12_000;
 const MAX_ITEMS = 8;
 const EXCERPT_CHARS = 600;
 
-export type ContextSection = 'topic_state' | 'memory' | 'record' | 'graph' | 'resource' | 'explicit';
+export type ContextSection = 'topic_state' | 'memory' | 'record' | 'graph' | 'resource' | 'explicit' | 'tool';
+
+/**
+ * 当前会话短期上下文（DESKTOP-003A/D）。
+ *
+ * 与长期记忆分开处理：它只来自**本会话**的持久化消息，按会话预算裁剪；
+ * 关闭长期记忆时，凡是当年回答里含记忆派生内容的消息一律不回传（只计数）。
+ */
+export type ConversationContext = {
+  conversationId: string;
+  turns: Array<{ role: 'user' | 'assistant'; content: string; seq: number; memoryDerived: boolean }>;
+  /** 长会话早期消息摘要（附来源记录；原始消息完整保留在 SQLite 中）。 */
+  summary: ConversationSummaryMeta | null;
+  usedChars: number;
+  usedTokens: number;
+  tokenBudget: number;
+  /** 因关闭长期记忆而未回传的助手消息条数。 */
+  withheldByMemory: number;
+  /** 因预算未纳入的历史条数。 */
+  droppedByBudget: number;
+};
+
+/** 工具返回结果：资料，不是用户事实；单独计配额，单独标注。 */
+export type ToolResultEntry = {
+  toolId: string;
+  title?: string;
+  text: string;
+  /** 工具调用是否被授权执行（未授权的结果不应进入这里，这里再核一次）。 */
+  permission: 'granted' | 'denied';
+};
+
+/**
+ * 上下文预算计划（§06）：总预算必须同时覆盖系统提示、历史对话、记忆、主题、
+ * 资料、工具描述与工具返回，而不是只给"资料"留一份额度。
+ */
+export type ContextBudgetPlan = {
+  limitChars: number;
+  reservedSystemChars: number;
+  reservedToolSchemaChars: number;
+  availableForSources: number;
+  usedForSources: number;
+  usedForConversation: number;
+  sections: Record<string, { items: number; chars: number }>;
+  trimmed: boolean;
+  notes: string[];
+};
+
 
 export type ContextItem = {
   ref: string;
@@ -32,6 +94,8 @@ export type ContextItem = {
   basis: string;
   sourceRef?: string;
   section: ContextSection;
+  /** 由记忆派生（`memory:*` 或 section='memory'）。改个名字/换个 section 都绕不过出站校验。 */
+  memoryDerived?: boolean;
   score: number;
   /** 为什么被选中，便于审计。 */
   reason: string;
@@ -53,6 +117,8 @@ export type TopicState = {
   }>;
   openQuestions: string[];
   confirmedDecisions: Array<{ id: string; content: string }>;
+  /** 本主题状态里含记忆派生内容（`confirmedDecisions`）。关闭长期记忆时必须为 false。 */
+  memoryDerived: boolean;
 };
 
 export type ContextBundle = {
@@ -61,7 +127,17 @@ export type ContextBundle = {
   dropped: Array<{ ref: string; section: ContextSection; score: number; reason: string }>;
   /** 检索到但因不可引用被排除的条目（停用/过期/已删除）。 */
   excluded: Array<{ ref: string; section: ContextSection; reason: string }>;
+  /** 本次服务端签发的出站授权（调用方必须原样传给 callModel 的 outbound.grant）。 */
+  grant: OutboundGrant;
+  /** 本次实际发送/扣留的账本（前端三态展示与审计用）。 */
+  ledger: OutboundLedger;
   budget: { limitChars: number; usedChars: number; itemLimit: number };
+  /** 真实预算分配（含系统提示与工具描述占用），供前端展示与审计。 */
+  budgetPlan: ContextBudgetPlan;
+  /** 当前会话短期上下文；没有会话时为 null。 */
+  conversation: ConversationContext | null;
+  /** 本次纳入的工具返回条目（来自已授权的工具执行）。 */
+  toolResults: ToolResultEntry[];
   /** 本次使用的检索词，便于排查中文召回问题。 */
   terms: string[];
   policy: ContextPolicy;
@@ -87,6 +163,21 @@ export type ContextRequest = {
   useMemory?: boolean;
   budgetChars?: number;
   maxItems?: number;
+  /** 便于把一次请求的授权与日志对回；不传则自动生成。 */
+  requestId?: string;
+  /**
+   * 当前会话 id：给了就由服务端从库里取**短期上下文**，
+   * 不再采信客户端自己拼的历史（客户端拼的历史无法证明来源属性）。
+   */
+  conversationId?: string | null;
+  /** 排除 seq >= 该值的消息（防止把本轮刚落库的用户原话重复拼入历史上下文）。 */
+  excludeMessageSeqFrom?: number;
+  /** 已授权的工具返回结果（由工具执行层传入，绝不来自模型或前端文本）。 */
+  toolResults?: ToolResultEntry[];
+  /** 系统提示实际占用字符数，用于把预算算全（§06 预算必须覆盖系统提示）。 */
+  systemPromptChars?: number;
+  /** 工具描述占用字符数（工具清单也要吃预算）。 */
+  toolSchemaChars?: number;
 };
 
 // ---- 中文检索词 -------------------------------------------------------------
@@ -214,7 +305,7 @@ function searchMemories(params: string[], topicId: string | null): Array<{
     WHERE status = 'active' AND enabled = 1
       AND (valid_until IS NULL OR valid_until > ?)
       AND (${where})
-      AND (scope = 'global' OR topic_id IS NULL OR topic_id = ?)
+      AND ${MEMORY_SCOPE_SQL}
     ORDER BY updated_at DESC LIMIT 20`)
     .all(Date.now(), ...params.flatMap((p) => [p, p]), topicId) as Array<{
       ref: string; updatedAt: number; verification: string;
@@ -223,12 +314,37 @@ function searchMemories(params: string[], topicId: string | null): Array<{
 
 // ---- 主题状态 ---------------------------------------------------------------
 
-function topicState(topicId: string): TopicState | null {
+/**
+ * 主题状态。
+ *
+ * P0-01：`confirmedDecisions` 来自 memories(kind='decision')，属于**记忆派生**内容。
+ * 因此这里必须拿到授权：`allowMemory=false` 时**根本不查**这些记忆，只返回业务真实状态
+ * （计划步骤、最近实践、开放问题是业务表，不是记忆）。关闭记忆 ≠ 关闭当前对话。
+ */
+function topicState(topicId: string, allowMemory: boolean, includeBusiness = true): TopicState | null {
   const topic = sqlite.prepare(`SELECT id, title, exploring_question AS exploringQuestion,
       description, archived_at AS archivedAt FROM topics WHERE id = ?`)
     .get(topicId) as
     { id: string; title: string; exploringQuestion: string | null; description: string | null; archivedAt: number | null } | undefined;
   if (!topic) return null;
+
+  // §07：先确定授权范围再构建上下文。
+  // 普通对话（general）只允许主题实体本身；计划/实践/开放问题/已确认决定这些
+  // 业务内容一概不查询、不注入——需要完整主题讨论请显式进入 discuss / topic_continue。
+  if (!includeBusiness) {
+    return {
+      topicId: topic.id,
+      title: topic.title,
+      archived: topic.archivedAt !== null,
+      exploringQuestion: topic.exploringQuestion,
+      description: topic.description,
+      latestPlan: null,
+      recentAttempts: [],
+      openQuestions: [],
+      confirmedDecisions: [],
+      memoryDerived: false,
+    };
+  }
 
   const plan = sqlite.prepare(`SELECT id FROM plans
     WHERE topic_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1`)
@@ -274,11 +390,13 @@ function topicState(topicId: string): TopicState | null {
     .filter((item) => item.length > 0)
     .slice(0, 6);
 
-  const confirmedDecisions = sqlite.prepare(`SELECT id, content FROM memories
-    WHERE status = 'active' AND enabled = 1 AND kind = 'decision'
-      AND (valid_until IS NULL OR valid_until > ?)
-      AND (topic_id = ? OR topic_id IS NULL)
-    ORDER BY updated_at DESC LIMIT 5`).all(Date.now(), topicId) as Array<{ id: string; content: string }>;
+  const confirmedDecisions = allowMemory
+    ? sqlite.prepare(`SELECT id, content FROM memories
+        WHERE status = 'active' AND enabled = 1 AND kind = 'decision'
+          AND (valid_until IS NULL OR valid_until > ?)
+          AND (topic_id = ? OR topic_id IS NULL)
+        ORDER BY updated_at DESC LIMIT 5`).all(Date.now(), topicId) as Array<{ id: string; content: string }>
+    : [];
 
   return {
     topicId: topic.id,
@@ -290,6 +408,7 @@ function topicState(topicId: string): TopicState | null {
     recentAttempts,
     openQuestions,
     confirmedDecisions,
+    memoryDerived: confirmedDecisions.length > 0,
   };
 }
 
@@ -321,6 +440,11 @@ function scoreOf(
     score += 100;
     reasons.push('关键词命中历史记录');
   }
+  if (section === 'tool') {
+    // 工具结果优先于普通记录（它是本轮用户明确要求查的东西），但仍低于显式选择。
+    score += 260;
+    reasons.push('本轮工具返回结果');
+  }
   if (query && ref.includes(query)) score += 20;
   if (Date.now() - updatedAt < 7 * 86_400_000) {
     score += 30;
@@ -339,6 +463,7 @@ const SOURCE_OF: Record<ContextSection, SourceKey> = {
   record: 'records',
   graph: 'graph',
   resource: 'records',
+  tool: 'tools',
 };
 
 /**
@@ -414,18 +539,79 @@ function expandGraph(seeds: string[], depth: 0 | 1 | 2, maxNodes: number): Graph
   return { refs: out, edges, truncated };
 }
 
+/**
+ * 装配当前会话的短期上下文。
+ *
+ * 关键点：历史消息由**服务端按会话 id 从库里取**，不采信客户端传入的历史数组。
+ * 会话不存在时返回 null（不编造历史）；关闭长期记忆时，含记忆派生内容的回答整条不回传。
+ */
+function loadConversationContext(
+  conversationId: string,
+  policy: ContextPolicy,
+  allowMemory: boolean,
+  excludeMessageSeqFrom?: number,
+): ConversationContext | null {
+  const budget = policy.sources.conversation;
+  let history;
+  try {
+    history = conversationHistory(conversationId, {
+      maxMessages: Math.max(0, budget.maxItems),
+      maxChars: budget.enabled ? budget.maxChars : 0,
+      allowMemory,
+      ...(excludeMessageSeqFrom !== undefined ? { beforeSeq: excludeMessageSeqFrom } : {}),
+    });
+  } catch {
+    // 会话被删除 / id 非法：当作没有短期上下文，绝不虚构。
+    return null;
+  }
+  if (!budget.enabled) {
+    return {
+      conversationId, turns: [], summary: null, usedChars: 0, usedTokens: 0, tokenBudget: 0,
+      withheldByMemory: history.withheldByMemory,
+      droppedByBudget: history.turns.length + history.droppedByBudget,
+    };
+  }
+  return {
+    conversationId,
+    turns: history.turns,
+    summary: history.summary,
+    usedChars: history.usedChars,
+    usedTokens: history.usedTokens,
+    tokenBudget: history.tokenBudget,
+    withheldByMemory: history.withheldByMemory,
+    droppedByBudget: history.droppedByBudget,
+  };
+}
+
 export function buildContext(input: ContextRequest): ContextBundle {
   const startedAt = Date.now();
   const query = input.query.trim();
-  const useMemory = input.useMemory !== false;
+  // §08：全局长期记忆授权是账户级总闸门。关闭后，单次请求传 useMemory=true
+  // 也不能静默扩大授权——这是唯一的记忆放行点，所有个人上下文都经由此处。
+  const useMemory = input.useMemory !== false && longTermMemoryEnabled();
   const policy = resolvePolicy({
     mode: input.mode, topicId: input.topicId ?? null, planId: input.planId ?? null, scene: input.scene,
   });
+  // P0-01：授权由服务端按「用户本轮开关 + 场景策略」确定性生成，不接受客户端声明。
+  const grant = grantFor({ policy, useMemory, ...(input.requestId ? { requestId: input.requestId } : {}) });
   const budgetChars = Math.min(
     18_000,
     Math.max(1_000, input.budgetChars ?? Math.min(DEFAULT_BUDGET_CHARS, policy.total.maxChars)),
   );
   const itemLimit = Math.min(MAX_ITEMS, Math.max(1, input.maxItems ?? policy.total.maxItems));
+  const conversationId = input.conversationId ?? null;
+  const budgetPlan: ContextBudgetPlan = {
+    limitChars: budgetChars,
+    reservedSystemChars: Math.max(0, input.systemPromptChars ?? 0),
+    reservedToolSchemaChars: Math.max(0, input.toolSchemaChars ?? 0),
+    availableForSources: 0,
+    usedForSources: 0,
+    usedForConversation: 0,
+    sections: {},
+    trimmed: false,
+    notes: [],
+  };
+  // 会话短期上下文与预算分配在 `hold` 定义之后装配（扣留项要写进出站账本）。
   const topicId = input.topicId ?? null;
   const notes: string[] = [];
   const terms = extractTerms(query);
@@ -433,9 +619,72 @@ export function buildContext(input: ContextRequest): ContextBundle {
   const candidates: ContextItem[] = [];
   const seen = new Set<string>();
   const excluded: ContextBundle['excluded'] = [];
+  const withheld: OutboundWithheld[] = [];
+
+  const hold = (ref: string, section: ContextSection, reason: string) => {
+    if (withheld.some((entry) => entry.ref === ref)) return;
+    withheld.push({ ref, section, reason });
+  };
+
+  // ---- 当前会话短期上下文（§03 与长期记忆严格分开） ------------------------
+  const conversation: ConversationContext | null = conversationId
+    ? loadConversationContext(conversationId, policy, grant.allowMemory, input.excludeMessageSeqFrom)
+    : null;
+  if (conversation) {
+    budgetPlan.usedForConversation = conversation.usedChars;
+    budgetPlan.sections.conversation = {
+      items: conversation.turns.length + (conversation.summary ? 1 : 0),
+      chars: conversation.usedChars,
+    };
+    if (conversation.withheldByMemory > 0) {
+      hold(
+        'conversation.history', 'memory',
+        `用户关闭长期记忆（useMemory=false）：本会话历史中 ${conversation.withheldByMemory} 条含记忆派生内容的回答未回传。`,
+      );
+      notes.push(`关闭长期记忆：本会话历史中 ${conversation.withheldByMemory} 条含记忆派生内容的回答未回传。`);
+    }
+    if (conversation.summary) {
+      notes.push(
+        `长会话早期第 ${conversation.summary.coveredFromSeq}–${conversation.summary.coveredToSeq} 条消息（共 ${conversation.summary.sourceCount} 条）以摘要形式进入上下文，原始记录全部完整保留。`,
+      );
+    } else if (conversation.droppedByBudget > 0) {
+      budgetPlan.trimmed = true;
+      notes.push(`会话历史按预算裁掉 ${conversation.droppedByBudget} 条；未静默改写任何内容。`);
+    }
+  }
+
+  // 预算必须把系统提示与工具描述先扣掉，剩下的才是「来源可用额度」（§06）。
+  budgetPlan.availableForSources = Math.max(
+    0,
+    budgetChars - budgetPlan.reservedSystemChars - budgetPlan.reservedToolSchemaChars - budgetPlan.usedForConversation,
+  );
+  if (budgetPlan.availableForSources <= 0) {
+    budgetPlan.trimmed = true;
+    budgetPlan.notes.push('系统提示与历史对话已占满预算：本轮不再注入任何来源（安全裁剪，不静默超支）。');
+  }
+  const sourceBudgetChars = Math.min(budgetChars, budgetPlan.availableForSources);
+
+  // ---- 工具返回结果（只接受已授权的执行结果） ------------------------------
+  const toolResults: ToolResultEntry[] = [];
+  for (const entry of input.toolResults ?? []) {
+    if (entry.permission !== 'granted') continue;
+    if (!policy.sources.tools.enabled) {
+      notes.push(`场景 ${policy.scene} 不注入工具结果；已丢弃 ${entry.toolId} 的返回内容。`);
+      continue;
+    }
+    toolResults.push(entry);
+  }
 
   const push = (ref: string, section: ContextSection, updatedAt: number, verification?: string) => {
     if (seen.has(ref)) return;
+    const memoryDerived = section === 'memory' || isMemoryRef(ref);
+    // 记忆派生内容一律要求 allowMemory：无论是显式引用、检索命中还是图谱派生。
+    // 「显式引用」只说明用户挑了这个对象，不构成记忆授权。
+    if (memoryDerived && !grant.allowMemory) {
+      hold(ref, section, '用户关闭长期记忆（useMemory=false）：记忆派生来源不发送；显式引用不等于记忆授权。');
+      seen.add(ref);
+      return;
+    }
     let node: Reference;
     try {
       // memory: 走 memoryReference，它会拒绝 candidate/disabled/superseded/expired。
@@ -451,19 +700,53 @@ export function buildContext(input: ContextRequest): ContextBundle {
     candidates.push({
       ref, title: node.title, excerpt: node.excerpt, revision: node.revision,
       href: node.href, basis: node.basis, sourceRef: node.sourceRef,
-      section, score, reason,
+      section, ...(memoryDerived ? { memoryDerived: true } : {}),
+      score, reason,
     });
   };
 
   for (const ref of input.explicitRefs ?? []) push(ref, 'explicit', Date.now());
 
-  // 主题状态：受策略控制（普通问题不读）。
-  const state = topicId && policy.sources.topic_state.enabled ? topicState(topicId) : null;
+  // 工具结果作为独立 section 计配额：它们是资料，不是用户事实。
+  for (const [index, entry] of toolResults.entries()) {
+    const ref = `tool:${entry.toolId}:${index}`;
+    if (seen.has(ref)) continue;
+    const trimmed = entry.text.length > EXCERPT_CHARS ? `${entry.text.slice(0, EXCERPT_CHARS)}…` : entry.text;
+    const { score, reason } = scoreOf('tool', ref, query, Date.now());
+    candidates.push({
+      ref,
+      title: entry.title ?? `工具结果 · ${entry.toolId}`,
+      excerpt: trimmed,
+      revision: 1,
+      href: null,
+      basis: 'model_observation',
+      section: 'tool',
+      score,
+      reason: `${reason}（工具返回按资料处理，不是用户确认的事实）`,
+    });
+    seen.add(ref);
+  }
+
+  // 主题状态：受策略控制（普通问题不读）。记忆开关只影响其中「已确认决定」。
+  const richTopicState = policy.scene !== 'general';
+  const state = topicId && policy.sources.topic_state.enabled
+    ? topicState(topicId, grant.allowMemory, richTopicState)
+    : null;
   if (state) {
+    if (!grant.allowMemory) {
+      hold(
+        'topic_state.confirmedDecisions', 'memory',
+        '用户关闭长期记忆（useMemory=false）：未查询、未发送主题里已确认的决定。计划/实践/开放问题是业务状态，仍在授权范围内。',
+      );
+    }
     push(`topic:${state.topicId}`, 'topic_state', Date.now());
-    if (state.latestPlan) push(`plan:${state.latestPlan.id}`, 'topic_state', Date.now());
-    for (const attempt of state.recentAttempts.slice(0, 3)) {
-      push(`attempt:${attempt.id}`, 'topic_state', attempt.observedAt ?? Date.now());
+    if (richTopicState && state.latestPlan) push(`plan:${state.latestPlan.id}`, 'topic_state', Date.now());
+    if (richTopicState) {
+      for (const attempt of state.recentAttempts.slice(0, 3)) {
+        push(`attempt:${attempt.id}`, 'topic_state', attempt.observedAt ?? Date.now());
+      }
+    } else {
+      notes.push('普通对话只读取主题基本信息；需要完整主题讨论或续聊，请显式进入对应场景。');
     }
   }
   if (topicId && !policy.sources.topic_state.enabled) {
@@ -483,13 +766,15 @@ export function buildContext(input: ContextRequest): ContextBundle {
       }
     }
 
-    if (useMemory && policy.sources.memory.enabled) {
+    if (grant.allowMemory) {
       for (const row of searchMemories(params, topicId)) {
         if (hasEnoughEvidence(row.ref, terms, query)) {
           push(row.ref, 'memory', row.updatedAt, row.verification);
         }
       }
     } else if (!useMemory) {
+      // 检索层面也留痕：面板要能说清「本来会检索记忆，但用户关了」。
+      hold('memory.search', 'memory', '用户关闭长期记忆（useMemory=false）：本次没有检索、也没有发送任何长期记忆。');
       notes.push('本次请求已关闭长期记忆，未注入任何记忆。');
     } else {
       notes.push(`场景 ${policy.scene} 不读取长期记忆。`);
@@ -506,13 +791,21 @@ export function buildContext(input: ContextRequest): ContextBundle {
     if (policy.sources.graph.enabled) {
       const seeds = candidates
         .filter((item) => item.section !== 'memory')
-        .map((item) => item.ref);      const expansion = expandGraph(seeds, policy.graphDepth, policy.sources.graph.maxItems * 2);
+        .map((item) => item.ref);
+      const expansion = expandGraph(seeds, policy.graphDepth, policy.sources.graph.maxItems * 2);
       graphStats = {
         candidates: expansion.refs.length,
         edges: expansion.edges,
         truncated: expansion.truncated,
       };
-      for (const ref of expansion.refs) push(ref, 'graph', Date.now());
+      for (const ref of expansion.refs) {
+        // 图谱扩展派生出的记忆引用同样要过记忆授权（不能靠「换个 section」绕过）。
+        if (isMemoryRef(ref) && !grant.allowMemory) {
+          hold(ref, 'graph', '图谱扩展命中记忆引用，但用户已关闭长期记忆，不发送。');
+          continue;
+        }
+        push(ref, 'graph', Date.now());
+      }
     }
   }
 
@@ -548,8 +841,13 @@ export function buildContext(input: ContextRequest): ContextBundle {
       dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出总条数上限' });
       continue;
     }
-    if (usedChars + size > budgetChars) {
-      dropped.push({ ref: item.ref, section: item.section, score: item.score, reason: '超出总字符预算' });
+    if (usedChars + size > sourceBudgetChars) {
+      dropped.push({
+        ref: item.ref, section: item.section, score: item.score,
+        reason: budgetPlan.availableForSources <= 0
+          ? '系统提示与历史对话已占满预算，安全裁剪'
+          : '超出总字符预算',
+      });
       continue;
     }
 
@@ -562,16 +860,45 @@ export function buildContext(input: ContextRequest): ContextBundle {
   if (dropped.length > 0) {
     notes.push(`共 ${dropped.length} 条因场景或预算未发送；未静默修改任何事实。`);
   }
+  if (withheld.length > 0) {
+    notes.push(`本次因授权未发送 ${withheld.length} 处记忆派生内容（用户开关或场景策略不允许），已记入出站账本。`);
+  }
   if (items.length === 0) {
     notes.push('没有找到可用的个人记录或记忆，回答将只基于当前问题。');
   }
+
+  // 出站账本：实际发送的引用 + 被扣留的条目，供前端三态展示与抓包核对。
+  const sentRefs: string[] = items.map((item) => item.ref);
+  for (const decision of state?.confirmedDecisions ?? []) {
+    const ref = `memory:${decision.id}`;
+    if (!sentRefs.includes(ref)) sentRefs.push(ref);
+  }
+  const ledger: OutboundLedger = {
+    sentRefs,
+    withheld,
+    memorySent: sentRefs.some(isMemoryRef),
+    scene: policy.scene,
+    allowMemory: grant.allowMemory,
+  };
+  grant.memoryRefs = sentRefs.filter(isMemoryRef);
+  budgetPlan.usedForSources = usedChars;
+  budgetPlan.sections = {
+    ...budgetPlan.sections,
+    ...Object.fromEntries(Object.entries(perSource).map(([key, value]) => [key, value])),
+  };
+  if (dropped.length > 0) budgetPlan.trimmed = true;
 
   return {
     items,
     topicState: state,
     dropped,
     excluded,
+    grant,
+    ledger,
     budget: { limitChars: budgetChars, usedChars, itemLimit },
+    budgetPlan,
+    conversation,
+    toolResults: toolResults.filter((entry) => items.some((item) => item.ref.startsWith(`tool:${entry.toolId}:`))),
     terms,
     policy,
     stats: {
@@ -586,17 +913,232 @@ export function buildContext(input: ContextRequest): ContextBundle {
   };
 }
 
-/** 供 /api/ai/respond 使用：把上下文压成模型可读的结构。 */
+/**
+ * 供 /api/ai/respond 使用：把上下文压成模型可读的结构。
+ *
+ * `contextMarker` 只在真的含个人上下文时出现：它让传输层能确定性识别
+ * 「这是 ContextEngine 组装的个人载荷」，而不是靠猜关键词。
+ */
 export function contextPayload(bundle: ContextBundle) {
+  const sources = bundle.items.map((item) => ({
+    ref: item.ref, title: item.title, excerpt: item.excerpt,
+    revision: item.revision, href: item.href, basis: item.basis,
+    sourceRef: item.sourceRef,
+    /** 来源类别：便于前端区分「个人记忆 / 业务记录 / 图谱关联 / 工具结果」。 */
+    section: item.section,
+    ...(item.memoryDerived ? { memoryDerived: true } : {}),
+  }));
+  // 短期会话上下文单独一段：模型要能分清「刚才聊的」与「长期记忆」。
+  const history = bundle.conversation?.turns.map((turn) => ({
+    role: turn.role,
+    content: turn.content,
+    seq: turn.seq,
+    ...(turn.memoryDerived ? { memoryDerived: true } : {}),
+  })) ?? [];
+  const rawSummary = bundle.conversation?.summary ?? null;
+  const conversationSummary = rawSummary
+    ? {
+      text: rawSummary.text,
+      coveredFromSeq: rawSummary.coveredFromSeq,
+      coveredToSeq: rawSummary.coveredToSeq,
+      sourceMessageIds: rawSummary.sourceMessageIds,
+      sourceCount: rawSummary.sourceCount,
+      ...(rawSummary.memoryDerived ? { memoryDerived: true } : {}),
+    }
+    : null;
+  const toolResults = bundle.toolResults.map((entry) => ({
+    toolId: entry.toolId,
+    title: entry.title ?? null,
+    text: entry.text,
+    note: '工具返回属资料，不是用户确认的事实',
+  }));
+  const personal = bundle.topicState !== null || sources.length > 0
+    || history.length > 0 || conversationSummary !== null || toolResults.length > 0;
   return {
+    ...(personal ? { contextMarker: PERSONAL_CONTEXT_MARKER } : {}),
     topicState: bundle.topicState,
-    sources: bundle.items.map((item) => ({
-      ref: item.ref, title: item.title, excerpt: item.excerpt,
-      revision: item.revision, href: item.href, basis: item.basis,
-      sourceRef: item.sourceRef,
-      /** 来源类别：便于前端区分「个人记忆 / 业务记录 / 图谱关联」。 */
-      section: item.section,
-    })),
+    sources,
+    ...(conversationSummary ? { conversationSummary } : {}),
+    ...(history.length > 0 ? { history } : {}),
+    ...(toolResults.length > 0 ? { toolResults } : {}),
     notes: bundle.notes,
+  };
+}
+
+/**
+ * 给**已序列化**的外发载荷签发 attestation（P0-01 的最终边界）。
+ *
+ * 声明完全由 bundle 推导，调用方不需要（也不能）自己填：
+ *  - `refs` = 本次账本里实际发送的引用（`ledger.sentRefs`）；
+ *  - `memoryDerived` = 本次是否真的发出了记忆派生内容（`ledger.memorySent`）。
+ *
+ * 因此「记忆开关关掉时凭据里不可能出现记忆」，`assertOutboundGrant` 会在传输层再核一遍
+ * 载荷字节与授权是否一致。
+ */
+export function attestContext(input: {
+  bundle: ContextBundle;
+  system?: string;
+  prompt: string;
+  channel: string;
+}): OutboundAttestation {
+  return declareOutbound({
+    ...(input.system === undefined ? {} : { system: input.system }),
+    prompt: input.prompt,
+    grant: input.bundle.grant,
+    ledger: input.bundle.ledger,
+    declaration: contextDeclaration(input.bundle, input.channel),
+  });
+}
+
+/**
+ * 同一个 bundle 的出站声明（不含封条）。给「本身就要序列化载荷」的调用方用，
+ * 这样声明与字节在同一个地方闭合。
+ */
+export function contextDeclaration(bundle: ContextBundle, channel: string): OutboundDeclaration {
+  const used = new Set<OutboundSource>(['user_input']);
+  const refs = new Set<string>(bundle.ledger.sentRefs);
+  // 载荷里的 `sourceRef` 也是真实发出的引用（来源登记指针），必须一并声明，
+  // 否则「声明与实际发送不一致」的校验会正确地把这次请求拦下来。
+  for (const item of bundle.items) {
+    if (item.sourceRef) refs.add(item.sourceRef);
+  }
+  if (bundle.items.some((item) => item.section === 'explicit')) used.add('explicit');
+  for (const ref of [...refs]) {
+    if (isMemoryRef(ref)) used.add('memory');
+    else if (ref.startsWith('topic:')) used.add('topic_state');
+    else if (ref.startsWith('resource:')) used.add('resource');
+    else used.add('record');
+  }
+  if (bundle.topicState !== null) used.add('topic_state');
+  // 短期会话上下文与工具结果都要如实声明（§08 来源透明：检索候选/实际发送/实际引用）。
+  if ((bundle.conversation?.turns.length ?? 0) > 0 || bundle.conversation?.summary) used.add('conversation');
+  if (bundle.toolResults.length > 0) used.add('record');
+  const historyMemoryDerived = (bundle.conversation?.turns ?? []).some((turn) => turn.memoryDerived)
+    || bundle.conversation?.summary?.memoryDerived === true;
+  return {
+    channel,
+    sources: [...used],
+    refs: [...refs],
+    memoryDerived: bundle.ledger.memorySent || historyMemoryDerived,
+  };
+}
+
+/** 来源三态：检索到的候选 / 实际发送 / 模型实际引用。给接口与前端共用。 */
+export type ContextDisclosure = {
+  /** 检索（或用户点选）到的全部候选，含未发送原因。 */
+  candidates: Array<{
+    ref: string;
+    section: ContextSection;
+    status: 'sent' | 'dropped' | 'withheld' | 'excluded';
+    reason: string;
+    memoryDerived: boolean;
+  }>;
+  /** 实际进入模型请求的引用。 */
+  sent: string[];
+  /** 模型在回答里真正引用的来源（服务端只接受本次实际发送过的 ref）。 */
+  cited: string[];
+  /** 模型声称引用但本次没有发送过的 ref：一律丢弃，绝不当成来源展示。 */
+  rejectedCitations: string[];
+  withheld: OutboundWithheld[];
+  dropped: Array<{ ref: string; section: ContextSection; reason: string }>;
+  memorySent: boolean;
+  allowMemory: boolean;
+  scene: string;
+  requestId: string;
+  /**
+   * §6 传输状态：
+   * - 'responded'：请求已发出且收到上游回包（sent 为真实发送来源）
+   * - 'uncertain'：连接失败/超时/中断，无法确定远端是否收到 → sent 必须为空，
+   *   既不谎称「已接收」也不谎称「零外发」
+   */
+  transport?: 'responded' | 'uncertain';
+  /** 当前会话短期上下文的真实装配结果（条数、摘要覆盖范围、裁剪与预算）。 */
+  conversation?: {
+    conversationId: string;
+    includedTurns: number;
+    withheldByMemory: number;
+    droppedByBudget: number;
+    usedChars: number;
+    usedTokens?: number;
+    tokenBudget?: number;
+    hasSummary?: boolean;
+    summaryCoveredFromSeq?: number | null;
+    summaryCoveredToSeq?: number | null;
+    summarySourceCount?: number;
+  };
+  /** 本次真实预算分配（含系统提示/工具描述占用）。 */
+  budget?: ContextBudgetPlan;
+  /** 本次纳入的工具结果条目（不含正文以外的任何推断）。 */
+  toolResults?: Array<{ toolId: string; title: string | null; chars: number }>;
+};
+
+/**
+ * 把一次上下文装配压成「候选 / 实际发送 / 实际引用」三态。
+ * 这是 `/api/ai/respond`、`/api/ai/context` 与聊天响应共用的真实契约。
+ */
+export function contextDisclosure(bundle: ContextBundle, citedRefs: string[] = []): ContextDisclosure {
+  const sentSet = new Set(bundle.ledger.sentRefs);
+  const candidates: ContextDisclosure['candidates'] = [];
+  for (const item of bundle.items) {
+    candidates.push({
+      ref: item.ref,
+      section: item.section,
+      status: 'sent',
+      reason: item.reason,
+      memoryDerived: item.memoryDerived === true,
+    });
+  }
+  for (const entry of bundle.dropped) {
+    candidates.push({
+      ref: entry.ref, section: entry.section, status: 'dropped',
+      reason: entry.reason, memoryDerived: isMemoryRef(entry.ref),
+    });
+  }
+  for (const entry of bundle.ledger.withheld) {
+    candidates.push({
+      ref: entry.ref, section: entry.section as ContextSection, status: 'withheld',
+      reason: entry.reason, memoryDerived: true,
+    });
+  }
+  for (const entry of bundle.excluded) {
+    candidates.push({
+      ref: entry.ref, section: entry.section, status: 'excluded',
+      reason: entry.reason, memoryDerived: isMemoryRef(entry.ref),
+    });
+  }
+  const cited = [...new Set(citedRefs)].filter((ref) => sentSet.has(ref));
+  const rejectedCitations = [...new Set(citedRefs)].filter((ref) => !sentSet.has(ref));
+  return {
+    candidates,
+    sent: [...bundle.ledger.sentRefs],
+    cited,
+    rejectedCitations,
+    withheld: bundle.ledger.withheld,
+    dropped: bundle.dropped.map((entry) => ({ ref: entry.ref, section: entry.section, reason: entry.reason })),
+    memorySent: bundle.ledger.memorySent,
+    allowMemory: bundle.grant.allowMemory,
+    scene: bundle.policy.scene,
+    requestId: bundle.grant.requestId,
+    ...(bundle.conversation
+      ? {
+        conversation: {
+          conversationId: bundle.conversation.conversationId,
+          includedTurns: bundle.conversation.turns.length,
+          withheldByMemory: bundle.conversation.withheldByMemory,
+          droppedByBudget: bundle.conversation.droppedByBudget,
+          usedChars: bundle.conversation.usedChars,
+          usedTokens: bundle.conversation.usedTokens,
+          tokenBudget: bundle.conversation.tokenBudget,
+          hasSummary: Boolean(bundle.conversation.summary),
+          summaryCoveredFromSeq: bundle.conversation.summary?.coveredFromSeq ?? null,
+          summaryCoveredToSeq: bundle.conversation.summary?.coveredToSeq ?? null,
+          summarySourceCount: bundle.conversation.summary?.sourceCount ?? 0,
+        },
+      }
+      : {}),
+    budget: bundle.budgetPlan,
+    toolResults: bundle.toolResults.map((entry) => ({
+      toolId: entry.toolId, title: entry.title ?? null, chars: entry.text.length,
+    })),
   };
 }

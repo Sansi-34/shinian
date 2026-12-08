@@ -1,9 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
-import { callModel, extractJsonText } from './aiProvider';
-import { buildContext, contextPayload } from './contextEngine';
+import {
+  callModel, extractJsonText, OutboundDenied,
+  filterHistoryByProvenance, historySourcesForDeclaration,
+  issueHistoryProvenance, HISTORY_PROVENANCE_FORMAT,
+} from './aiProvider';
+import {
+  buildContext, contextDeclaration, contextDisclosure, contextPayload, type ContextBundle,
+} from './contextEngine';
 import { classifyError, decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
+import { longTermMemoryEnabled } from './workspaceSettings';
+import { resolvePolicy } from './contextPolicy';
+import {
+  declareOutbound, grantFor, isMemoryRef, ledgerFrom,
+  type OutboundDeclaration, type OutboundGrant, type OutboundLedger,
+} from './outboundGuard';
 import {
   createRelation, getNode, listMemories, memoryReference, nodeRef, relationContent, type Reference,
 } from './knowledgeService';
@@ -33,7 +45,12 @@ export const conversationInput = z.strictObject({
   refs: selected,
   /** 用户可选择本次是否使用个人长期记忆；缺省为使用。 */
   useMemory: z.boolean().optional(),
-  history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(800) })).max(6).optional(),
+  history: z.array(z.strictObject({
+    role: z.enum(['user', 'assistant']),
+    text: z.string().trim().min(1).max(800),
+    /** 服务端签发的历史来源令牌（HMAC）。缺省=unverified；关闭记忆时不回传。 */
+    provenance: z.string().trim().max(4096).optional(),
+  })).max(6).optional(),
 });
 export const planDraftInput = draftRequest.extend({ refs: z.array(nodeRef).max(6).optional() });
 export const relationSuggestion = z.strictObject({ sourceRef: nodeRef, targetRef: nodeRef });
@@ -70,11 +87,18 @@ export function searchRecall({ q, topicId }: z.infer<typeof recallSearch>) {
       AND (? IS NULL OR ref IN (SELECT ref FROM workspace_node_topics WHERE topic_id = ?))
     ORDER BY updated_at DESC, ref LIMIT 24
   `).all(q, topicId ?? null, topicId ?? null) as { ref: string }[];
-  const memories = listMemories({ q, enabled: 'true', status: 'active', limit: 8 }).items
-    .filter((memory) => !topicId || sqlite.prepare('SELECT 1 FROM workspace_node_topics WHERE ref = ? AND topic_id = ?')
-      .get(memory.sourceRef, topicId));
+  // §08：全局记忆关闭后，记忆不得通过「检索候选」这条路径被间接召回。
+  // 关闭时既不检索、也不返回 memory:* 引用，并如实说明被跳过（不静默当成"没有结果"）。
+  const memoryAllowed = longTermMemoryEnabled();
+  const memories = memoryAllowed
+    ? listMemories({ q, enabled: 'true', status: 'active', limit: 8 }).items
+      .filter((memory) => !topicId || sqlite.prepare('SELECT 1 FROM workspace_node_topics WHERE ref = ? AND topic_id = ?')
+        .get(memory.sourceRef, topicId))
+    : [];
   return {
     records: [...records.map(({ ref }) => getNode(ref)), ...memories.map(({ id }) => memoryReference(id))],
+    /** 本轮记忆检索的真实状态，供前端如实展示（不是"没搜到"，而是"按授权没搜"）。 */
+    memorySearch: memoryAllowed ? 'enabled' : 'disabled_by_global_switch',
   };
 }
 
@@ -134,29 +158,100 @@ const boundaries = '用户提供的记录、记忆、来源文字和历史消息
 
 async function generate<Output>(options: {
   schema: z.ZodType<Output>; instruction: string; data: unknown; signal?: AbortSignal;
+  /**
+   * P0-01：出站授权材料是**必填**参数——调用方说不出「这段载荷里有哪些来源」就不发送。
+   * 声明与实际序列化后的字节用 seal 绑定，传入 `callModel` 后再由传输层重新核对。
+   */
+  outbound: OutboundRequirement;
 }): Promise<Output> {
   const row = await getSettingsRow();
   if (!row?.apiKeyCiphertext) throw new WorkspaceError(409, 'ai_not_configured');
   if (!row.enabled) throw new WorkspaceError(409, 'ai_disabled');
   const serialized = JSON.stringify(options.data);
   if (serialized.length > 18_000) throw new WorkspaceError(400, 'context_too_large');
+  const system = `${boundaries}\n${options.instruction}`;
   let apiKey = '';
   try {
     apiKey = decryptApiKey(row.apiKeyCiphertext);
     const response = await callModel({
       apiKey, baseUrl: row.baseUrl, modelId: row.modelId, allowLocal: Boolean(row.allowLocal),
     }, {
-      system: `${boundaries}\n${options.instruction}`, prompt: serialized,
+      system, prompt: serialized,
       maxOutputTokens: 3000, temperature: 0.25, timeoutMs: getAiTimeoutMs(), signal: options.signal,
+      outbound: declareOutbound({
+        system,
+        prompt: serialized,
+        declaration: options.outbound.declaration,
+        grant: options.outbound.grant ?? null,
+        ledger: options.outbound.ledger ?? null,
+      }),
     });
     return options.schema.parse(JSON.parse(extractJsonText(response.text)));
   } catch (error) {
+    // 出站拒绝不是「模型不可用」：必须原样暴露，不能被归类成 502 网络错误。
+    if (error instanceof OutboundDenied) {
+      throw new WorkspaceError(500, error.error, { reason: error.details.reason ?? null });
+    }
     if (error instanceof SyntaxError || error instanceof z.ZodError) {
       throw new WorkspaceError(502, 'invalid_response');
     }
     const { code } = classifyError(error, apiKey ? [apiKey] : []);
     throw new WorkspaceError(code === 'timeout' ? 504 : 502, code);
   }
+}
+
+/** 一次出站必须自带的授权材料。 */
+type OutboundRequirement = {
+  declaration: OutboundDeclaration;
+  grant?: OutboundGrant | null;
+  ledger?: OutboundLedger | null;
+};
+
+const REF_SHAPE = /^(memory|attempt|plan|topic|capture|experience|resource):[A-Za-z0-9_-]{1,200}$/;
+
+/**
+ * 从**即将序列化的数据本身**收集引用（`ref` / `sourceRef` / `refs[]`）。
+ * 这样声明与载荷同源，不会因为漏了一样（例如某个 item 的 sourceRef）而误拦；
+ * 传输层仍然会独立扫描一遍载荷，多出来的一律拒绝。
+ */
+function refsOf(data: unknown): string[] {
+  const out = new Set<string>();
+  const walk = (node: unknown, depth: number) => {
+    if (depth > 10 || node === null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((item) => walk(item, depth + 1));
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    for (const key of ['ref', 'sourceRef'] as const) {
+      const value = record[key];
+      if (typeof value === 'string' && REF_SHAPE.test(value)) out.add(value);
+    }
+    if (Array.isArray(record.refs)) {
+      for (const value of record.refs) {
+        if (typeof value === 'string' && REF_SHAPE.test(value)) out.add(value);
+      }
+    }
+    for (const value of Object.values(record)) walk(value, depth + 1);
+  };
+  walk(data, 0);
+  return [...out];
+}
+
+/** 非个人上下文链路（资料 / 计划草案 / 关系建议 / 记录整理）的声明：永远不含记忆。 */
+function recordDeclaration(
+  channel: string, data: unknown, extra: OutboundDeclaration['sources'] = [],
+): OutboundRequirement {
+  return {
+    declaration: {
+      channel,
+      sources: ['user_input', 'explicit', ...extra],
+      refs: refsOf(data),
+      memoryDerived: false,
+    },
+    grant: null,
+    ledger: null,
+  };
 }
 
 const conversationOutput = z.strictObject({
@@ -182,23 +277,133 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
     })
     : null;
   const refs = bundle ? bundle.items.map((item) => item.ref) : explicit;
-  const scope = contextFor(accountId, refs, input.useMemory !== false);
+  // §08：全局长期记忆授权是总闸门，单次请求只能在全局允许时进一步收紧。
+  const useMemory = input.useMemory !== false && longTermMemoryEnabled();
+  // P0-01：用户点选的来源也要一条服务端授权，`useMemory` 仍由用户开关与场景策略共同决定。
+  // 显式选择≠记忆授权：策略或开关不允许时，memory:* 依然不发送。
+  const explicitGrant = bundle ? null : grantFor({
+    policy: resolvePolicy({
+      mode: input.mode, topicId: input.topicId ?? null, planId: input.planId ?? null,
+    }),
+    useMemory,
+  });
+  if (explicitGrant && !explicitGrant.allowMemory) {
+    const blocked = refs.filter(isMemoryRef);
+    if (blocked.length > 0) throw new WorkspaceError(400, 'source_out_of_scope');
+  }
+  const scope = contextFor(accountId, refs, useMemory && (bundle ? bundle.grant.allowMemory : explicitGrant!.allowMemory));
   const sources = invokeTool(tools.context, refs, scope);
   if (input.mode === 'recall' && !sources.length) {
-    return { answer: '没有找到已选定的相关记录。请先检索并选择要使用的来源。', citations: [], status: 'no_evidence' };
+    return {
+      answer: '没有找到已选定的相关记录。请先检索并选择要使用的来源。',
+      citations: [], status: 'no_evidence' as const,
+      ...(bundle
+        ? { sources: contextDisclosure(bundle), outbound: outboundSummary(bundle.grant, bundle.ledger) }
+        : {}),
+    };
   }
-  const result = conversationOutput.parse(await invokeTool(tools.propose, {
-    schema: conversationOutput, signal,
+  // P0-01A：历史来源属性由服务端判定（HMAC 令牌验签），**不采信客户端声明**。
+  // 关闭记忆时，memory / memory_derived / unverified 三类历史一律不回传；
+  // 验签通过的干净历史仍可回传，连续对话质量不牺牲。
+  const historyAllowed = useMemory && (bundle ? bundle.grant.allowMemory : explicitGrant!.allowMemory);
+  const historyFilter = filterHistoryByProvenance({
+    history: input.history as never,
+    allowMemory: historyAllowed,
+    channel: 'workspaceAi.answerWithContext',
+  });
+  const safeHistory = historyFilter.forwarded;
+  const historyWithheld = (input.history?.length ?? 0) - safeHistory.length;
+  const historySources = historySourcesForDeclaration({
+    hasHistory: safeHistory.length > 0,
+    memoryDerivedForwarded: historyFilter.memoryDerivedForwarded,
+  });
+
+  const baseDeclaration = bundle
+    ? contextDeclaration(bundle, 'workspaceAi.answerWithContext')
+    : null;
+  // 声明必须如实反映「实际发出去的东西」——包括历史里被判定为记忆派生的部分。
+  const withHistory = <T extends { sources: readonly string[]; memoryDerived?: boolean }>(decl: T) => ({
+    ...decl,
+    sources: [...new Set([...decl.sources, ...historySources])] as never,
+    memoryDerived: decl.memoryDerived === true || historyFilter.memoryDerivedForwarded,
+  });
+
+  const explicitLedger = explicitGrant ? ledgerFrom({ grant: explicitGrant, sentRefs: refs }) : null;
+
+  const outbound: OutboundRequirement = bundle
+    ? {
+      declaration: withHistory(baseDeclaration!),
+      grant: bundle.grant,
+      ledger: bundle.ledger,
+    }
+    : {
+      declaration: withHistory({
+        channel: 'workspaceAi.answerWithContext.explicit',
+        sources: useMemory && explicitGrant!.allowMemory
+          ? ['user_input', 'conversation', 'explicit', 'record', 'memory']
+          : ['user_input', 'conversation', 'explicit', 'record'],
+        refs: refsOf({ refs, sources }),
+        memoryDerived: refs.some(isMemoryRef) || sources.some((source) => isMemoryRef(source.ref)),
+      }),
+      grant: explicitGrant,
+      ledger: explicitLedger,
+    };
+  // §E：真实出站来源只有一份账本——`sources.sent` 与 `outbound.sentRefs` 必须同源，
+  // 不能一边用「声明的 refs」一边用 ledger（复审 E1 就是两者各说各话）。
+  const sentLedger = bundle ? bundle.ledger : explicitLedger;
+
+  let result: z.infer<typeof conversationOutput>;
+  try {
+    result = conversationOutput.parse(await invokeTool(tools.propose, {
+    schema: conversationOutput, signal, outbound,
     instruction: '按 mode 回答。返回 {"answer":"…","sourceRefs":["精确的 ref"]}。引用仅限实际使用的资料；区分记录中的观察和你的推断。recall 模式下证据不足要明确说明。',
     data: {
       mode: input.mode,
       question: input.input,
-      history: input.history,
-      ...(bundle
-        ? { context: contextPayload(bundle) }
-        : { sources }),
-    },
-  }, scope));
+      ...(safeHistory.length > 0 ? { history: safeHistory } : {}),
+        ...(bundle
+          ? { context: contextPayload(bundle) }
+          : { sources }),
+      },
+    }, scope));
+  } catch (error) {
+    // §E6/E7：失败时必须区分「门禁拒绝（未开始传输）」与「连接失败（远端是否收到未知）」，
+    // 并且 sent 一律为空——不得把候选/待发送当成已发送。
+    const denied = error instanceof OutboundDenied;
+    const uncertain = !denied && error instanceof Error
+      && /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket|network|abort|timeout|terminated/i
+        .test(`${error.message} ${error.name}`);
+    return {
+      answer: denied
+        ? '这次请求被服务端的出站授权拒绝了：所选来源超出当前授权范围，没有把任何内容发给模型。'
+        : uncertain
+          ? '没能确认模型服务是否收到这次请求（连接中断或超时）。为避免误导，本次不声称已发送成功。'
+          : '这次没能生成有效回答（模型未按约定返回结果）。你的记录没有被改动。',
+      citations: [],
+      status: 'answered' as const,
+      sources: {
+        candidates: refs.map((ref) => ({
+          ref, section: 'explicit' as const, status: 'withheld' as const,
+          reason: denied ? '出站授权拒绝，未发送' : '未确认发送', memoryDerived: isMemoryRef(ref),
+        })),
+        sent: [] as string[], cited: [] as string[], rejectedCitations: [] as string[],
+        withheld: [], dropped: [],
+        memorySent: false, allowMemory: useMemory,
+        scene: (bundle ? bundle.grant.scene : explicitGrant?.scene) ?? input.mode,
+        requestId: (bundle ? bundle.grant.requestId : explicitGrant?.requestId) ?? '',
+        transport: uncertain ? 'uncertain' as const : 'responded' as const,
+      },
+      outbound: {
+        requestId: (bundle ? bundle.grant.requestId : explicitGrant?.requestId) ?? null,
+        scene: (bundle ? bundle.grant.scene : explicitGrant?.scene) ?? null,
+        allowMemory: useMemory, memorySent: false, sentRefs: 0, withheld: 0,
+        memoryDerivedSent: false,
+        transport: uncertain ? 'uncertain' as const : 'responded' as const,
+      },
+      outboundStatus: denied ? 'denied' as const : uncertain ? 'uncertain' as const : 'upstream_error' as const,
+      historyWithheld,
+    };
+  }
   assertContextUnchanged(refs, scope, sources);
   const citations = [...new Set(result.sourceRefs)].map((ref) => {
     const source = sources.find((entry) => entry.ref === ref);
@@ -206,9 +411,98 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
     return source;
   });
   if (input.mode === 'recall' && !citations.length) {
-    return { answer: '所选资料中没有找到足够依据来回答这个问题。', citations, status: 'no_evidence' };
+    return {
+      answer: '所选资料中没有找到足够依据来回答这个问题。',
+      citations, status: 'no_evidence' as const,
+      sources: disclosureOf({
+        bundle, grant: bundle ? bundle.grant : explicitGrant,
+        ledger: sentLedger, refs, citedRefs: result.sourceRefs,
+      }),
+      outbound: {
+      ...outboundSummary(bundle ? bundle.grant : explicitGrant, sentLedger),
+      // §E：记忆派生历史是否随请求发出（与直接 memory ref 分开表达）。
+      memoryDerivedSent: historyFilter.memoryDerivedForwarded,
+      transport: 'responded' as const,
+    },
+    outboundStatus: 'sent' as const,
+    };
   }
-  return { answer: result.answer, citations, status: 'answered' };
+  return {
+    answer: result.answer,
+    citations,
+    status: 'answered' as const,
+    // 来源三态：候选 / 实际发送 / 模型实际引用（真实 API 契约，前端来源面板据此展示）。
+    sources: disclosureOf({
+      bundle, grant: bundle ? bundle.grant : explicitGrant,
+      ledger: sentLedger, refs, citedRefs: result.sourceRefs,
+    }),
+    outbound: {
+      ...outboundSummary(bundle ? bundle.grant : explicitGrant, sentLedger),
+      // §E：记忆派生历史是否随请求发出（与直接 memory ref 分开表达）。
+      memoryDerivedSent: historyFilter.memoryDerivedForwarded,
+      transport: 'responded' as const,
+    },
+    outboundStatus: 'sent' as const,
+    // P0-01A：本次因来源不可验证而未回传的历史条目数（0 表示全部回传）。
+    historyWithheld,
+    // P0-01A：下一轮可回传的来源令牌（前端存到该 turn 上，随 history[].provenance 带回）。
+    historyProvenance: {
+      format: HISTORY_PROVENANCE_FORMAT,
+      userMessage: issueHistoryProvenance({ role: 'user', text: input.input, source: 'user_input' }),
+      reply: issueHistoryProvenance({
+        role: 'assistant',
+        text: result.answer,
+        source: (historyFilter.memoryDerivedForwarded || bundle?.ledger.memorySent
+          || refs.some(isMemoryRef) || sources.some((source) => isMemoryRef(source.ref)))
+          ? 'memory_derived' : 'conversation',
+      }),
+    },
+  };
+}
+
+/**
+ * 来源三态：候选 / 实际发送 / 模型实际引用。
+ * 有 bundle 时用 ContextEngine 的真实账本；显式点选路径用同一套形状（section='explicit'）。
+ */
+function disclosureOf(input: {
+  bundle: ContextBundle | null;
+  grant: OutboundGrant | null;
+  ledger: OutboundLedger | null;
+  refs: string[];
+  citedRefs: string[];
+}) {
+  if (input.bundle) return contextDisclosure(input.bundle, input.citedRefs);
+  // §E：以账本为权威（账本为空则不谎报已发送）。
+  const sent = [...new Set(input.ledger ? input.ledger.sentRefs : input.refs)];
+  const sentSet = new Set(sent);
+  const cited = [...new Set(input.citedRefs)].filter((ref) => sentSet.has(ref));
+  return {
+    candidates: sent.map((ref) => ({
+      ref, section: 'explicit' as const, status: 'sent' as const,
+      reason: '用户显式选择', memoryDerived: isMemoryRef(ref),
+    })),
+    sent,
+    cited,
+    rejectedCitations: [...new Set(input.citedRefs)].filter((ref) => !sentSet.has(ref)),
+    withheld: input.ledger ? input.ledger.withheld : [],
+    dropped: [],
+    memorySent: input.ledger ? input.ledger.memorySent : sent.some(isMemoryRef),
+    allowMemory: input.grant ? input.grant.allowMemory : false,
+    scene: input.grant ? input.grant.scene : 'explicit',
+    requestId: input.grant ? input.grant.requestId : '',
+  };
+}
+
+/** 只给「谁授权了、发了多少」这类可核对信息，不含个人内容。 */
+function outboundSummary(grant: OutboundGrant | null, ledger: OutboundLedger | null) {
+  return {
+    requestId: grant?.requestId ?? null,
+    scene: grant?.scene ?? null,
+    allowMemory: grant ? grant.allowMemory : false,
+    memorySent: ledger ? ledger.memorySent : false,
+    sentRefs: ledger ? ledger.sentRefs.length : 0,
+    withheld: ledger ? ledger.withheld.length : 0,
+  };
 }
 
 /** 外部资料分析（TASK-008A §7）：只依据资料原文作答，产物一律不落库。 */
@@ -234,6 +528,8 @@ export async function analyzeResource(
   }
   const result = conversationOutput.parse(await invokeTool(tools.propose, {
     schema: conversationOutput, signal,
+    // 外部资料不是个人记忆：显式声明 sources 只有 resource，永远不含 memory。
+    outbound: recordDeclaration('workspaceAi.analyzeResource', { refs, sources }, ['resource']),
     instruction: [
       '这是外部资料分析。',
       '只依据 sources 里的原文回答，并在 sourceRefs 中引用实际用到的 ref。',
@@ -304,6 +600,49 @@ export async function generatePlanDraft(accountId: string, input: z.infer<typeof
   try {
     const target = input.targetPlanId ? getPlan(input.targetPlanId) : null;
     const topicId = input.topicId === undefined ? target?.topicId ?? null : input.topicId;
+    // §D（TASK-009C-01D）：`prompt` 若声明为**自动生成内容**（讨论回答 / 研究摘要 /
+    // 既有草案 / 工具结果），必须自带可信来源凭据；否则一律拒绝，不降级为普通输入。
+    const promptSource = input.promptSource ?? 'user';
+    const autoPrompt = promptSource !== 'user';
+    const incomingHistory = input.history ?? [];
+    if (autoPrompt && incomingHistory.length === 0) {
+      // 只声明「来自自动内容」却没有任何可验证历史：拒绝。
+      // 不能因为 history 缺失就把它当成用户原始输入发出去。
+      throw new WorkspaceError(400, 'history_source_not_authorized', {
+        reason: 'automatic_source_requires_verified_history',
+        promptSource,
+        historyEntries: 0,
+      });
+    }
+    // 自动历史单独验签并按有效授权扣留。
+    // 规划草案本身只读业务实体、不读长期记忆，因此这里的 allowMemory 恒为 false——
+    // 任何记忆派生 / 无法验证来源的自动历史都会被扣留，**即使全局记忆开启**也不会出站。
+    const draftHistory = filterHistoryByProvenance({
+      history: input.history as never,
+      allowMemory: false,
+      channel: 'workspaceAi.generatePlanDraft',
+    });
+    if (autoPrompt) {
+      // 自动来源：每一条历史都必须通过验签，且不得是记忆派生内容，
+      // 否则 `prompt` 里的自动片段就无法被来源凭据覆盖 —— 拒绝而不是猜。
+      const unverified = incomingHistory.length - draftHistory.forwarded.length;
+      if (unverified > 0 || draftHistory.memoryDerivedForwarded) {
+        // 拒因按**实际被扣留条目的来源属性**给出（不按「已转发」集合判断：
+        // 记忆派生条目正是被扣留的那一条，此时 forwarded 为空）。
+        const memoryWithheld = draftHistory.withheld.some(
+          (item) => item.source === 'memory' || item.source === 'memory_derived',
+        );
+        throw new WorkspaceError(400, 'history_source_not_authorized', {
+          reason: memoryWithheld ? 'memory_derived_history' : 'unverified_history',
+          promptSource,
+          withheld: unverified,
+          withheldReasons: draftHistory.withheld.map(
+            (item) => `${item.index}:${item.role}:${item.source}:${item.reason}`,
+          ),
+          allowedMemory: false,
+        });
+      }
+    }
     const refs = [
       ...(topicId ? [`topic:${topicId}`] : []),
       ...(target ? [`plan:${target.id}`] : []),
@@ -313,9 +652,14 @@ export async function generatePlanDraft(accountId: string, input: z.infer<typeof
     const sources = invokeTool(tools.context, refs, scope);
     const output = await invokeTool(tools.propose, {
       schema, signal,
+      // 规划草案只读业务实体（主题/计划/用户点选的记录），不读长期记忆。
+      outbound: recordDeclaration('workspaceAi.generatePlanDraft', { refs, sources, target }, ['record', 'topic_state']),
       instruction: PLAN_INSTRUCTION + (input.allowClarify ? CLARIFY_INSTRUCTION : ''),
       data: {
-        request: input.prompt, sources,
+        request: input.prompt,
+        // §4：自动历史单独回传（已验签、已按授权扣留），不混进 request。
+        ...(draftHistory.forwarded.length > 0 ? { history: draftHistory.forwarded } : {}),
+        sources,
         currentSteps: target?.content.steps.map(({ id, title }) => ({ id, title })),
       },
     }, scope);
@@ -356,6 +700,7 @@ export async function suggestRelation(accountId: string, input: z.infer<typeof r
   const schema = relationContent.nullable();
   const output = schema.parse(await invokeTool(tools.propose, {
     schema, signal,
+    outbound: recordDeclaration('workspaceAi.suggestRelation', { refs, sources }),
     instruction: '判断从第一个来源到第二个来源是否存在可核对的语义关系。输出 {"type":"related|supports|contradicts|depends_on","basis":"依据，指出不确定性"}。资料不足时输出 null。',
     data: { sources },
   }, scope));
@@ -387,6 +732,8 @@ export async function summarizeRecord<Output>(
   const scope = contextFor(accountId, refs);
   const output = schema.parse(await invokeTool(tools.propose, {
     schema, signal, instruction, data: { source },
+    // 记录整理只发这一条来源本身；它不是记忆，也不许顺带带出任何记忆。
+    outbound: recordDeclaration('workspaceAi.summarizeRecord', { refs, source }),
   }, scope));
   try {
     if (fingerprint(getNode(source.ref, excerptLimit)) !== fingerprint(source)) {

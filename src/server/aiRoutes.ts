@@ -20,6 +20,7 @@ import {
   createGuardedFetch,
   decryptApiKey,
   deleteAiSettings,
+  discoverModelsFromEndpoint,
   errorMessageForCode,
   getPublicSettings,
   getSettingsRow,
@@ -31,10 +32,15 @@ import {
   type AiErrorCode,
 } from './aiSettings';
 import {
+  HISTORY_ENTRY_MAX_CHARS,
+  HISTORY_PROVENANCE_FORMAT,
+  OutboundDenied,
   assistCaptureWithAi,
+  assistFailureDisclosure,
   generateSuggestion,
   streamAssistCaptureWithAi,
   testConnection,
+  type HistoryEntry,
   type ModelUsage,
   type ProviderConfig,
 } from './aiProvider';
@@ -426,7 +432,7 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
     let apiKey = '';
     try {
       apiKey = decryptApiKey(row.apiKeyCiphertext);
-      const guardedFetch = createGuardedFetch({ allowLocal: row.allowLocal === 1 });
+      const guardedFetch = createGuardedFetch({ allowLocal: row.allowLocal === 1, capability: 'remote-model' });
       const res = await guardedFetch(`${urlResult.baseUrl}/models`, {
         method: 'GET',
         headers: {
@@ -484,6 +490,30 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
     }
   });
 
+  fastify.post('/api/settings/ai/discover', { preHandler: requireAuth }, async (req, reply) => {
+    const body = (req.body ?? {}) as { baseUrl?: unknown; apiKey?: unknown; allowLocal?: unknown };
+    const result = await discoverModelsFromEndpoint({
+      baseUrl: body.baseUrl,
+      apiKey: body.apiKey,
+      allowLocal: body.allowLocal,
+    });
+    if (!result.ok) {
+      const status = result.code === 'invalid_url' || result.code === 'local_not_allowed' || result.code === 'api_key_required'
+        ? 400
+        : 502;
+      return reply.code(status).send({
+        error: result.code,
+        message: result.message,
+        ...(result.baseUrl ? { baseUrl: result.baseUrl } : {}),
+      });
+    }
+    return {
+      ok: true,
+      baseUrl: result.baseUrl,
+      models: result.models,
+    };
+  });
+
   fastify.put('/api/settings/ai', { preHandler: requireAuth }, async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await saveAiSettings(body);
@@ -507,14 +537,16 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
     | {
         ok: true;
         message: string;
-        history: Array<{ role: 'user' | 'assistant'; text: string }>;
+        history: HistoryEntry[];
+        /** 用户本轮的长期记忆开关；缺省视为允许（与 workspaceAi / companion 一致）。 */
+        useMemory: boolean;
         modelId: string;
         configName: string;
         providerConfig: ProviderConfig;
       }
     | { ok: false; status: number; body: Record<string, unknown> }
   > {
-    const body = (rawBody ?? {}) as { message?: unknown; history?: unknown };
+    const body = (rawBody ?? {}) as { message?: unknown; history?: unknown; useMemory?: unknown };
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!message || message.length > 4000) {
       return {
@@ -523,7 +555,10 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
         body: { error: 'invalid_message', field: 'message', message: '请输入 1–4000 个字符的内容。' },
       };
     }
-    const history: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    // P0-01A：历史条目里的 `provenance` 只做「原样搬运」——它的真伪由 aiProvider
+    // 用服务端主密钥验签判定。这里**不**采信任何客户端自述的来源字段，
+    // 也不在这里裁剪正文（裁剪会破坏「文本摘要」绑定，验签必然失败）。
+    const history: HistoryEntry[] = [];
     if (Array.isArray(body.history)) {
       for (const item of body.history.slice(-6)) {
         if (
@@ -533,13 +568,27 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
           typeof (item as any).text === 'string' &&
           (item as any).text.trim()
         ) {
-          history.push({
+          const entry: HistoryEntry = {
             role: (item as any).role,
-            text: String((item as any).text).trim().slice(0, 1200),
-          });
+            text: String((item as any).text).trim().slice(0, HISTORY_ENTRY_MAX_CHARS),
+          };
+          if (typeof (item as any).provenance === 'string') {
+            entry.provenance = String((item as any).provenance).slice(0, 4096);
+          }
+          history.push(entry);
         }
       }
     }
+    const rawUseMemory = (body as { useMemory?: unknown }).useMemory;
+    if (rawUseMemory !== undefined && rawUseMemory !== null && typeof rawUseMemory !== 'boolean') {
+      return {
+        ok: false,
+        status: 400,
+        body: { error: 'invalid_use_memory', field: 'useMemory', message: 'useMemory 必须是布尔值。' },
+      };
+    }
+    // 缺省 true：与 workspaceAi / companion 的语义一致（显式 false 才算关闭）。
+    const useMemory = rawUseMemory !== false;
 
     const settings = await getSettingsRow();
     if (!settings || !settings.apiKeyCiphertext) {
@@ -569,6 +618,7 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
       ok: true,
       message,
       history,
+      useMemory,
       modelId: settings.modelId,
       configName: settings.name,
       providerConfig: {
@@ -577,6 +627,22 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
         apiKey,
         allowLocal: settings.allowLocal === 1,
       },
+    };
+  }
+
+  /**
+   * 出站门禁拒绝的映射（P0-01A）：拒绝必须**如实报告为拒绝**，
+   * 不能伪装成「上游模型错误」，更不能在拒绝后还回报「已发送」。
+   * 只回结构化判据（拒绝码 + 标记名 + 引用），不含任何个人正文。
+   */
+  function outboundDeniedBody(error: OutboundDenied, channel: string): Record<string, unknown> {
+    return {
+      error: error.error,
+      message: '本次请求包含被扣留的个人来源，已拒绝发送。',
+      outboundDenied: true,
+      // 拒绝发生在传输层之前：一个模型请求都没发出去。
+      disclosure: assistFailureDisclosure({ channel, outboundDenied: true }),
+      details: error.details,
     };
   }
 
@@ -606,6 +672,7 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
       const res = await assistCaptureWithAi(prep.providerConfig, {
         message: prep.message,
         history: prep.history,
+        useMemory: prep.useMemory,
       });
       recordAssistLog(prep.modelId, prep.configName, 'succeeded', res.usage, res.durationMs);
       return {
@@ -615,13 +682,29 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
         configName: prep.configName,
         usage: res.usage,
         durationMs: res.durationMs,
+        // P0-01A：如实回报本次真实出站情况（含被扣留的历史条目及理由），
+        // 不再出现「只发出去记忆派生内容、却声明 allowMemory=false」这种谎报。
+        outbound: res.outbound,
+        // 服务端签发的来源属性令牌，客户端下一轮把它放进 history[].provenance。
+        provenance: res.provenance,
+        provenanceFormat: HISTORY_PROVENANCE_FORMAT,
       };
     } catch (error) {
       const classified = classifyError(error, prep.providerConfig.apiKey ? [prep.providerConfig.apiKey] : []);
       recordAssistLog(prep.modelId, prep.configName, 'failed', null, Date.now() - startedAt);
+      if (error instanceof OutboundDenied) {
+        return reply.code(500).send(outboundDeniedBody(error, 'aiRoutes.assistCapture'));
+      }
       return reply.code(502).send({
         error: classified.code,
         message: `${errorMessageForCode(classified.code)}：${classified.detail}`,
+        // 失败分支如实披露：本次没有任何已确认的模型响应，不报「已发送」；
+        // 历史是否被回传也不在这里宣布（outbound 为 null）。
+        outbound: null,
+        disclosure: assistFailureDisclosure({
+          channel: 'aiRoutes.assistCapture',
+          code: classified.code,
+        }),
       });
     }
   });
@@ -659,7 +742,12 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
     try {
       const res = await streamAssistCaptureWithAi(
         prep.providerConfig,
-        { message: prep.message, history: prep.history, signal: abortController.signal },
+        {
+          message: prep.message,
+          history: prep.history,
+          useMemory: prep.useMemory,
+          signal: abortController.signal,
+        },
         (_full, piece) => sendEvent('delta', { text: piece })
       );
       recordAssistLog(prep.modelId, prep.configName, 'succeeded', res.usage, res.durationMs);
@@ -670,6 +758,10 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
         configName: prep.configName,
         usage: res.usage,
         durationMs: res.durationMs,
+        // 与 JSON 入口同一份契约：真实出站情况 + 下一轮可回传的来源属性令牌。
+        outbound: res.outbound,
+        provenance: res.provenance,
+        provenanceFormat: HISTORY_PROVENANCE_FORMAT,
       });
     } catch (error) {
       if (abortController.signal.aborted) {
@@ -678,9 +770,19 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
       }
       const classified = classifyError(error, prep.providerConfig.apiKey ? [prep.providerConfig.apiKey] : []);
       recordAssistLog(prep.modelId, prep.configName, 'failed', null, Date.now() - startedAt);
+      if (error instanceof OutboundDenied) {
+        sendEvent('error', outboundDeniedBody(error, 'aiRoutes.assistCaptureStream'));
+        return;
+      }
       sendEvent('error', {
         error: classified.code,
         message: `${errorMessageForCode(classified.code)}：${classified.detail}`,
+        // 与 JSON 入口同一口径：失败分支不报「已发送」，也不报记忆派生内容已发出。
+        outbound: null,
+        disclosure: assistFailureDisclosure({
+          channel: 'aiRoutes.assistCaptureStream',
+          code: classified.code,
+        }),
       });
     } finally {
       if (!rawRes.writableEnded) rawRes.end();

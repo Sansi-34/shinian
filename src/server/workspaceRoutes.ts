@@ -13,6 +13,10 @@ import { buildContext, contextPayload } from './contextEngine';
 import * as resources from './resourceService';
 import * as companion from './companion';
 import * as intentRouter from './intentRouter';
+import * as workspaceSettings from './workspaceSettings';
+import * as conversations from './conversationService';
+import * as conversationTurn from './conversationTurn';
+import * as diaries from './diaryService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -82,7 +86,17 @@ const memory = z.object({
   sources: z.array(z.object({
     sourceEntityType: z.string(), sourceEntityId: z.string(),
     sourceVersion: revision.nullable(), sourceExcerpt: z.string().nullable(), createdAt: timeMs,
+    /** DESKTOP-003B：来源实体是否仍存在（missing = 原始记录已删除，来源不可再核）。 */
+    status: z.enum(['live', 'missing']).optional(),
   })),
+  /** DESKTOP-003B：取代这条记忆的新记忆（旧记忆保留为 superseded，不覆盖历史）。 */
+  replacedBy: z.object({ id: resourceId, content: z.string(), status: z.string() }).nullable().optional(),
+  /** DESKTOP-003B：敏感类目标记（只给类目名，界面据此提示）。 */
+  sensitivity: z.object({
+    sensitive: z.boolean(),
+    categories: z.array(z.string()),
+    labels: z.array(z.string()),
+  }).optional(),
   ...dates,
 });
 const relation = z.object({
@@ -432,17 +446,412 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     };
   });
 
-  // 统一 AI 伙伴入口：一个身份，按意图调度已有能力（§05/§10）。
+  // ---- 全局长期记忆授权（TASK-009C-01B §08）----
+  // 服务端权威值。浏览器本地偏好不得被当作授权；全局关闭后单次请求不能放开。
+  bind('GET', '/api/settings/memory', 'Read the server-side long-term memory authorization', {
+    result: z.object({ longTermMemoryEnabled: z.boolean(), source: z.literal('server') }),
+  }, () => workspaceSettings.workspaceSettingsView());
+
+  bind('PUT', '/api/settings/memory', 'Set the server-side long-term memory authorization', {
+    body: z.strictObject({ longTermMemoryEnabled: z.boolean() }),
+    result: z.object({ longTermMemoryEnabled: z.boolean(), source: z.literal('server') }),
+  }, (req) => {
+    const body = z.strictObject({ longTermMemoryEnabled: z.boolean() }).parse(req.body);
+    workspaceSettings.setLongTermMemoryEnabled(body.longTermMemoryEnabled);
+    return workspaceSettings.workspaceSettingsView();
+  });
+
+  // ---- 持久化连续对话（DESKTOP-003A §03）------------------------------------
+  // 会话与消息都存在租户库里：一个 Vault = 一个租户库，天然隔离，不存在跨 Vault 混用。
+  const conversationBody = z.object({
+    id: resourceId,
+    title: z.string(),
+    titleSource: z.enum(['auto', 'user']),
+    status: z.enum(['active', 'archived']),
+    topicId: resourceId.nullable(),
+    partnerMode: z.enum(['auto', 'tutor', 'practice', 'thinking', 'free']),
+    modelId: z.string().nullable(),
+    messageCount: z.number(),
+    lastMessageAt: timeMs.nullable(),
+    archivedAt: timeMs.nullable(),
+    revision,
+    createdAt: timeMs,
+    updatedAt: timeMs,
+  });
+  const conversationMessageBody = z.object({
+    id: resourceId,
+    conversationId: resourceId,
+    seq: z.number(),
+    role: z.enum(['user', 'assistant']),
+    content: z.string(),
+    status: z.enum(['pending', 'streaming', 'complete', 'interrupted', 'failed']),
+    intent: z.string().nullable(),
+    partnerMode: z.string().nullable(),
+    policy: z.unknown(),
+    disclosure: z.unknown(),
+    sentRefs: z.array(z.string()),
+    citedRefs: z.array(z.string()),
+    memoryDerived: z.boolean(),
+    allowMemory: z.boolean(),
+    sentItems: z.number(),
+    modelId: z.string().nullable(),
+    promptVersion: z.string().nullable(),
+    requestId: z.string().nullable(),
+    degraded: z.string().nullable(),
+    errorCode: z.string().nullable(),
+    createdAt: timeMs,
+    updatedAt: timeMs,
+  });
+  const conversationSummaryBody = z.object({
+    coveredFromSeq: z.number(),
+    coveredToSeq: z.number(),
+    sourceMessageIds: z.array(z.string()),
+    sourceCount: z.number(),
+    memoryDerived: z.boolean(),
+    updatedAt: timeMs,
+    text: z.string(),
+  });
+  const conversationStatusBody = z.object({
+    conversationId: resourceId,
+    generating: z.boolean(),
+    activeMessageId: resourceId.nullable(),
+    userMessageId: resourceId.nullable(),
+    status: z.enum(['pending', 'streaming', 'complete', 'interrupted', 'failed', 'idle']),
+    content: z.string(),
+    startedAt: timeMs.nullable(),
+    errorCode: z.string().nullable(),
+    degraded: z.string().nullable(),
+    lastMessage: conversationMessageBody.nullable(),
+    summary: conversationSummaryBody.nullable(),
+  });
+  const conversationMessagePageBody = z.object({
+    items: z.array(conversationMessageBody), limit: z.number(), offset: z.number(),
+    nextOffset: z.number().nullable(), nextBeforeSeq: z.number().nullable(),
+  });
+  const conversationErrors = { 404: 'conversation_not_found' as const };
+
+  bind('GET', '/api/conversations', 'List and search conversations in this vault', {
+    query: conversations.conversationList, result: paged(conversationBody),
+  }, (req) => conversations.listConversations(conversations.conversationList.parse(req.query)));
+
+  bind('POST', '/api/conversations', 'Create a conversation (supports operationId idempotency)', {
+    body: conversations.conversationCreate, result: z.object({ conversation: conversationBody }), creates: true,
+  }, (req, reply) => reply.code(201).send({ conversation: conversations.createConversation(conversations.conversationCreate.parse(req.body)) }));
+
+  bind('GET', '/api/conversations/active', 'Get the persisted active conversation for this vault', {
+    query: conversations.messageList,
+    result: z.object({
+      conversation: conversationBody.nullable(),
+      messages: conversationMessagePageBody.nullable(),
+      status: conversationStatusBody.nullable(),
+      summary: conversationSummaryBody.nullable(),
+    }),
+  }, (req) => {
+    const active = conversations.getActiveConversation();
+    if (!active) return { conversation: null, messages: null, status: null, summary: null };
+    const query = conversations.messageList.parse(req.query);
+    const allowMemory = workspaceSettings.longTermMemoryEnabled();
+    const status = conversations.getConversationStatus(active.id, { allowMemory });
+    return {
+      conversation: active,
+      messages: conversations.listMessages(active.id, query),
+      status,
+      summary: status.summary,
+    };
+  });
+
+  bind('PUT', '/api/conversations/active', 'Set or clear the persisted active conversation for this vault', {
+    body: conversations.activeConversationSet,
+    result: z.object({ conversation: conversationBody.nullable() }),
+    errors: conversationErrors,
+  }, (req) => ({
+    conversation: conversations.setActiveConversationId(conversations.activeConversationSet.parse(req.body).conversationId),
+  }));
+
+  bind('GET', '/api/conversations/:id', 'Get one conversation, its messages and current generation status', {
+    query: conversations.messageList, result: z.object({
+      conversation: conversationBody,
+      messages: conversationMessagePageBody,
+      status: conversationStatusBody,
+      summary: conversationSummaryBody.nullable(),
+    }), errors: conversationErrors,
+  }, (req) => {
+    const conversationId = id(req);
+    const query = conversations.messageList.parse(req.query);
+    const allowMemory = workspaceSettings.longTermMemoryEnabled();
+    const status = conversations.getConversationStatus(conversationId, { allowMemory });
+    return {
+      conversation: conversations.getConversation(conversationId),
+      messages: conversations.listMessages(conversationId, query),
+      status,
+      summary: status.summary,
+    };
+  });
+
+  bind('GET', '/api/conversations/:id/status', 'Query current generation status and partial persisted content', {
+    result: conversationStatusBody,
+    errors: conversationErrors,
+  }, (req) => conversations.getConversationStatus(id(req), { allowMemory: workspaceSettings.longTermMemoryEnabled() }));
+
+  bind('PATCH', '/api/conversations/:id', 'Rename, link a topic, switch partner mode or archive', {
+    body: conversations.conversationEdit, result: z.object({ conversation: conversationBody }), errors: conversationErrors,
+  }, (req) => ({
+    conversation: conversations.editConversation(id(req), conversations.conversationEdit.parse(req.body)),
+  }));
+
+  bind('DELETE', '/api/conversations/:id', 'Delete a conversation, cancel inflight turn and remove messages', {
+    body: knowledge.deleteRevision, result: ok, errors: conversationErrors,
+  }, (req) => {
+    conversations.deleteConversation(id(req), knowledge.deleteRevision.parse(req.body).revision);
+    return { ok: true };
+  });
+
+  bind('GET', '/api/conversations/:id/messages', 'List messages of a conversation', {
+    query: conversations.messageList,
+    result: conversationMessagePageBody,
+    errors: conversationErrors,
+  }, (req) => conversations.listMessages(id(req), conversations.messageList.parse(req.query)));
+
+  bind('POST', '/api/conversations/:id/messages', 'Send one message and persist the whole turn', {
+    body: companion.chatInput,
+    result: z.object({
+      conversation: conversationBody,
+      userMessage: conversationMessageBody,
+      assistantMessage: conversationMessageBody,
+      response: z.unknown(),
+      modelId: z.string().nullable(),
+      replayed: z.boolean().optional(),
+    }),
+    errors: { ...providerErrors, ...conversationErrors, 409: 'conversation_turn_in_progress' as const },
+  }, async (req, reply) => conversationTurn.sendTurn(
+    req.session.accountId!,
+    id(req),
+    companion.chatInput.parse(req.body),
+    responseSignal(reply),
+  ));
+
+  // 流式：一条 SSE 通道，事件 status / delta / done / error。
+  // CONVERSATION-001：客户端切换页面导致 SSE 断开时仅卸载监听，绝不中止服务端后台生成与落库；
+  // 只有显式 POST /cancel、删除会话或服务停机才中断生成。
+  bind('POST', '/api/conversations/:id/messages/stream', 'Stream one turn (SSE: status/delta/done/error)', {
+    body: companion.chatInput,
+    result: z.object({ streamed: z.literal(true) }),
+    errors: conversationErrors,
+  }, async (req, reply) => {
+    const conversationId = id(req);
+    const input = companion.chatInput.parse(req.body);
+    // 先校验会话存在，避免向已删除会话返回 200 SSE
+    conversations.getConversation(conversationId);
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    const send = (event: string, data: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const disconnectController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) disconnectController.abort();
+    });
+    try {
+      const result = await conversationTurn.sendTurn(
+        req.session.accountId!, conversationId, input, disconnectController.signal, {
+          onStatus: (status, message) => send('status', {
+            status, messageId: message.id, conversationId, seq: message.seq,
+          }),
+          onDelta: (visible) => send('delta', { text: visible }),
+        },
+      );
+      send('done', {
+        conversationId,
+        conversation: result.conversation,
+        userMessageId: result.userMessage.id,
+        assistantMessageId: result.assistantMessage.id,
+        userMessage: result.userMessage,
+        assistantMessage: result.assistantMessage,
+        status: result.assistantMessage.status,
+        answer: result.assistantMessage.content,
+        disclosure: result.assistantMessage.disclosure,
+        degraded: result.assistantMessage.degraded,
+        errorCode: result.assistantMessage.errorCode,
+        modelId: result.modelId,
+        outboundStatus: result.response.outboundStatus ?? null,
+        response: result.response,
+        replayed: result.replayed === true,
+      });
+    } catch (error) {
+      send('error', {
+        conversationId,
+        error: error instanceof WorkspaceError ? error.error : 'turn_failed',
+        status: error instanceof WorkspaceError ? error.status : 500,
+        // 模型不可用必须如实说，不能伪造回答。
+        message: error instanceof WorkspaceError
+          ? '本轮没有生成回答（详见 error 码）。'
+          : '本轮生成失败；已发送的字节不会因为失败而撤回。',
+      });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+    return { streamed: true as const };
+  });
+
+  bind('POST', '/api/conversations/:id/retry', 'Retry a failed or interrupted assistant message without duplicating user input', {
+    body: conversationTurn.retryTurnInput,
+    result: z.object({
+      conversation: conversationBody,
+      userMessage: conversationMessageBody,
+      assistantMessage: conversationMessageBody,
+      response: z.unknown(),
+      modelId: z.string().nullable(),
+    }),
+    errors: { ...providerErrors, ...conversationErrors, 409: 'conversation_turn_in_progress' as const },
+  }, async (req, reply) => conversationTurn.retryTurn(
+    req.session.accountId!,
+    id(req),
+    conversationTurn.retryTurnInput.parse(req.body ?? {}),
+    responseSignal(reply),
+  ));
+
+  bind('POST', '/api/conversations/:id/retry/stream', 'Stream retry of a failed or interrupted assistant message', {
+    body: conversationTurn.retryTurnInput,
+    result: z.object({ streamed: z.literal(true) }),
+    errors: conversationErrors,
+  }, async (req, reply) => {
+    const conversationId = id(req);
+    const input = conversationTurn.retryTurnInput.parse(req.body ?? {});
+    conversations.getConversation(conversationId);
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    const send = (event: string, data: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const disconnectController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) disconnectController.abort();
+    });
+    try {
+      const result = await conversationTurn.retryTurn(
+        req.session.accountId!, conversationId, input, disconnectController.signal, {
+          onStatus: (status, message) => send('status', {
+            status, messageId: message.id, conversationId, seq: message.seq,
+          }),
+          onDelta: (visible) => send('delta', { text: visible }),
+        },
+      );
+      send('done', {
+        conversationId,
+        conversation: result.conversation,
+        userMessageId: result.userMessage.id,
+        assistantMessageId: result.assistantMessage.id,
+        userMessage: result.userMessage,
+        assistantMessage: result.assistantMessage,
+        status: result.assistantMessage.status,
+        answer: result.assistantMessage.content,
+        disclosure: result.assistantMessage.disclosure,
+        degraded: result.assistantMessage.degraded,
+        errorCode: result.assistantMessage.errorCode,
+        modelId: result.modelId,
+        outboundStatus: result.response.outboundStatus ?? null,
+        response: result.response,
+      });
+    } catch (error) {
+      send('error', {
+        conversationId,
+        error: error instanceof WorkspaceError ? error.error : 'turn_failed',
+        status: error instanceof WorkspaceError ? error.status : 500,
+        message: error instanceof WorkspaceError
+          ? '重试未能生成回答（详见 error 码）。'
+          : '重试生成失败；已发送的字节不会因为失败而撤回。',
+      });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+    return { streamed: true as const };
+  });
+
+  bind('POST', '/api/conversations/:id/cancel', 'Interrupt the running turn of a conversation', {
+    result: z.object({ cancelled: z.boolean(), messageId: resourceId.nullable() }),
+    errors: conversationErrors,
+  }, (req) => {
+    conversations.getConversation(id(req));
+    return conversationTurn.cancelConversationTurn(id(req));
+  });
+
+  bind('POST', '/api/conversations/:id/context', 'Preview the context and budget this conversation would send', {
+    body: z.strictObject({
+      query: z.string().trim().min(1).max(4000),
+      useMemory: z.boolean().optional(),
+      budgetChars: z.number().int().min(1000).max(18000).optional(),
+    }),
+    result: z.unknown(),
+    errors: conversationErrors,
+  }, (req) => {
+    const conversationId = id(req);
+    const conversation = conversations.getConversation(conversationId);
+    const body = z.strictObject({
+      query: z.string().trim().min(1).max(4000),
+      useMemory: z.boolean().optional(),
+      budgetChars: z.number().int().min(1000).max(18000).optional(),
+    }).parse(req.body);
+    // 只预览，不调用模型、不产生任何 AI 消耗。
+    const bundle = buildContext({
+      query: body.query,
+      mode: 'discuss',
+      topicId: conversation.topicId,
+      conversationId,
+      useMemory: body.useMemory,
+      ...(body.budgetChars ? { budgetChars: body.budgetChars } : {}),
+    });
+    return {
+      ...contextPayload(bundle),
+      budget: bundle.budget,
+      budgetPlan: bundle.budgetPlan,
+      conversation: bundle.conversation,
+      dropped: bundle.dropped,
+      withheld: bundle.ledger.withheld,
+      scene: bundle.policy.scene,
+      sceneReason: bundle.policy.reason,
+      terms: bundle.terms,
+    };
+  });
+
+
   bind('POST', '/api/ai/chat', 'Unified companion entry: intent → policy → context/tools', {
     body: companion.chatInput,
     result: z.object({
       status: z.enum(['answered', 'needs_confirmation', 'no_evidence']),
       intent: z.unknown(),
       policy: z.unknown(),
+      /** DESKTOP-003C：本轮生效的伙伴模式（一个伙伴，四种行为策略）。 */
+      partner: z.unknown().optional(),
+      /** DESKTOP-003A：历史指代解析结果（继续/上次/昨天）。 */
+      historyReference: z.unknown().optional(),
       answer: z.string().nullable(),
       question: z.string().nullable(),
       candidates: z.array(z.object({ kind: z.string(), id: z.string(), title: z.string() })),
       citations: z.array(reference),
+      // §4.5 来源透明化三态：候选(含扣留原因) / 实际发送 / 模型实际引用
+      disclosure: z.unknown().nullable(),
+      // TASK-009C-01D：轮次级真实出站账本与撤权信息（不得被 schema 截断）
+      outboundStatus: z.unknown().optional(),
+      outboundRounds: z.unknown().optional(),
+      sentPackets: z.number().optional(),
+      sentRefs: z.unknown().optional(),
+      agentMemoryRevoked: z.boolean().optional(),
+      agentTermination: z.unknown().optional(),
+      agentWithheld: z.unknown().optional(),
       steps: z.array(z.object({
         toolId: z.string(), permissionStatus: z.string(), executionStatus: z.string(),
       })).optional(),
@@ -454,11 +863,26 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     req.session.accountId!, companion.chatInput.parse(req.body), responseSignal(reply),
   ));
   bind('GET', '/api/ai/recall', 'Find local evidence before choosing what to send', {
-    query: ai.recallSearch, result: z.object({ records: z.array(reference) }),
+    query: ai.recallSearch,
+    result: z.object({
+      records: z.array(reference),
+      /** 记忆检索的真实状态：关闭全局记忆时为 disabled_by_global_switch（按授权没搜，不是没搜到）。 */
+      memorySearch: z.enum(['enabled', 'disabled_by_global_switch']).optional(),
+    }),
   }, (req) => ai.searchRecall(ai.recallSearch.parse(req.query)));
   bind('POST', '/api/ai/respond', 'Respond with selected evidence', {
     body: ai.conversationInput,
-    result: z.object({ answer: z.string(), citations: z.array(reference), status: z.enum(['answered', 'no_evidence']) }),
+    result: z.object({
+      answer: z.string(), citations: z.array(reference),
+      status: z.enum(['answered', 'no_evidence']),
+      // 来源三态与出站账本（候选 / 实际发送 / 模型实际引用）
+      sources: z.unknown().optional(),
+      outbound: z.unknown().optional(),
+      // P0-01A：因来源不可验证而未回传的历史条目数
+      historyWithheld: z.number().optional(),
+      // P0-01A：下一轮可回传的历史来源令牌
+      historyProvenance: z.unknown().optional(),
+    }),
     errors: providerErrors,
   }, (req, reply) => ai.answerWithContext(req.session.accountId!, ai.conversationInput.parse(req.body), responseSignal(reply)));
 
@@ -476,6 +900,8 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     refs: z.array(ai.contextRef).max(8).optional(),
     useMemory: z.boolean().optional(),
     budgetChars: z.number().int().min(1000).max(18000).optional(),
+    /** 会话 id：给了就由服务端取该会话的短期上下文并计入预算（§03 短期 vs 长期）。 */
+    conversationId: resourceId.optional(),
     debug: z.boolean().optional(),
   });
   bind('POST', '/api/ai/context', 'Preview the personal context that would be sent', {
@@ -500,6 +926,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       query: body.query, mode: body.mode ?? 'discuss', scene: body.scene,
       topicId: body.topicId ?? null, planId: body.planId ?? null,
       explicitRefs: body.refs, useMemory: body.useMemory, budgetChars: body.budgetChars,
+      conversationId: body.conversationId ?? null,
     });
     return {
       ...contextPayload(bundle),
@@ -562,6 +989,113 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       throw error;
     }
   });
+
+  // ---------- 成长日记（GROWTH-DIARY-001）----------
+  const diaryDateParams = z.strictObject({ dateKey: diaries.dateKeySchema });
+  const diaryDate = (req: FastifyRequest) => diaryDateParams.parse(req.params).dateKey;
+  const diaryRecordSchema = z.object({
+    id: resourceId,
+    scopeType: diaries.diaryScopeSchema,
+    dateKey: diaries.dateKeySchema,
+    timezone: z.string(),
+    topicId: resourceId.nullable(),
+    status: diaries.diaryStatusSchema,
+    origin: diaries.diaryOriginSchema,
+    bodyMarkdown: z.string(),
+    userReflection: z.string(),
+    sources: z.array(z.unknown()),
+    aiDraft: z.unknown().nullable(),
+    hasStaleSources: z.boolean(),
+    revision: z.number().int().min(0),
+    lockVersion: z.number().int().min(1),
+    revisions: z.array(z.unknown()),
+    confirmedAt: timeMs.nullable(),
+    createdAt: timeMs,
+    updatedAt: timeMs,
+    syncedCaptureId: resourceId.nullable(),
+  });
+  const diarySyncedCaptureBody = z.strictObject({
+    captureId: resourceId.nullable(),
+  });
+
+  bind('GET', '/api/diaries', 'List persisted growth diaries with live source reconciliation', {
+    query: diaries.diaryListQuery,
+    result: paged(diaryRecordSchema),
+  }, (req) => diaries.listDiaries(diaries.diaryListQuery.parse(req.query)));
+
+  bind('POST', '/api/diaries/import-local', 'Idempotently migrate legacy localStorage diaries into SQLite', {
+    body: diaries.diaryImportLocalInput,
+    result: z.object({
+      imported: z.number().int().min(0),
+      skipped: z.number().int().min(0),
+      dateKeys: z.array(diaries.dateKeySchema),
+    }),
+  }, (req) => diaries.importLocalDiaries(diaries.diaryImportLocalInput.parse(req.body)));
+
+  bind('GET', '/api/diaries/:dateKey', 'Get one daily growth diary by YYYY-MM-DD', {
+    params: diaryDateParams,
+    result: z.object({ diary: diaryRecordSchema.nullable() }),
+  }, (req) => ({ diary: diaries.getDailyDiary(diaryDate(req)) }));
+
+  bind('PUT', '/api/diaries/:dateKey/draft', 'Save an unconfirmed daily diary draft', {
+    params: diaryDateParams,
+    body: diaries.diaryDraftSaveInput,
+    result: z.object({ diary: diaryRecordSchema }),
+  }, (req) => ({
+    diary: diaries.saveDailyDiaryDraft(diaryDate(req), diaries.diaryDraftSaveInput.parse(req.body)),
+  }));
+
+  bind('POST', '/api/diaries/:dateKey/confirm', 'Confirm a daily diary and append an immutable revision snapshot', {
+    params: diaryDateParams,
+    body: diaries.diaryConfirmInput,
+    result: z.object({ diary: diaryRecordSchema }),
+  }, (req) => ({
+    diary: diaries.confirmDailyDiary(diaryDate(req), diaries.diaryConfirmInput.parse(req.body)),
+  }));
+
+  bind('POST', '/api/diaries/:dateKey/ai-draft', 'Generate an evidence-grounded AI daily diary draft (P0-01 granted)', {
+    params: diaryDateParams,
+    body: diaries.diaryAiDraftRequest,
+    result: z.object({
+      diary: diaryRecordSchema,
+      disclosure: z.unknown(),
+    }),
+    errors: providerErrors,
+  }, (req, reply) => diaries.generateDailyAiDraft(
+    req.session.accountId!,
+    diaryDate(req),
+    diaries.diaryAiDraftRequest.parse(req.body ?? {}),
+    responseSignal(reply),
+  ));
+
+  bind('POST', '/api/diaries/:dateKey/ai-draft/dismiss', 'Dismiss the current AI diary draft without affecting user text', {
+    params: diaryDateParams,
+    result: z.object({ diary: diaryRecordSchema }),
+  }, (req) => ({ diary: diaries.dismissDailyAiDraft(diaryDate(req)) }));
+
+  bind('POST', '/api/diaries/:dateKey/refresh-sources', 'Refresh source revisions and excerpts without overwriting user text', {
+    params: diaryDateParams,
+    result: z.object({ diary: diaryRecordSchema }),
+  }, (req) => ({ diary: diaries.refreshDailyDiarySources(diaryDate(req)) }));
+
+  bind('PATCH', '/api/diaries/:dateKey/synced-capture', 'Link a synced capture ID to a daily diary', {
+    params: diaryDateParams,
+    body: diarySyncedCaptureBody,
+    result: z.object({ diary: diaryRecordSchema }),
+  }, (req) => ({
+    diary: diaries.linkDiarySyncedCapture(diaryDate(req), diarySyncedCaptureBody.parse(req.body).captureId),
+  }));
+
+  bind('DELETE', '/api/diaries/:dateKey', 'Delete a daily diary without deleting original business records', {
+    params: diaryDateParams,
+    body: diaries.diaryDeleteInput.optional(),
+    result: z.object({ deleted: z.literal(true), dateKey: diaries.dateKeySchema }),
+  }, (req) => diaries.deleteDailyDiary(
+    diaryDate(req),
+    req.body && typeof req.body === 'object' && Object.keys(req.body as Record<string, unknown>).length > 0
+      ? diaries.diaryDeleteInput.parse(req.body)
+      : undefined,
+  ));
 
   const sessionSuccess = z.object({ ok: z.literal(true), accountId: z.string(), username: z.string() });
   const json = (type: z.ZodType) => ({ 'application/json': { schema: jsonSchema(type) } });

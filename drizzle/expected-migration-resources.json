@@ -1,0 +1,187 @@
+{
+  "manifestVersion": 1,
+  "kind": "shinian.migration-resources",
+  "generatedAt": "2026-12-08T02:45:12.268Z",
+  "generator": "scripts/ci/write-expected-migration-resources.mjs",
+  "dirs": {
+    "tenant": [
+      {
+        "path": "0000_fancy_captain_cross.sql",
+        "bytes": 1760,
+        "sha256": "fab312766e5465cb5e96bdf8f232e86c8e78fc1dea735bfc341eaad1c50f71ca"
+      },
+      {
+        "path": "0001_plain_frog_thor.sql",
+        "bytes": 286,
+        "sha256": "3f3ef11ba9d06d9e884461d6770e8498c92d4d2da0368da6876ff83b2549b8f5"
+      },
+      {
+        "path": "0002_acoustic_mandarin.sql",
+        "bytes": 352,
+        "sha256": "2ea9a4058108ad5b3e3a2227e71b34deb48e21827ba5ca575f8683e5858c14fc"
+      },
+      {
+        "path": "0003_ai.sql",
+        "bytes": 1880,
+        "sha256": "6841a0892c9a0ad55d15dc3f18abf98eb4ee684f68f03a614be69e4fbe4f45ee"
+      },
+      {
+        "path": "0004_experience.sql",
+        "bytes": 343,
+        "sha256": "435520331a7551fe130dc23705cdbf724cc551a09055cbf0a087e35b73b527ec"
+      },
+      {
+        "path": "0005_review.sql",
+        "bytes": 1143,
+        "sha256": "27a4b8e4a19993bed7f142466d4d66749deb5b20cdf5e558bded9e4084cf9fce"
+      },
+      {
+        "path": "0006_schedules.sql",
+        "bytes": 853,
+        "sha256": "f2027af6303bbe57deea299966ee7223e77a462928a1d061b1cbb2e81475cb15"
+      },
+      {
+        "path": "0007_next_actions.sql",
+        "bytes": 821,
+        "sha256": "c76b1146fb7c10704180fc23ff0f35ecf052b823b66b80ffa91beb556a70acf4"
+      },
+      {
+        "path": "0008_research.sql",
+        "bytes": 2887,
+        "sha256": "4fb1c8d46cda87adf87ae87bc53695fee8d45fe37d3cdf87e251372952e1af26"
+      },
+      {
+        "path": "0009_ask.sql",
+        "bytes": 947,
+        "sha256": "8dae67a323905f71d635244f3ff995c7f33df1fdedf1ed4821a2baf5114fbe85"
+      },
+      {
+        "path": "0009_sessions.sql",
+        "bytes": 383,
+        "sha256": "e3659e9f387081031a009808cd2538ea3086cda44ac10c7cfe9773c8bf699a1c"
+      },
+      {
+        "path": "0010_capture_links.sql",
+        "bytes": 1087,
+        "sha256": "f8837588f2dfce4b66216e401993f8d56b571b01e9331135dd97f0216687b379"
+      },
+      {
+        "path": "0011_experience_notes.sql",
+        "bytes": 2526,
+        "sha256": "1a6b27db4575d807e96768b9ad4e82f1ae37a70c0e75859e7be1d2c85e18a9c6"
+      },
+      {
+        "path": "0012_topics.sql",
+        "bytes": 1429,
+        "sha256": "3f2e49f6ec6505fb26c0320b9ca73a2f2f65b1fc44eeb7dc606424bb27e9d8fb"
+      },
+      {
+        "path": "0013_ai_assist_logs.sql",
+        "bytes": 363,
+        "sha256": "930092dedcd7d4b6c82c456a5b8296146444f81592f1397e30a1674915868daf"
+      },
+      {
+        "path": "0014_workspace_owner.sql",
+        "bytes": 245,
+        "sha256": "a605a6f747870b32a532ab95ea4780757d3bdbba1f6d5d96f7e57c3a910e180c"
+      },
+      {
+        "path": "0015_planning.sql",
+        "bytes": 1633,
+        "sha256": "d12a17581da3f90d497ba4e228dbf77935c996af1826a7aed8d5146c0e1c2a7e"
+      },
+      {
+        "path": "0016_practice.sql",
+        "bytes": 2684,
+        "sha256": "bb28856e73ce9da92bc3f4977a0003fc3f3a4eddc7f27c4a3c06bda6aa5fc501"
+      },
+      {
+        "path": "0017_memory_relations.sql",
+        "bytes": 6054,
+        "sha256": "7eb36b472eae6ad1f6459d73eae0fe5fe391b6de0f842a2fcd8e5a8430c74ca6"
+      },
+      {
+        "path": "0018_topic_metadata.sql",
+        "bytes": 899,
+        "sha256": "b6c313b62f1e512e7df8b44ca5fcb3e6d74e3a25f7dd800201d1885697909f73"
+      },
+      {
+        "path": "0019_plan_provenance.sql",
+        "bytes": 1408,
+        "sha256": "48fb82a62abdbd62bf7dfcffdcd6e3a9f1d73533ec775ce897c61a64388c7eb9"
+      },
+      {
+        "path": "0020_schedule_general.sql",
+        "bytes": 4172,
+        "sha256": "3ae2724268b69d54b21f28148d95eb17ddd62318fe9603142e8964e9d580d5e1"
+      },
+      {
+        "path": "0021_experience_drafts.sql",
+        "bytes": 2374,
+        "sha256": "15778965df64aabdd37fe961a705a1a25b1449318c090376e68ebe6d4a276fde"
+      },
+      {
+        "path": "0022_memory_model.sql",
+        "bytes": 6692,
+        "sha256": "1246b63d75d04228560969bfa7c865b63f3b07243e2ed945194204c9a546e2ae"
+      },
+      {
+        "path": "0023_resources.sql",
+        "bytes": 2508,
+        "sha256": "edc9c3f372a674dd81667416ca8bc91f82476c89853a7cff163fe10404929c2a"
+      },
+      {
+        "path": "0024_research_explores.sql",
+        "bytes": 2024,
+        "sha256": "f0a289f77a980818182897e1ad2031b2bb551540d13b888fa8bd6d0007f66ef7"
+      },
+      {
+        "path": "0025_mcp_tools.sql",
+        "bytes": 3072,
+        "sha256": "de95e18e3dbdc1a2e7601ca4f8d35d282890a804fabf4507d7d7bbd03e3e4b08"
+      },
+      {
+        "path": "0026_workspace_settings.sql",
+        "bytes": 797,
+        "sha256": "5ed715237bf7e6ce362c6c98a5e1aace13810e3a0a4e5de1656687bc6e49897f"
+      },
+      {
+        "path": "0027_conversations.sql",
+        "bytes": 9188,
+        "sha256": "e380e01e7498c87528efad3c4034ec03b4e79d2684b5aef4a83e5cc5926d04f8"
+      },
+      {
+        "path": "0028_growth_diaries.sql",
+        "bytes": 8870,
+        "sha256": "6bbb721c1a8cc0fa77483effca7b8d036190ab208da1bfb8fe7f933894605fa1"
+      },
+      {
+        "path": "meta/0000_snapshot.json",
+        "bytes": 8322,
+        "sha256": "e8dc18d86f15d1f5c1417b68271bf8bc315279b10a572f5457e025db91bc33c6"
+      },
+      {
+        "path": "meta/0001_snapshot.json",
+        "bytes": 9344,
+        "sha256": "b1c69254667338b0c7ce9bc5b0fca3ed2cf5bb92d1c87fc908dc3f1691577c0f"
+      },
+      {
+        "path": "meta/0002_snapshot.json",
+        "bytes": 10188,
+        "sha256": "df5a50c4a5de63d78937799d8c1cbd8167fc843b3f61b0bb46c0a0c945ca66e8"
+      },
+      {
+        "path": "meta/_journal.json",
+        "bytes": 1176,
+        "sha256": "c5d1831e499084d420123063106aa802cc48e144b11870643b8e85cf0ff27708"
+      }
+    ],
+    "control": [
+      {
+        "path": "0001_control.sql",
+        "bytes": 1333,
+        "sha256": "40b27082c048ebc1da5cf1a0767dc1a04efd2c8d346d012c91afcbf345d52a41"
+      }
+    ]
+  }
+}

@@ -3,9 +3,17 @@ import { z } from 'zod';
 import { sqlite } from '../db/db';
 import { getPlan } from './planService';
 import { assertRevision, page, pageInput, required, resourceId, revision, timeMs, WorkspaceError } from './workspaceApi';
+import { classifySensitivity, reviewMemoryWrite, sweepExpiredMemories } from './memoryGuard';
+import { assertMemorySourceKindSupported, MemorySourceKindUnsupportedError } from './memoryLifecycle';
 
 const nodeTypes = ['capture', 'experience', 'attempt', 'topic', 'plan', 'resource'] as const;
 export const nodeRef = z.string().regex(/^(capture|experience|attempt|topic|plan|resource):[a-zA-Z0-9_-]{1,200}$/);
+/**
+ * 会话引用（DESKTOP-003B）：记忆可以绑定到「哪一轮对话说的」，来源不再是一句空话。
+ * 会话不是知识网络里的业务实体，所以不并入 nodeRef；它只是记忆的来源指针。
+ */
+export const conversationRef = z.string().regex(/^conversation:[a-zA-Z0-9_-]{1,200}$/);
+export const memorySourceRef = z.union([nodeRef, conversationRef]);
 // TASK-006：新增 knowledge（有来源的知识结论）与 contextual_fact（有时效的上下文事实）。
 export const memoryKind = z.enum([
   'preference', 'interest', 'goal', 'decision', 'progress',
@@ -17,14 +25,15 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const memoryFields = z.strictObject({
   kind: memoryKind,
   content: text(2000),
-  sourceRef: nodeRef,
+  /** 主来源：业务实体或某一轮对话（DESKTOP-003B 来源绑定）。 */
+  sourceRef: memorySourceRef,
   title: z.string().trim().max(160).optional(),
   scope: memoryScope.optional(),
   topicId: resourceId.optional(),
   /** 明显会过期的信息应带有效期；过期后自动视为 expired，不再注入上下文。 */
   validUntil: timeMs.optional(),
   /** 依据的其他来源（sourceRef 之外），用于一对多。 */
-  extraSourceRefs: z.array(nodeRef).max(8).optional(),
+  extraSourceRefs: z.array(memorySourceRef).max(8).optional(),
 });
 export const memoryCreate = memoryFields;
 export const memoryEdit = z.strictObject({
@@ -33,10 +42,12 @@ export const memoryEdit = z.strictObject({
   title: z.string().trim().max(160).nullable().optional(),
   scope: memoryScope.optional(),
   topicId: resourceId.nullable().optional(),
-  sourceRef: nodeRef.optional(),
+  sourceRef: memorySourceRef.optional(),
   validUntil: timeMs.nullable().optional(),
   /** 兼容既有的开关写法：true↔active，false↔disabled。 */
   enabled: z.boolean().optional(),
+  /** 用户改主意时：声明这条记忆取代哪几条旧的（不覆盖历史，旧记忆保留为 superseded）。 */
+  supersedes: z.array(resourceId).max(10).optional(),
 }).extend({ revision })
   .refine((input) => Object.keys(input).length > 1);
 export const memoryList = z.strictObject({
@@ -71,6 +82,8 @@ export type Reference = {
 };
 
 export function getNode(ref: string, limit = 1000): Reference {
+  // 会话来源：只用于「这条记忆是从哪轮对话来的」，不进入知识网络。
+  if (ref.startsWith('conversation:')) return conversationNode(ref, limit);
   const [type, id] = nodeRef.parse(ref).split(':') as [NodeType, string];
   let row: NodeRow | undefined;
   let href: string | null = null;
@@ -128,9 +141,31 @@ export function getNode(ref: string, limit = 1000): Reference {
   };
 }
 
+/** 会话作为「记忆来源」时的引用解析：只取标题与最近几轮摘要，不复制原始记录正文。 */
+function conversationNode(ref: string, limit: number): Reference {
+  const id = ref.slice('conversation:'.length);
+  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id)) throw new WorkspaceError(404, 'record_not_found');
+  const conversation = sqlite.prepare('SELECT id, title, revision FROM conversations WHERE id = ?')
+    .get(id) as { id: string; title: string; revision: number } | undefined;
+  if (!conversation) throw new WorkspaceError(404, 'record_not_found');
+  const rows = sqlite.prepare(`SELECT role, content FROM conversation_messages
+    WHERE conversation_id = ? AND status IN ('complete', 'interrupted')
+    ORDER BY seq DESC LIMIT 6`).all(id) as Array<{ role: string; content: string }>;
+  const text = rows.reverse()
+    .map((row) => `${row.role === 'user' ? '用户' : '伙伴'}：${row.content.replace(/\s+/g, ' ').trim()}`)
+    .join('\n');
+  return {
+    ref,
+    title: conversation.title.slice(0, 160),
+    href: `/?conversation=${id}`,
+    revision: conversation.revision,
+    excerpt: text.slice(0, limit),
+    basis: 'record',
+  };
+}
+
 type MemoryRow = {
-  id: string; kind: z.infer<typeof memoryKind>; title: string | null; content: string;
-  status: z.infer<typeof memoryStatus>; scope: 'global' | 'topic'; topicId: string | null;
+  id: string; kind: z.infer<typeof memoryKind>; title: string | null; content: string;  status: z.infer<typeof memoryStatus>; scope: 'global' | 'topic'; topicId: string | null;
   verificationStatus: 'unverified' | 'user_confirmed';
   sourceType: 'user' | 'ai_extracted' | 'business_record';
   sourceRef: string; validFrom: number | null; validUntil: number | null;
@@ -155,14 +190,36 @@ function effectiveStatus(row: MemoryRow): z.infer<typeof memoryStatus> {
 export type MemorySource = {
   sourceEntityType: string; sourceEntityId: string;
   sourceVersion: number | null; sourceExcerpt: string | null; createdAt: number;
+  /** 来源是否仍然存在：missing 表示原始记录已被删除（记忆本身保留，但来源不可再核）。 */
+  status: 'live' | 'missing';
 };
 
+/** 来源实体是否仍存在。只查存在性，不读取内容。 */
+function sourceAlive(type: string, id: string): boolean {
+  const table: Record<string, string> = {
+    capture: 'captures', experience: 'captures', attempt: 'attempts',
+    topic: 'topics', plan: 'plans', resource: 'resources',
+    conversation: 'conversations', memory: 'memories',
+  };
+  const name = table[type];
+  if (!name) return false;
+  try {
+    return sqlite.prepare(`SELECT 1 FROM ${name} WHERE id = ?`).get(id) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 function listSources(memoryId: string): MemorySource[] {
-  return sqlite.prepare(`SELECT source_entity_type AS sourceEntityType,
+  const rows = sqlite.prepare(`SELECT source_entity_type AS sourceEntityType,
       source_entity_id AS sourceEntityId, source_version AS sourceVersion,
       source_excerpt AS sourceExcerpt, created_at AS createdAt
     FROM memory_sources WHERE memory_id = ? ORDER BY created_at ASC, id ASC`)
-    .all(memoryId) as MemorySource[];
+    .all(memoryId) as Array<Omit<MemorySource, 'status'>>;
+  return rows.map((row) => ({
+    ...row,
+    status: sourceAlive(row.sourceEntityType, row.sourceEntityId) ? 'live' : 'missing',
+  }));
 }
 
 const memoryView = (row: MemoryRow) => ({
@@ -170,7 +227,18 @@ const memoryView = (row: MemoryRow) => ({
   status: effectiveStatus(row),
   enabled: row.enabled === 1,
   sources: listSources(row.id),
+  /** 谁取代了这条（历史链不覆盖，可追溯）。 */
+  replacedBy: replacedBy(row.id),
+  /** 敏感类目标记：只给类目名，不回传任何额外推断。 */
+  sensitivity: classifySensitivity(`${row.title ?? ''} ${row.content}`),
 });
+
+/** 找出把这条记忆标为 superseded 的那条新记忆（反向查 supersedes_id）。 */
+function replacedBy(memoryId: string): { id: string; content: string; status: string } | null {
+  const row = sqlite.prepare(`SELECT id, content, status FROM memories WHERE supersedes_id = ?
+    ORDER BY updated_at DESC LIMIT 1`).get(memoryId) as { id: string; content: string; status: string } | undefined;
+  return row ?? null;
+}
 
 function memoryRow(id: string): MemoryRow {
   return required(
@@ -180,28 +248,56 @@ function memoryRow(id: string): MemoryRow {
 }
 
 export function getMemory(id: string) {
+  sweepExpiredMemories();
   return memoryView(memoryRow(id));
 }
 
 export function listMemories({
   kind, q, enabled, status, limit = 20, offset = 0,
 }: z.infer<typeof memoryList>) {
+  // 读取前先把到期的落成 expired：生命周期要有真实轨迹，而不是只在展示层假装。
+  sweepExpiredMemories();
   const enabledFlag = enabled === undefined ? null : Number(enabled === 'true');
   const rows = sqlite.prepare(`${selectMemory} WHERE (? IS NULL OR kind = ?)
     AND (? IS NULL OR instr(lower(content), lower(?)) > 0)
     AND (? IS NULL OR enabled = ?)
-    AND (? IS NULL OR status = ?)
-    ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
+    ORDER BY updated_at DESC, id DESC LIMIT ?`)
     .all(
       kind ?? null, kind ?? null, q ?? null, q ?? null,
-      enabledFlag, enabledFlag, status ?? null, status ?? null,
-      limit + 1, offset,
+      enabledFlag, enabledFlag,
+      Math.min(1000, limit + offset + 200),
     ) as MemoryRow[];
-  return page(rows.map(memoryView), limit, offset);
+  // status 过滤按「读时生效状态」比较：过期项能被 status=expired 正确筛出来。
+  const views = rows.map(memoryView).filter((row) => status === undefined || row.status === status);
+  return page(views, limit, offset);
 }
 
 /** 归一化用于去重比较：去空白、去标点差异、小写。 */
 const normalize = (value: string) => value.replace(/\s+/g, '').toLowerCase();
+
+/**
+ * R-02：`memory_sources.source_entity_type` 的 CHECK 不含 `resource`
+ * （建表 `0022_memory_model.sql:74-85`，重建 `0027_conversations.sql:101-118`），
+ * 而 `memorySourceRef` 接受 `resource:` 前缀（本文件第 15 行）。写入时会撞 CHECK，
+ * 且发生在事务内 → 一句 SQLite 约束错误 → 500，既不可归因也无法提示。
+ * 本轮不改表：在写入前显式拒绝，抛可归因的业务错误（400 + `memory_source_kind_unsupported`）。
+ */
+function assertSourcesSupported(refs: readonly string[]): void {
+  for (const ref of refs) {
+    try {
+      assertMemorySourceKindSupported(ref.slice(0, Math.max(0, ref.indexOf(':'))));
+    } catch (error) {
+      if (error instanceof MemorySourceKindUnsupportedError) {
+        throw new WorkspaceError(400, error.code, {
+          sourceRef: ref,
+          sourceType: error.sourceKind,
+          reason: error.message,
+        });
+      }
+      throw error;
+    }
+  }
+}
 
 function writeSources(memoryId: string, refs: string[], now: number): void {
   const insert = sqlite.prepare(`INSERT OR IGNORE INTO memory_sources
@@ -220,8 +316,19 @@ function checkTopicScope(scope: 'global' | 'topic', topicId: string | null | und
 }
 
 export function createMemory(input: z.infer<typeof memoryCreate>) {
+  // R-02：来源类型不被 memory_sources 支持时，写入前就拒绝（不要等到 INSERT 撞 CHECK 才 500）。
+  assertSourcesSupported([input.sourceRef, ...(input.extraSourceRefs ?? [])]);
   return sqlite.transaction(() => {
     getNode(input.sourceRef);
+    // §04：用户自己明确提供的个人信息允许保存，但敏感类目必须能被界面如实标注。
+    const review = reviewMemoryWrite({
+      content: input.content, title: input.title ?? null, sourceType: 'user',
+    });
+    if (!review.allowed) {
+      throw new WorkspaceError(400, review.code ?? 'memory_write_blocked', {
+        reason: review.reason, categories: review.sensitivity.categories,
+      });
+    }
     checkTopicScope(input.scope ?? 'global', input.topicId ?? null);
     const refs = [...new Set([input.sourceRef, ...(input.extraSourceRefs ?? [])])];
     const id = randomUUID();
@@ -245,14 +352,19 @@ export function createMemory(input: z.infer<typeof memoryCreate>) {
 export const memoryCandidateCreate = z.strictObject({
   kind: memoryKind,
   content: text(2000),
-  sourceRef: nodeRef,
+  sourceRef: memorySourceRef,
   title: z.string().trim().max(160).optional(),
   scope: memoryScope.optional(),
   topicId: resourceId.optional(),
   validUntil: timeMs.optional(),
-  extraSourceRefs: z.array(nodeRef).max(8).optional(),
+  extraSourceRefs: z.array(memorySourceRef).max(8).optional(),
   /** 提取依据：为什么认为这条值得记住。 */
   basis: z.string().trim().max(1000).optional(),
+  /**
+   * 用户本轮是否明确自述过这件事。
+   * 只有 true 时，涉及敏感类目的候选才允许写入（否则按「AI 推断的敏感结论」拒绝）。
+   */
+  userStated: z.boolean().optional(),
 });
 
 export type CandidateOutcome = {
@@ -264,8 +376,21 @@ export type CandidateOutcome = {
 };
 
 export function createMemoryCandidate(input: z.infer<typeof memoryCandidateCreate>): CandidateOutcome {
+  // R-02：同上——resource 类型来源在事务内必然违反 CHECK，这里前置拒绝并给业务错误码。
+  assertSourcesSupported([input.sourceRef, ...(input.extraSourceRefs ?? [])]);
   return sqlite.transaction(() => {
     getNode(input.sourceRef);
+    // §04 红线：不得把 AI 从普通聊天里推断出的敏感身份/心理状态/人格结论写进正式记忆。
+    // 这里直接拒绝，并给出可读原因——不静默丢弃，也不假装没看见。
+    const review = reviewMemoryWrite({
+      content: input.content, title: input.title ?? null,
+      sourceType: 'ai_extracted', userStated: input.userStated === true,
+    });
+    if (!review.allowed) {
+      throw new WorkspaceError(400, review.code ?? 'memory_write_blocked', {
+        reason: review.reason, categories: review.sensitivity.categories,
+      });
+    }
     const scope = input.scope ?? 'global';
     const topicId = input.topicId ?? null;
     checkTopicScope(scope, topicId);
@@ -370,6 +495,14 @@ export function editMemory(id: string, input: z.infer<typeof memoryEdit>) {
         Date.now(), id,
       );
     if (input.sourceRef) writeSources(id, [input.sourceRef], Date.now());
+    // 用户改主意时保留历史：旧记忆变 superseded 并指向新记忆，而不是被就地覆盖。
+    for (const oldId of input.supersedes ?? []) {
+      if (oldId === id) continue;
+      const old = memoryRow(oldId);
+      if (old.status === 'superseded') continue;
+      sqlite.prepare(`UPDATE memories SET status = 'superseded', enabled = 0, supersedes_id = ?,
+          revision = revision + 1, updated_at = ? WHERE id = ?`).run(id, Date.now(), oldId);
+    }
     return getMemory(id);
   }).immediate();
 }

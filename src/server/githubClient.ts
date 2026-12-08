@@ -1,4 +1,5 @@
 import { GITHUB_API_BASE } from './githubSettings';
+import { authorizeOutbound } from '../core/networkPolicy';
 
 export type GithubErrorCode =
   | 'rate_limited'
@@ -213,6 +214,16 @@ async function githubRequest<T>(
         'X-GitHub-Api-Version': '2022-11-28',
       };
       if (token) headers.Authorization = `Bearer ${token}`;
+      // DESKTOP-002 §6：GitHub 出站必须过统一策略闸。
+      // 此前这里是**裸 fetch**，不经过 `createGuardedFetch`，因此绕过了离线总闸与等级策略。
+      // 联网研究属于 L3，桌面默认未授权 → 在真正发请求之前就 fail closed。
+      const decision = authorizeOutbound({ url, capability: 'research' });
+      if (!decision.allowed) {
+        throw new GithubApiError('forbidden', '联网研究能力尚未获得授权，已阻止 GitHub 请求。', {
+          status: null,
+          detail: decision.detail,
+        });
+      }
       const response = await fetch(url, {
         method: 'GET',
         headers,

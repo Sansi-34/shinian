@@ -1,14 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { lookup } from 'node:dns/promises';
 import { APICallError } from 'ai';
 import { eq } from 'drizzle-orm';
-import { db } from '../db/db';
+import { db, getKeyProvider, masterKeyFile } from '../db/db';
+import { getRuntimeMode } from '../core/runtimeState';
+import { authorizeOutbound, type NetworkCapability } from '../core/networkPolicy';
 import { aiSettings, type AiSettings } from '../db/schema';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const AI_SETTINGS_ID = 'default';
 export const MAX_CAPTURE_CHARS = 4000;
@@ -36,7 +35,13 @@ export type AiErrorCode =
   | 'generation_in_progress'
   | 'too_many_generations'
   | 'suggestion_expired'
-  | 'not_adoptable';
+  | 'not_adoptable'
+  // DESKTOP-001A 新增（§3.4）：桌面离线模式下试图使用非回环 baseURL。
+  // **新增错误码，未替换任何既有错误码**；只在 runtimeMode==='desktop' 且 offlineOnly 时产生。
+  | 'desktop_offline_remote_blocked'
+  // DESKTOP-002 §6 新增：该联网等级（L2/L3）尚未获得用户授权。
+  // **新增错误码，未替换任何既有错误码**；只在 desktop 策略收紧时产生。
+  | 'network_level_not_granted';
 
 const ERROR_MESSAGES: Record<AiErrorCode, string> = {
   unreachable: '地址不可达',
@@ -57,6 +62,8 @@ const ERROR_MESSAGES: Record<AiErrorCode, string> = {
   too_many_generations: '生成任务过多',
   suggestion_expired: '建议已过期',
   not_adoptable: '该建议不能直接采用',
+  desktop_offline_remote_blocked: '桌面离线模式已阻止远程地址',
+  network_level_not_granted: '该联网能力尚未获得授权',
 };
 
 export function errorMessageForCode(code: AiErrorCode): string {
@@ -77,19 +84,65 @@ export class AiError extends Error {
 
 // ---------- 主密钥 ----------
 
+/**
+ * 直接消费 db.ts 在启动前已规范化并校验的确定绝对路径；
+ * 不再重新读取或 trim process.env，也不得回退仓库默认路径。
+ */
 export function resolveMasterKeyPath(): string {
-  const override = process.env.SHINIAN_MASTER_KEY_FILE;
-  if (override && override.trim()) return path.resolve(override.trim());
-  return path.resolve(__dirname, '../../db/master.key');
+  return masterKeyFile;
 }
 
 export function getMasterKeyStatus(): { path: string; exists: boolean } {
+  // 桌面模式：主密钥由 Electron 主进程经私有 IPC 注入内存，磁盘上不存在密钥文件。
+  // 这里只回报一个固定占位标记（非敏感），不暴露任何密钥内容。
+  if (getKeyProvider()) return { path: '[injected:key-provider]', exists: true };
   const keyPath = resolveMasterKeyPath();
   return { path: keyPath, exists: fs.existsSync(keyPath) };
 }
 
-/** 首次需要加密时自动生成 32 字节主密钥（64 位小写 hex）。 */
+/**
+ * 统一主密钥取值点（DESKTOP-001A §3.4）。
+ *
+ * 优先级：`getKeyProvider()`（桌面：主进程 `safeStorage` 解封后经私有 IPC 注入的内存 32B 密钥）
+ * → 否则回落 `masterKeyFile` 文件读取（**Web 现行为，逐字节一致**）。
+ *
+ * 安全：返回值只允许交给 AES-GCM，不得持久化、不得写日志、不得进入错误信息或 API 响应。
+ * 使用者：`ensureMasterKey()`（本文件）、`encryptSecret` / `decryptSecret`，
+ * 并因此覆盖 `githubSettings.ts`、`mcpClient.ts`、`toolExecutor` 等全部加解密调用链。
+ * 状态：UNVERIFIED — 本轮仅源码与静态检查（桌面注入路径未真实运行）。
+ */
+export function getMasterKeyBuffer(): Buffer {
+  const provider = getKeyProvider();
+  if (provider) {
+    const key = provider.getMasterKey();
+    if (!Buffer.isBuffer(key) || key.length !== 32) {
+      // 绝不把密钥内容拼进错误信息。
+      throw new Error('注入的主密钥无效：必须提供 32 字节 Buffer（内容不予记录）。');
+    }
+    return key;
+  }
+  // DESKTOP-001A 收紧（Vault 契约 §5.1 / 第 [7] 层「主密钥永无明文落盘」）：
+  // 桌面模式一律不得回落到 `ensureMasterKeyFromFile()`。该回落分支在文件缺失时会
+  // **新建**一个明文 32 字节主密钥（`fs.writeFileSync(..., flag:'wx', mode:0o600)`），
+  // 而桌面模式下 `masterKeyFile` 并未随 Vault 路径注入，落点会是仓库默认 `db/master.key`。
+  // 这是纵深防御：正常路径已由 `createApp()` 与 `desktopCoreEntry` 在装配期拒绝，
+  // 此处确保任何遗漏的调用点也不会把明文主密钥写进正式数据目录或 Vault。
+  // Web 模式（`getRuntimeMode() === 'web' | null`）行为逐字节不变。
+  if (getRuntimeMode() === 'desktop') {
+    throw new Error(
+      '桌面模式缺少 KeyProvider 注入：拒绝回落主密钥文件'
+        + '（Vault 契约 §5.1 禁止主密钥明文落盘）。请由 SHELL 经私有 IPC 注入内存主密钥。',
+    );
+  }
+  return ensureMasterKeyFromFile();
+}
+
+/** 首次需要加密时自动生成 32 字节主密钥（64 位小写 hex）。无 KeyProvider 时的 Web 行为。 */
 export function ensureMasterKey(): Buffer {
+  return getMasterKeyBuffer();
+}
+
+function ensureMasterKeyFromFile(): Buffer {
   const keyPath = resolveMasterKeyPath();
   if (fs.existsSync(keyPath)) {
     if (process.platform !== 'win32') {
@@ -113,8 +166,10 @@ export function ensureMasterKey(): Buffer {
         // 忽略：部分文件系统不支持 chmod
       }
     }
-  } catch (err: any) {
-    if (err?.code !== 'EEXIST') throw err;
+  } catch (err: unknown) {
+    // 不用 `any`：主密钥写盘分支必须保持类型可检查（core-audit MINOR）。
+    const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code !== 'EEXIST') throw err;
   }
   return readMasterKey(keyPath);
 }
@@ -268,7 +323,12 @@ export function validateAndNormalizeBaseUrl(
   if (pathname.endsWith(completionsSuffix)) {
     pathname = pathname.slice(0, -completionsSuffix.length).replace(/\/+$/, '');
   }
-  if (!pathname.endsWith('/v1')) pathname += '/v1';
+  // 仅当用户只填了根域名（无明确路径，如 https://api.deepseek.com 或 http://127.0.0.1:11434）时，
+  // 才自动补齐 `/v1`；若用户已明确填写版本或代理路径（如 `/v1`、`/api/v3`、`/api/paas/v4`、`/v1beta/openai`），
+  // 原样保留，避免破坏智谱/火山/Gemini/自定义中转站地址。
+  if (pathname === '' || pathname === '/') {
+    pathname = '/v1';
+  }
   pathname = pathname.replace(/\/{2,}/g, '/');
   if (!pathname.startsWith('/')) pathname = `/${pathname}`;
 
@@ -334,7 +394,8 @@ async function assertRequestUrlAllowed(rawUrl: string, allowLocal: boolean): Pro
  * 带策略的 fetch：redirect manual（任何 3xx 直接失败）、DNS 私网检查。
  * 所有模型请求都必须走这里。
  */
-export function createGuardedFetch(options: { allowLocal: boolean }): typeof fetch {
+export function createGuardedFetch(options: { allowLocal: boolean; capability?: NetworkCapability }): typeof fetch {
+  const capability: NetworkCapability = options.capability ?? 'remote-model';
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl =
       typeof input === 'string'
@@ -343,6 +404,27 @@ export function createGuardedFetch(options: { allowLocal: boolean }): typeof fet
           ? input.toString()
           : (input as Request).url;
     await assertRequestUrlAllowed(rawUrl, options.allowLocal);
+    // DESKTOP-002 §6：统一出站判定（L0–L3）。
+    // `authorizeOutbound()` 是全局唯一策略入口，本处是它在 HTTP 层的唯一接入点，
+    // 因此覆盖 aiProvider / aiRoutes / searchProviders / mcpClient / resourceService 全部通道。
+    // 判定失败统一映射为既有错误码，保持前端文案与既有错误优先级不变：
+    //   · 离线且非回环 → `desktop_offline_remote_blocked`（沿用 DESKTOP-001A 的码）
+    //   · 等级未授权   → `network_level_not_granted`（本轮新增，不替换任何既有码）
+    const decision = authorizeOutbound({ url: rawUrl, capability });
+    if (!decision.allowed) {
+      if (decision.code === 'desktop_offline_remote_blocked') {
+        throw new AiError(
+          'desktop_offline_remote_blocked',
+          '桌面离线模式已阻止远程地址',
+          decision.detail
+        );
+      }
+      throw new AiError(
+        'network_level_not_granted',
+        '该联网能力尚未获得授权',
+        decision.detail
+      );
+    }
     const response = await fetch(rawUrl, { ...init, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       throw new AiError(
@@ -691,6 +773,166 @@ export async function saveAiSettings(input: SaveAiSettingsInput): Promise<SaveAi
 
 export async function deleteAiSettings(): Promise<void> {
   await db.delete(aiSettings).where(eq(aiSettings.id, AI_SETTINGS_ID));
+}
+
+export interface DiscoveredModelItem {
+  readonly id: string;
+  readonly name?: string;
+}
+
+export type DiscoverModelsResult =
+  | {
+      readonly ok: true;
+      readonly baseUrl: string;
+      readonly models: DiscoveredModelItem[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly baseUrl?: string;
+    };
+
+function extractModelItemsFromPayload(body: unknown): DiscoveredModelItem[] {
+  const rawList: unknown[] = Array.isArray(body)
+    ? body
+    : body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data)
+      ? ((body as { data: unknown[] }).data)
+      : body && typeof body === 'object' && Array.isArray((body as { models?: unknown }).models)
+        ? ((body as { models: unknown[] }).models)
+        : [];
+  const seen = new Set<string>();
+  const items: DiscoveredModelItem[] = [];
+  for (const entry of rawList) {
+    if (typeof entry === 'string') {
+      const id = entry.trim().replace(/^models\//, '');
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        items.push({ id });
+      }
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' ? rec.id : typeof rec.name === 'string' ? rec.name : '';
+    const id = rawId.trim().replace(/^models\//, '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const displayName = typeof rec.display_name === 'string' && rec.display_name.trim()
+      ? rec.display_name.trim()
+      : typeof rec.name === 'string' && rec.name.trim() && rec.name.trim() !== id
+        ? rec.name.trim()
+        : undefined;
+    items.push(displayName ? { id, name: displayName } : { id });
+  }
+  items.sort((a, b) => a.id.localeCompare(b.id));
+  return items;
+}
+
+/**
+ * 参照常见多服务商兼容协议实现：保存前即可通过 `${baseUrl}/models` 自动拉取可用模型列表。
+ * 密钥优先取表单传入，留空时自动尝试复用已加密保存的密钥；所有错误信息严格脱敏。
+ */
+export async function discoverModelsFromEndpoint(input: {
+  baseUrl?: unknown;
+  apiKey?: unknown;
+  allowLocal?: unknown;
+}): Promise<DiscoverModelsResult> {
+  const allowLocal = input.allowLocal === true;
+  const urlResult = validateAndNormalizeBaseUrl(input.baseUrl, allowLocal);
+  if (!urlResult.ok) {
+    return { ok: false, code: urlResult.code, message: urlResult.message };
+  }
+
+  let apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+  if (!apiKey) {
+    const existing = await getSettingsRow();
+    if (existing?.apiKeyCiphertext) {
+      try {
+        apiKey = decryptApiKey(existing.apiKeyCiphertext);
+      } catch {
+        apiKey = '';
+      }
+    }
+  }
+
+  const isLocalTarget = isPrivateHost(urlResult.hostname);
+  if (!apiKey && !isLocalTarget) {
+    return {
+      ok: false,
+      code: 'api_key_required',
+      baseUrl: urlResult.baseUrl,
+      message: '尚未填写 API Key，请先填写 API Key 再获取模型列表。',
+    };
+  }
+
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  try {
+    const guardedFetch = createGuardedFetch({ allowLocal, capability: 'remote-model' });
+    const res = await guardedFetch(`${urlResult.baseUrl}/models`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
+    const text = redactSecrets(await res.text().catch(() => ''), apiKey ? [apiKey] : []);
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        code: 'auth',
+        baseUrl: urlResult.baseUrl,
+        message: `接口拒绝了当前 API Key（HTTP ${res.status}），请检查密钥是否有效或余额是否充足。`,
+      };
+    }
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return {
+        ok: false,
+        code: 'models_not_supported',
+        baseUrl: urlResult.baseUrl,
+        message: `该接口未提供模型列表（HTTP ${res.status}），请直接手动输入 Model ID。`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: 'upstream_error',
+        baseUrl: urlResult.baseUrl,
+        message: `获取模型列表失败（HTTP ${res.status}）${text ? `：${text.slice(0, 180)}` : ''}`,
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return {
+        ok: false,
+        code: 'invalid_response',
+        baseUrl: urlResult.baseUrl,
+        message: '接口返回的不是合法模型列表 JSON，请检查 Base URL（例如是否需要包含 /v1）。',
+      };
+    }
+    const models = extractModelItemsFromPayload(parsed);
+    if (models.length === 0) {
+      return {
+        ok: false,
+        code: 'empty_models',
+        baseUrl: urlResult.baseUrl,
+        message: '接口已连通但未返回模型列表，请直接手动输入 Model ID。',
+      };
+    }
+    return { ok: true, baseUrl: urlResult.baseUrl, models };
+  } catch (err) {
+    const classified = classifyError(err, apiKey ? [apiKey] : []);
+    return {
+      ok: false,
+      code: classified.code,
+      baseUrl: urlResult.baseUrl,
+      message: `${errorMessageForCode(classified.code)}：${classified.detail}`,
+    };
+  }
 }
 
 export async function recordTestResult(

@@ -93,7 +93,7 @@ export const githubProvider: SearchProvider = {
   available: () => true,
   unavailableReason: () => null,
   async search(query, { limit, signal }) {
-    const guarded = createGuardedFetch({ allowLocal: false });
+    const guarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
     // GitHub 对中文自然问句几乎不返回结果，先降级为关键词查询（§5 查询参数转换）。
     const terms = extractTerms(query);
     const adapted = (terms.length > 0 ? terms.slice(0, 4).join(' ') : query).trim();
@@ -142,7 +142,7 @@ export const academicProvider: SearchProvider = {
   available: () => true,
   unavailableReason: () => null,
   async search(query, { limit, signal }) {
-    const guarded = createGuardedFetch({ allowLocal: false });
+    const guarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
     const url = `https://api.crossref.org/works?query=${encodeURIComponent(query)}&rows=${Math.min(limit, 8)}&select=DOI,title,author,issued,URL,abstract,container-title`;
     const response = await guarded(url, {
       headers: { accept: 'application/json', 'user-agent': 'shinian-research (mailto:noreply@example.com)' },
@@ -199,7 +199,7 @@ export const webProvider: SearchProvider = {
     : '未配置外部网页检索服务（SHINIAN_WEB_SEARCH_URL），该能力在本部署中不可用'),
   async search(query, { limit, signal }) {
     if (!webEndpoint()) throw new Error('search_unavailable');
-    const guarded = createGuardedFetch({ allowLocal: false });
+    const guarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
     const response = await guarded(webEndpoint(), {
       method: 'POST',
       headers: {
