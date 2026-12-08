@@ -27,7 +27,7 @@
 | AI 设置 | `/settings/ai` | OpenAI 兼容 Chat Completions，首页辅助对话提供 SSE |
 | 规划 | `/api/plans` | 手动计划、版本历史、AI 草案、明确确认 |
 | 个人记忆与知识关系 | `/api/memories`、`/api/knowledge-relations` | 可追溯来源，记忆可禁用，AI 关联待用户确认 |
-| 导出与备份 | 设置页、`scripts/` | JSON 导出 `schemaVersion: 8`，SQLite 备份支持恢复 |
+| 导出与备份 | 设置页、`scripts/` | JSON 导出 `schemaVersion: 8`；SQLite 完整备份/恢复**要求先停机冻结写入**，见「备份与恢复（正式口径）」 |
 
 ## AI 的边界
 
@@ -109,11 +109,41 @@ npm run test:review      # review / links / ask / topics / export / backup
 npm run test:e2e         # 浏览器 E2E（需本机 Chrome，puppeteer-core）
 npm run test:all         # 顺序跑完所有 python 用例
 npm run verify           # 主库启动核对
-npm run backup           # 整库备份到 backups/
-npm run backup:all       # 控制库 + 全部租户库成套备份（含 manifest 与校验和）
+npm run backup           # 整库备份到 backups/（旧单库口径，不含控制库与附件）
+npm run backup:all       # 控制库 + 全部租户库成套备份（含 manifest、附件与校验和）；正式灾备用 --offline
+npm run test:backup      # 备份/恢复演练 319 项（旧单库 178 + 全量包 141：停机清单字段、在线拒绝、路径越界）
+npm run test:export      # JSON 导出 92 项（唯一临时根 + 显式控制库/资料目录/测试密钥）
 ```
 
+备份/导出验收脚本都在系统临时目录下新建唯一根，并把控制库、业务库、资料目录、备份/恢复目录与测试密钥
+显式传入；路径解析后越界或回退到仓库 `db/`、`backups/` 会立即失败（见「备份与恢复（正式口径）」）。
+
 浏览器验证仅在本机 Chrome 无头模式 1280×900 与 390×844 两个视口完成；未在真实手机、Firefox、Safari 上验证。
+
+## 备份与恢复（正式口径）
+
+完整说明见 [docs/backup-restore.md](docs/backup-restore.md)。要点：
+
+- **正式支持范围：停止应用服务及其后台写入（或等价的全局写入冻结）后，才执行完整备份。**
+  未冻结的在线备份**不承诺**「控制库与业务库落在同一个恢复点」。
+  控制库与业务库是两次独立 SQLite 快照，没有跨库事务；在线备份有可能产生跨数据库混合时点。
+- **不得把未冻结的在线备份承诺为同一恢复点。** 备份清单 `consistency.status` 如实标注：
+  `stop-the-world-verified`（声明停机且全程未观察到写入）/ `mixed-point-in-time-possible`（未声明冻结）/
+  `mixed-point-in-time-observed`（窗口内确实观察到写入）；`sameRestorePointGuaranteed` 只在第一种情况为 `true`。
+- **「文件完整性」≠「跨数据库一致性」。** 前者（`integrity_check`、逐文件 `sha256`、附件哈希与
+  业务库 `content_hash` 对齐）由备份清单保证；后者只有停机冻结后才成立，恢复端也不会把它补回来。
+- **`backup-all.mjs` 会拒绝不安全操作**：用只读探针（`PRAGMA data_version` 变化 + `-wal` 增长）检测运行中的写入者，
+  默认模式或 `--offline` 下检测到写入即退出码 2、不创建备份目录；确需在线快照必须显式 `--online`。
+  声明停机不会被这一限制拖累：停机后 `--offline` 备份仍是正常退出码 0。
+- **主密钥必须独立保管**：默认**不**进备份包（只记指纹 `mk1:`）。密钥与密文放在一起等于没加密；
+  恢复时用 `--master-key-file` 提供同一把钥匙，脚本校验指纹并实际解密一条凭据。
+- **旧格式备份的限制**：旧单库 `.sqlite` 备份没有控制库、没有附件原件；旧 `manifestFormat=1` 多库目录备份
+  同样**缺附件**。新恢复 CLI 直接拒绝旧格式，旧包只能按原停机数据库口径处理，并依赖另行保留的附件与密钥。
+- 官方流程：`node scripts/backup-all.mjs --offline …` → `node scripts/restore-backup.mjs --bundle … --target …`。
+  语法检查请用 `node --check scripts/backup-all.mjs`（不要用 `node -e "import(...)"`，那会让 CLI 在没有参数时真跑起来）。
+- 备份/导出的验收脚本一律在 `tempfile.mkdtemp()` 建的**本次唯一临时根**内跑，显式指定控制库、业务库、
+  资料目录、备份目录、恢复目录与测试密钥；测试模式下任何路径经 `realpath`（含符号链接与 Windows 目录联接）
+  后越界、或指向仓库默认 `db/`、`backups/`，都会立即失败且不写入。
 
 ## 已知边界
 
