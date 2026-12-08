@@ -1,0 +1,102 @@
+# 拾念 SHINIAN · 开源自动质量门禁工作流
+#
+# 说明：
+# - 覆盖三端严格类型检查（Client + Desktop + Core）、全量 340+ 项单元与安全门禁测试、
+#   候选构建（含 Vite 拆包 + Core ESM 转换 + verifyCoreBuild 指纹校验）与白名单清单校验；
+# - 最小权限（contents: read）、零仓库密钥引用，所有动态测试均在隔离临时目录运行；
+# - 与 `.github/workflows/infra-002-isolation.yml`（人工开关容器隔离工作流）职责独立，互不干扰。
+
+name: CI Quality Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate-linux:
+    name: Linux · Typecheck, Unit Tests & Candidate Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all targets (Client + Desktop + Core)
+        run: npm run typecheck:all
+
+      - name: Run full unit & security gate test suites
+        run: npm run test:unit
+
+      - name: Build release candidate & verify Core ESM manifest
+        run: npm run build:release-candidate
+
+      - name: Verify CI source snapshot whitelist consistency
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          python -B scripts/ci/candidate_manifest.py --root . --whitelist ci/source-snapshot-whitelist.json --write "$TMP_DIR/manifest.json"
+          python -B scripts/ci/candidate_manifest.py --root . --whitelist ci/source-snapshot-whitelist.json --verify "$TMP_DIR/manifest.json"
+          rm -rf "$TMP_DIR"
+
+  desktop-gate-windows:
+    name: Windows · Desktop Vault, Backup/Recovery & Stage 4
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all targets (Client + Desktop + Core)
+        run: npm run typecheck:all
+
+      - name: Run Windows desktop lifecycle & backup/recovery suite (boot003d)
+        run: npm run test:boot003d
+
+      - name: Run Stage 4 export & onboarding sample suite
+        run: npm run test:stage4
+
+      - name: Build release candidate & verify Core ESM manifest
+        run: npm run build:release-candidate

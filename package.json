@@ -1,7 +1,13 @@
 {
   "name": "shinian",
   "version": "0.1.0",
-  "description": "拾念 SHINIAN v0.1 手动闭环 + AI 帮我试一步 + 参考旧经验 + 动态展示栏",
+  "description": "拾念 SHINIAN — Local-first 开源 AI 个人成长桌面软件（念头 → 实践 → 经验 → 成长日记 → 伙伴复盘）",
+  "license": "MIT",
+  "homepage": "https://github.com/Sansi-34/shinian",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sansi-34/shinian.git"
+  },
   "private": true,
   "type": "module",
   "main": "desktop/dist/main.js",
@@ -69,9 +75,11 @@
     "pack:desktop": "npm run build:desktop && electron-builder --win --x64",
     "clean:outputs": "node desktop/tools/cleanCoreOut.mjs --all",
     "build:release-candidate": "npm run clean:outputs && npm run build:core && npm run build && tsc -p desktop/tsconfig.json && node desktop/tools/verifyCoreBuild.mjs --out dist/core",
+    "test:memory001": "node --import tsx --experimental-test-module-mocks --test tests/memory001/*.test.ts",
     "test:boot003d": "node --import tsx --experimental-test-module-mocks --test tests/boot003d/*.test.ts",
     "test:diary": "node --import tsx --test tests/diary001/*.test.ts",
-    "test:stage4": "node --import tsx --test tests/stage4/*.test.ts"
+    "test:stage4": "node --import tsx --test tests/stage4/*.test.ts",
+    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.90",

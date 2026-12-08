@@ -23,6 +23,19 @@
 - **老 Vault 受控增量迁移与免向导开箱即用启动**
   - 在保持默认拒绝静默迁移（`allowPendingMigrations: false`）的前提下，桌面主进程检测到新版本前向 SQL 迁移时自动触发 `desktop/migrationGate.ts` 留存 `pre-migration-*` SHA-256 快照后再放行受控增量升级。
   - 移除首次启动强制工作空间选择向导，默认按一体式目录开箱即用；新增端到端测试 `tests/boot003d/controlledMigration.test.ts`（5/5 通过）。
+- **全库 Markdown Vault 一键导出（ZIP）**
+  - 新增 `src/server/markdownVaultExport.ts` 与 `GET /api/export/markdown-vault`，同步只读事务收集 9 大类用户纯文本资产（`01-念头/` 至 `09-伙伴对话/`），生成带 YAML frontmatter、相对双链、`README.md` 与逐文件 SHA-256 `manifest.json` 的标准 Markdown 目录树 ZIP（内建 5,000 文件 / 50 MiB 护栏）。
+  - 严格排除主密钥、`ai_settings` 凭据密文与二进制附件，严格遵循成长日记与经验已删来源零复活原则；「设置 → 数据导入导出」同步接入一键下载。
+- **新手首次进入引导 + 可一键彻底清除的体验样本闭环**
+  - 新增 `src/server/sampleSeedService.ts` 与 `GET / POST / DELETE /api/workspace/sample-seed`；绝不静默向空库写入假数据，仅在用户主动触发后幂等安装隔离前缀 `sample_v1_*` 贯通全链路样本（长期记忆严格为未激活 `candidate` 态，日记自动避让已有日期）。
+  - 新增首页空态引导组件 `OnboardingGuideCard.tsx` 与设置页工作空间快捷控制条，支持随时一键精确清除全部体验样本且绝不误删用户真实记录。
+  - 新增阶段四专项测试 `tests/stage4/exportAndSample.test.ts`（7/7 通过）。
+
+### 性能优化
+
+- **前端路由级按需拆包与重依赖隔离**
+  - `src/client/App.tsx` 30+ 路由页面全面切换为 `React.lazy` + `<Suspense>`；`vite.config.ts` 新增 `manualChunks` 将 `cytoscape` 知识图谱引擎拆入独立 `vendor-graph`（576.01 kB），React 核心生态拆入 `vendor-react`（470.59 kB）。
+  - 主入口 `index.js` 由 `2,959.90 kB`（gzip `800.20 kB`）缩减至 `193.70 kB`（gzip `50.82 kB`，下降 **93.5%**）；首页首屏核心 JS 合计降至 `925.63 kB`（gzip `261.22 kB`，下降 **68.7%**）。
 
 ### 安全加固
 
@@ -37,6 +50,7 @@
 - **桌面打包与工程卫生整理**
   - 将桌面图标迁入受 Git 跟踪的 `build-resources/icon.ico` 与 `build-resources/icon.png`；打包配置剔除开发期 `tsx`/`esbuild` 依赖减小包体。
   - 在生产构建中用 `import.meta.env.DEV` 隔离内部组件预览路由 `/kit` 与 `/prototype/co-planning`。
-  - 更新 `ci/source-snapshot-whitelist.json` 与 `scripts/ci/candidate_manifest.py`，纳入 `desktop/**`、`tests/**`、`build-resources/**`、`tsconfig.core.json`、`electron-builder.yml`、`CHANGELOG.md`，并严格排除 `desktop/dist/**` 与 `release/**`。
+  - 更新 `ci/source-snapshot-whitelist.json` 与 `scripts/ci/candidate_manifest.py`，纳入 `desktop/**`、`tests/**`、`build-resources/**`、`tsconfig.core.json`、`electron-builder.yml`、`CHANGELOG.md`、`LICENSE`，并严格排除 `desktop/dist/**` 与 `release/**`。
+  - 补齐根目录标准 MIT `LICENSE` 与 GitHub Actions 自动质量门禁工作流 `.github/workflows/ci.yml`（Linux + Windows 双平台自动执行 `typecheck:all`、340 项 `test:unit`、`build:release-candidate` 与白名单自检），并新增 `package.json` 统一脚本 `npm run test:unit`。
   - 修复 `package.json` 历史描述乱码，并为含中文的 PowerShell 验收脚本补齐 UTF-8 BOM，全仓文本文件编码复扫 0 乱码。
-  - 同步对齐 `docs/DESKTOP-003-CONTRACT.md`、`src/core/runtimeConfig.ts`、`src/core/networkPolicy.ts`、`desktop/coreRunner.ts` 与 `README.md` 中的安全与联网口径。
+  - 同步对齐 `docs/DESKTOP-003-CONTRACT.md`、`src/core/runtimeConfig.ts`、`src/core/networkPolicy.ts`、`desktop/coreRunner.ts`、`docs/RELEASE-SMOKE-CHECKLIST.md` 与 `README.md` 中的安全、导出与联网口径。

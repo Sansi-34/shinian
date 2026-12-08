@@ -4,7 +4,7 @@
 >
 > 一款 **Local-first、开源** 的 AI 个人成长桌面软件（Electron 45 + React 19 + Fastify 5 + SQLite/Drizzle），同时完整保留自部署 Web 运行形态。
 
-- [更新日志（CHANGELOG）](CHANGELOG.md)
+- [更新日志（CHANGELOG）](CHANGELOG.md) · [开源协议（MIT）](LICENSE)
 - [真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md)
 - [产品愿景](docs/SHINIAN-PRODUCT-VISION.md) · [Local-first 架构](docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md) · [工作区 API 契约](docs/workspace-api-contract.md) · [灾备正式口径](docs/backup-restore.md)
 
@@ -34,6 +34,9 @@
 | **停机一致灾备与一键恢复** | 设置 → 备份与恢复 | **开发态与打包版统一内置**纯 Node 停机引擎：停 Core 确认退出（保留排他锁）→ 备份库/元数据/全量附件 + 逐文件 SHA-256 → 恢复前自动留存 `pre-restore-*` 安全点 + 失败自动回滚 |
 | **恢复密钥（换机/重装）** | 设置 → 备份与恢复 | 基于 `scrypt`（`N=32768, r=8, p=1`）+ `AES-256-GCM` + `vaultId` AAD 加密导出主密钥信封，支持高熵口令生成、本机重封与换机导入 |
 | **老 Vault 受控增量升级** | 桌面启动自动触发 | 普通启动默认拒绝未知迁移；检测到新版本前向 SQL 迁移时自动留存 `pre-migration-*` SHA-256 快照后再受控应用增量迁移 |
+| **全库 Markdown Vault 导出** | 设置 → 数据导入导出 | 一键导出全部 9 类用户纯文本资产为标准 Markdown 文件夹树 ZIP（含 YAML frontmatter、相对双链与逐文件 SHA-256 `manifest.json`），零凭据泄露、已删来源零复活 |
+| **新手引导与可清除体验样本** | 首页空态 / 设置 → 工作空间 | 绝不静默污染空库；用户按需一键加载贯通全链路的 `sample_v1_*` 体验样本（记忆严格未激活、日记避让已有日期），随时一键彻底清除且绝不误删用户记录 |
+| **首屏按需拆包加速** | 全局路由 | 30+ 页面全面 `React.lazy` 按需加载并隔离 Cytoscape 图谱引擎（`vendor-graph`），主入口包体积下降 93.5%（`2.96 MB → 193.7 kB`） |
 
 ---
 
@@ -113,11 +116,13 @@ src/client/       React 19 前端应用（桌面双模式壳层、AI 伙伴、�
 src/server/       Fastify 5 路由与服务（统一出站授权 outboundGuard、日记/记忆/规划/伙伴服务）
 src/db/           Drizzle Schema、数据库打开前门禁（openGuard）与迁移执行器
 drizzle/          SQLite 迁移 SQL（0000..0028 + control-migrations）与预期资源摘要清单
-tests/            Node 自动化单测套件（memory001 / boot003d / diary001）
+tests/            Node 自动化单测套件（memory001 / boot003d / diary001 / stage4）
 scripts/          Python/Node 验收脚本、Web CLI 灾备脚本与远程 CI 源码快照工具
 build-resources/  受 Git 跟踪的桌面打包图标资源（icon.ico / icon.png）
+.github/workflows/ 开源自动质量门禁（ci.yml）与隔离容器候选工作流（infra-002-isolation.yml）
 ci/               远程隔离 CI Dockerfile 与候选源码快照白名单
 docs/             产品愿景、架构文档、API 契约与发版冒烟清单
+LICENSE           MIT 开源许可证
 ```
 
 ---
@@ -128,14 +133,14 @@ docs/             产品愿景、架构文档、API 契约与发版冒烟清单
 # 三端严格类型检查
 npm run typecheck:all
 
-# P0-01 出站安全、调用点零豁免覆盖与记忆生命周期测试（192 项）
-node --import tsx --experimental-test-module-mocks --test tests/memory001/*.test.ts
+# 一键运行全部 340 项单元与安全门禁测试（含以下 4 套）
+npm run test:unit
 
-# 桌面核心生命周期、锁所有权、受控增量迁移、停机灾备与恢复密钥测试（132 项）
-npm run test:boot003d
-
-# 成长日记 0028 迁移、删除清洗触发器与 AI 草稿门禁测试（9 项）
-npm run test:diary
+# 或分套件运行：
+npm run test:memory001  # P0-01 出站安全、调用点零豁免覆盖与记忆生命周期（192 项）
+npm run test:boot003d   # 桌面核心生命周期、锁所有权、受控迁移、停机灾备与恢复密钥（132 项）
+npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器与 AI 草稿门禁（9 项）
+npm run test:stage4     # 全库 Markdown Vault 导出、防泄露/防复活与可清除体验样本（7 项）
 
 # 候选源码全量构建与 Core ESM/指纹自检
 npm run build:release-candidate
@@ -166,5 +171,11 @@ npm run test:export     # JSON 开放导出隔离演练
 - **不做云同步与后台监控**：无云端账号、无静默同步、无屏幕/键盘监控型 Personal Agent。
 - **单人单机模型**：桌面版通过单实例锁 + Vault 排他锁防双写；请勿把活跃 Vault 直接放入云盘自动双向同步目录。
 - **检索机制**：当前为参数化 `LIKE` 子串匹配 + 一跳真实关系扩展，无向量库/embedding 黑盒排序，尚未针对上万条记录做专门性能压测。
-- **开放导出边界**：JSON 导出包含全量文本记录（含成长日记，已清洗已删来源摘录），不含 PDF 原件与主密钥，不替代停机完整灾备。
+- **开放导出边界**：支持全库 Markdown Vault（ZIP，9 大类目录树 + 相对双链 + 逐文件 SHA-256）与全量 JSON 两种纯文本导出（均清洗已删来源摘录、不含二进制原件与主密钥），满足随时“带着纯文本离开”；完整二进制附件与环境状态恢复请使用「停机一致灾备」。
 - **代码签名**：当前安装包为未签名社区预览构建，首次在 Windows 运行可能需要手动确认 SmartScreen 提示。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源；引用的第三方微交互组件与素材归属见 [docs/ui-moments-credits.md](docs/ui-moments-credits.md)。
