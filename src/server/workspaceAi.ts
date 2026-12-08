@@ -11,9 +11,9 @@ import {
 } from './contextEngine';
 import { classifyError, decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { longTermMemoryEnabled } from './workspaceSettings';
-import { resolvePolicy } from './contextPolicy';
+import { resolvePolicy, type Scene } from './contextPolicy';
 import {
-  declareOutbound, grantFor, isMemoryRef, ledgerFrom,
+  declareOutbound, grantFor, grantForScene, isMemoryRef, ledgerFrom,
   type OutboundDeclaration, type OutboundGrant, type OutboundLedger,
 } from './outboundGuard';
 import {
@@ -182,7 +182,7 @@ async function generate<Output>(options: {
         system,
         prompt: serialized,
         declaration: options.outbound.declaration,
-        grant: options.outbound.grant ?? null,
+        grant: options.outbound.grant,
         ledger: options.outbound.ledger ?? null,
       }),
     });
@@ -200,10 +200,10 @@ async function generate<Output>(options: {
   }
 }
 
-/** 一次出站必须自带的授权材料。 */
+/** 一次出站必须自带的服务端授权材料（P0-01 收口：grant 恒必填非空）。 */
 type OutboundRequirement = {
   declaration: OutboundDeclaration;
-  grant?: OutboundGrant | null;
+  grant: OutboundGrant;
   ledger?: OutboundLedger | null;
 };
 
@@ -238,19 +238,25 @@ function refsOf(data: unknown): string[] {
   return [...out];
 }
 
-/** 非个人上下文链路（资料 / 计划草案 / 关系建议 / 记录整理）的声明：永远不含记忆。 */
+/** 非个人上下文链路（资料 / 计划草案 / 关系建议 / 记录整理）的声明与显式授权：永远不含记忆。 */
 function recordDeclaration(
-  channel: string, data: unknown, extra: OutboundDeclaration['sources'] = [],
+  channel: string,
+  scene: Scene,
+  data: unknown,
+  extra: OutboundDeclaration['sources'] = [],
+  topicId?: string | null,
 ): OutboundRequirement {
+  const refs = refsOf(data);
+  const grant = grantForScene({ scene, useMemory: false, topicId: topicId ?? null });
   return {
     declaration: {
       channel,
       sources: ['user_input', 'explicit', ...extra],
-      refs: refsOf(data),
+      refs,
       memoryDerived: false,
     },
-    grant: null,
-    ledger: null,
+    grant,
+    ledger: ledgerFrom({ grant, sentRefs: refs }),
   };
 }
 
@@ -345,7 +351,7 @@ export async function answerWithContext(accountId: string, input: z.infer<typeof
         refs: refsOf({ refs, sources }),
         memoryDerived: refs.some(isMemoryRef) || sources.some((source) => isMemoryRef(source.ref)),
       }),
-      grant: explicitGrant,
+      grant: explicitGrant!,
       ledger: explicitLedger,
     };
   // §E：真实出站来源只有一份账本——`sources.sent` 与 `outbound.sentRefs` 必须同源，
@@ -528,8 +534,8 @@ export async function analyzeResource(
   }
   const result = conversationOutput.parse(await invokeTool(tools.propose, {
     schema: conversationOutput, signal,
-    // 外部资料不是个人记忆：显式声明 sources 只有 resource，永远不含 memory。
-    outbound: recordDeclaration('workspaceAi.analyzeResource', { refs, sources }, ['resource']),
+    // 外部资料不是个人记忆：显式签发 knowledge_explore 无记忆授权，sources 只有 resource。
+    outbound: recordDeclaration('workspaceAi.analyzeResource', 'knowledge_explore', { refs, sources }, ['resource']),
     instruction: [
       '这是外部资料分析。',
       '只依据 sources 里的原文回答，并在 sourceRefs 中引用实际用到的 ref。',
@@ -652,8 +658,14 @@ export async function generatePlanDraft(accountId: string, input: z.infer<typeof
     const sources = invokeTool(tools.context, refs, scope);
     const output = await invokeTool(tools.propose, {
       schema, signal,
-      // 规划草案只读业务实体（主题/计划/用户点选的记录），不读长期记忆。
-      outbound: recordDeclaration('workspaceAi.generatePlanDraft', { refs, sources, target }, ['record', 'topic_state']),
+      // 规划草案只读业务实体（主题/计划/用户点选的记录），显式签发 planning 无记忆授权。
+      outbound: recordDeclaration(
+        'workspaceAi.generatePlanDraft',
+        'planning',
+        { refs, sources, target },
+        ['record', 'topic_state'],
+        topicId,
+      ),
       instruction: PLAN_INSTRUCTION + (input.allowClarify ? CLARIFY_INSTRUCTION : ''),
       data: {
         request: input.prompt,
@@ -700,7 +712,7 @@ export async function suggestRelation(accountId: string, input: z.infer<typeof r
   const schema = relationContent.nullable();
   const output = schema.parse(await invokeTool(tools.propose, {
     schema, signal,
-    outbound: recordDeclaration('workspaceAi.suggestRelation', { refs, sources }),
+    outbound: recordDeclaration('workspaceAi.suggestRelation', 'knowledge_explore', { refs, sources }),
     instruction: '判断从第一个来源到第二个来源是否存在可核对的语义关系。输出 {"type":"related|supports|contradicts|depends_on","basis":"依据，指出不确定性"}。资料不足时输出 null。',
     data: { sources },
   }, scope));
@@ -732,8 +744,8 @@ export async function summarizeRecord<Output>(
   const scope = contextFor(accountId, refs);
   const output = schema.parse(await invokeTool(tools.propose, {
     schema, signal, instruction, data: { source },
-    // 记录整理只发这一条来源本身；它不是记忆，也不许顺带带出任何记忆。
-    outbound: recordDeclaration('workspaceAi.summarizeRecord', { refs, source }),
+    // 记录整理只发这一条来源本身；显式签发 discussion 无记忆授权，绝不带出任何记忆。
+    outbound: recordDeclaration('workspaceAi.summarizeRecord', 'discussion', { refs, source }),
   }, scope));
   try {
     if (fingerprint(getNode(source.ref, excerptLimit)) !== fingerprint(source)) {

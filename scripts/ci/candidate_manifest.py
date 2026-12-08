@@ -41,7 +41,7 @@ MASK64 = "0" * 64
 # 任何深度都必须剪掉的目录（绝不进入候选）
 PRUNE_ANY_DEPTH = {"node_modules", "__pycache__", ".git"}
 # 仅仓库根出现时剪掉的目录（避免无谓遍历真实数据/派生产物）
-PRUNE_AT_ROOT = {"db", "backups", "output", "dist", "recon", ".playwright-cli", "shots"}
+PRUNE_AT_ROOT = {"db", "backups", "output", "dist", "release", "recon", ".playwright-cli", "shots"}
 
 EXIT_OK = 0
 EXIT_MISMATCH = 2

@@ -327,7 +327,7 @@ function assertOfflineTargetAllowed(config: ProviderConfig): void {
   throw new AiError(
     'desktop_offline_remote_blocked',
     '桌面离线模式下已阻止远程模型地址。',
-    '离线门禁：baseURL 不是回环地址（P0-01 未闭合，桌面模式默认锁定离线，仅允许本机地址）。',
+    '离线门禁：当前已启用离线模式（offlineOnly），baseURL 必须是本机回环地址。',
   );
 }
 

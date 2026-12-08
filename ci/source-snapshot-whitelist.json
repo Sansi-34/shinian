@@ -45,11 +45,13 @@
         "package.json",
         "package-lock.json",
         "tsconfig.json",
+        "tsconfig.core.json",
         "vite.config.ts",
         "drizzle.config.ts",
+        "electron-builder.yml",
         "index.html"
       ],
-      "reason": "依赖版本锁、TypeScript/Vite/Drizzle 配置与前端入口。npm ci 只认 package-lock.json，必须随快照进入构建阶段。"
+      "reason": "依赖版本锁、TypeScript/Core/Vite/Drizzle/Electron 打包配置与前端入口。npm ci 与多端构建必须随快照进入构建阶段。"
     },
     {
       "id": "INC-06-public",
@@ -71,6 +73,27 @@
         "README.md"
       ],
       "reason": "项目说明与运行方式，候选可读性所需，纯文本。"
+    },
+    {
+      "id": "INC-09-desktop",
+      "include": [
+        "desktop/**"
+      ],
+      "reason": "Electron 桌面壳层源码、预加载脚本、Vault 生命周期与 desktop/tsconfig.json，属桌面端编译与单测对象。"
+    },
+    {
+      "id": "INC-10-tests",
+      "include": [
+        "tests/**"
+      ],
+      "reason": "TypeScript/Node 专项单测套件（memory001、boot003d、diary001 等），远程 CI 运行回归与安全门禁测试所需。"
+    },
+    {
+      "id": "INC-11-build-resources",
+      "include": [
+        "build-resources/**"
+      ],
+      "reason": "受 Git 跟踪的桌面打包资源（应用图标 icon.ico / icon.png），electron-builder 打包必需。"
     }
   ],
   "denyGlobs": [
@@ -96,7 +119,15 @@
     },
     {
       "glob": "dist/**",
-      "reason": "构建产物。应由构建阶段重新生成，保证可重复构建（reproducible build）。"
+      "reason": "前端与 Core 后端构建产物（含 dist/core）。应由构建阶段重新生成，保证可重复构建（reproducible build）。"
+    },
+    {
+      "glob": "desktop/dist/**",
+      "reason": "Electron 桌面主进程编译产物（tsc -p desktop/tsconfig.json 输出）。应由构建阶段重新生成。"
+    },
+    {
+      "glob": "release/**",
+      "reason": "Electron 安装包与便携版构建产物（大体积二进制），绝不进入源码快照。"
     },
     {
       "glob": ".env*",

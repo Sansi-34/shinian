@@ -6,7 +6,7 @@ import { db, sqlite } from '../db/db';
 import { stageReviews, type StageReview } from '../db/schema';
 import { AiError, classifyError, decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { callModel, extractJsonText, type ModelCallResult, type ProviderConfig } from './aiProvider';
-import { declareOutbound, type OutboundDeclaration } from './outboundGuard';
+import { declareOutbound, grantForScene, ledgerFrom, type OutboundDeclaration } from './outboundGuard';
 import {
   makeReviewRange,
   parseReviewRange,
@@ -251,6 +251,9 @@ export async function generateReview(
 ): Promise<GenerateReviewResult> {
   const system = REVIEW_SYSTEM_PROMPT;
   const prompt = buildReviewUserPrompt(input);
+  const declaration = reviewDeclaration(input.records);
+  const grant = grantForScene({ scene: 'review', useMemory: false });
+  const ledger = ledgerFrom({ grant, sentRefs: declaration.refs ?? [] });
   const result = await callModel(config, {
     system,
     prompt,
@@ -258,7 +261,7 @@ export async function generateReview(
     temperature: 0.2,
     timeoutMs: getAiTimeoutMs(),
     signal: input.signal,
-    outbound: declareOutbound({ system, prompt, declaration: reviewDeclaration(input.records) }),
+    outbound: declareOutbound({ system, prompt, declaration, grant, ledger }),
   });
   const content = parseReviewOutput(
     result.text,

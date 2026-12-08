@@ -33,7 +33,7 @@
  *  - `walk()` 认工具结果的 `categories`：结构化来源与文本两路都扫，只增不减；
  *  - `citationStateOf()` / `disclosureStateOf()`：出站侧「候选 / 已发送 / 已引用」判定，
  *    `citedRefs === null` 一律是 `unknown`，绝不记成「未引用 / 0 条引用」；
- *  - `GRANTLESS_DECLARATION_ALLOWLIST`：无 grant 默认拒绝 + 显式登记的待收紧通道。
+ *  - `GRANTLESS_DECLARATION_ALLOWLIST`：无 grant 默认拒绝（MEMORY-002 已全量收口，白名单恒为空对象）。
  */
 
 import { createHash } from 'node:crypto';
@@ -544,37 +544,14 @@ function hasMemorySource(sources: OutboundSource[] | undefined): boolean {
 }
 
 /**
- * 「尚未携带 grant 的声明式通道」登记表（M-4 / R2+R3 的待办部分）。
+ * 「尚未携带 grant 的声明式通道」登记表（M-4 / MEMORY-002）。
  *
- * 语义（M-4 之后）：声明里的每个来源**默认必须被 grant 授权**；没有 grant 时，
- * 只有这里**逐条显式登记**的「通道 → 允许声明的来源集合」仍按旧行为放行。
- * 登记表之外的通道/来源一律拒绝 —— 以前 `if (grant)` 那种「没有授权就整段跳过」
- * 不会再让新通道悄悄绕过来源授权。
- *
- * 为什么还有登记项：这些通道的声明写在 `workspaceAi.ts` / `askAi.ts` / `reviewAi.ts` /
- * `researchService.ts` / `researchEngine.ts` 里，本轮**只允许改**
- * `outboundGuard.ts` / `aiProvider.ts` / `agentLoop.ts` 三个文件，无法在那里补发 grant。
- * 每一条都是 MEMORY-002 的待收紧项，必须逐条补 `grantFor()/grantForScene()` 后删除。
- * **不得**为了让测试变绿而新增登记项。
+ * 语义：声明里的每个非 `user_input` 来源**必须被真实 grant 授权**。
+ * 原 MEMORY-002 登记的 8 个待收紧通道及 `askKeywordSuggestions` 已全部补齐
+ * `grantForScene()` + `ledgerFrom()` + `declareOutbound()`，本白名单已正式清空并冻结。
+ * **严禁**重新向本对象添加任何豁免通道；新增出站通道必须自带显式 `grant`。
  */
-export const GRANTLESS_DECLARATION_ALLOWLIST: Readonly<Record<string, readonly OutboundSource[]>> = {
-  /** `workspaceAi.recordDeclaration()`：外部资料分析。 */
-  'workspaceAi.analyzeResource': ['user_input', 'explicit', 'resource'],
-  /** `workspaceAi.recordDeclaration()`：计划草案（业务实体，不读长期记忆）。 */
-  'workspaceAi.generatePlanDraft': ['user_input', 'explicit', 'record', 'topic_state'],
-  /** `workspaceAi.recordDeclaration()`：关系建议。 */
-  'workspaceAi.suggestRelation': ['user_input', 'explicit'],
-  /** `workspaceAi.recordDeclaration()`：记录整理。 */
-  'workspaceAi.summarizeRecord': ['user_input', 'explicit'],
-  /** `askAi.generateAskAnswer`：用户点选的记录。 */
-  'askAi.generateAskAnswer': ['user_input', 'record', 'explicit'],
-  /** `reviewAi.generateReview`：用户勾选的记录。 */
-  'reviewAi.generateReview': ['user_input', 'record', 'explicit'],
-  /** `researchService.generateComparison`：GitHub 仓库摘录。 */
-  'researchService.generateComparison': ['user_input', 'resource', 'explicit'],
-  /** `researchEngine.report`：无个人上下文的纯外部研究（有 bundle 时走 grant 分支）。 */
-  'researchEngine.report': ['user_input', 'resource'],
-};
+export const GRANTLESS_DECLARATION_ALLOWLIST: Readonly<Record<string, readonly OutboundSource[]>> = Object.freeze({});
 
 /**
  * 统一出站门禁。返回实际生效的 ledger（未声明 attestation 时返回 null）。
@@ -694,8 +671,7 @@ export function assertOutboundGrant(input: {
         channel: declaration.channel,
         source,
         grant: 'missing',
-        hint: '该通道须用 grantFor()/grantForScene() 生成真实 grant 后传入；'
-          + '确认暂不改动的通道须逐条登记到 outboundGuard.GRANTLESS_DECLARATION_ALLOWLIST（MEMORY-002 待收紧项）。',
+        hint: '所有业务出站通道均须通过 grantFor()/grantForScene() 生成真实 grant 后传入（GRANTLESS_DECLARATION_ALLOWLIST 已清空收口）。',
       });
     }
   }
@@ -857,15 +833,15 @@ function scanPayloadEvidence(prompt: string, system?: string): SendTimeRecheck['
  *  3. 当前场景策略（注入 scene 后由 `resolvePolicy` 纯逻辑求值，缺省沿用 grant.scene）；
  *  4. 本轮 payload 里**实际出现**的来源 ref（重新扫描 prompt + system）。
  *
- * 规则：
+ * 规则（P0-01 / MEMORY-002 已全量收口为 fail-closed）：
  *  - 载荷/声明里确实有记忆派生内容，而当前授权不允许记忆 → 抛
  *    `OutboundDenied(OUTBOUND_DENIED_MEMORY)`；
- *  - 签发时 `grant.allowMemory === true` 而此刻已被撤销 → 同样拒绝（读得到当前设置时才下此结论）；
+ *  - 签发时 `grant.allowMemory === true` 而此刻已被撤销 → 同样拒绝；
+ *  - 未注入 `currentAuth` 或 `currentAuth()` 返回 `null` 时：对含记忆载荷/声明或
+ *    `grant.allowMemory === true` 的请求一律按 **fail-closed** 拒绝（`OUTBOUND_DENIED_MEMORY`）；
+ *    纯无记忆且未授记忆的载荷放行，并如实返回 `rechecked: false, allowMemory: false`；
  *  - 读不到当前设置（`readable:false`）时：含记忆的载荷照样拒绝（按最严），
  *    不含记忆的载荷放行（避免把运行时打挂）。
- *
- * **未注入 `currentAuth` 时保持既有行为（fail-open）**：这是待收紧项，登记为 MEMORY-002
- * （收紧后应在所有通道强制注入，并在读不到设置时一律拒绝）。
  *
  * @throws OutboundDenied status=500（outbound_memory_denied）
  */
@@ -881,12 +857,33 @@ export function recheckGrantAtSend(input: {
   const declaredRefs = unique(declaration?.refs ?? []);
   const grantScene = attestation?.grant?.scene ?? null;
 
+  const declaresMemory = declaration?.memoryDerived === true
+    || hasMemorySource(declaration?.sources)
+    || declaredRefs.some(isMemoryRef);
+  const memoryRefs = unique([...evidence.memoryRefs, ...declaredRefs.filter(isMemoryRef)]);
+  const carriesMemory = evidence.memoryDerived || memoryRefs.length > 0 || declaresMemory;
+
   const auth = input.currentAuth ? input.currentAuth() : null;
   if (!auth) {
-    // 未注入：不再判定（保持既有行为）。见上方 MEMORY-002 说明。
+    if (carriesMemory || attestation?.grant?.allowMemory === true) {
+      throw new OutboundDenied(OUTBOUND_DENIED_MEMORY, {
+        reason: input.currentAuth
+          ? '发送时复检：currentAuth 返回空值，无法核验当前记忆授权，已按 fail-closed 拒绝。'
+          : '发送时复检：未注入 currentAuth，无法核验当前记忆授权，已按 fail-closed 拒绝。',
+        decidedBy: 'send-time-recheck',
+        channel: declaration?.channel ?? null,
+        requestId: attestation?.grant?.requestId ?? null,
+        scene: asScene(grantScene),
+        longTermMemoryEnabled: null,
+        readable: false,
+        rechecked: false,
+        markers: evidence.markers,
+        memoryRefs,
+      });
+    }
     return {
       rechecked: false,
-      current: { allowMemory: null, scene: grantScene, longTermMemoryEnabled: null, readable: false },
+      current: { allowMemory: false, scene: grantScene, longTermMemoryEnabled: null, readable: false },
       evidence,
     };
   }
@@ -900,12 +897,6 @@ export function recheckGrantAtSend(input: {
     && auth.longTermMemoryEnabled
     && auth.useMemory !== false
     && sceneAllowMemory;
-
-  const declaresMemory = declaration?.memoryDerived === true
-    || hasMemorySource(declaration?.sources)
-    || declaredRefs.some(isMemoryRef);
-  const memoryRefs = unique([...evidence.memoryRefs, ...declaredRefs.filter(isMemoryRef)]);
-  const carriesMemory = evidence.memoryDerived || memoryRefs.length > 0 || declaresMemory;
 
   const outcome: SendTimeRecheck = {
     rechecked: true,

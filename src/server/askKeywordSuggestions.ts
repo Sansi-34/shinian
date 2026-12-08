@@ -10,6 +10,7 @@ import {
   getSettingsRow,
 } from './aiSettings';
 import { callModel, extractJsonText, type ModelUsage, type ProviderConfig } from './aiProvider';
+import { declareOutbound, grantForScene, ledgerFrom } from './outboundGuard';
 import {
   ASK_MAX_KEYWORDS_CHARS,
   ASK_MAX_QUESTION_CHARS,
@@ -120,13 +121,28 @@ export async function generateKeywordSuggestions(
   config: ProviderConfig,
   input: { question: string; keywords: string[]; signal?: AbortSignal }
 ): Promise<KeywordSuggestionGeneration> {
+  const prompt = buildKeywordSuggestionPrompt(input.question, input.keywords);
+  const grant = grantForScene({ scene: 'general', useMemory: false });
+  const ledger = ledgerFrom({ grant, sentRefs: [] });
   const result = await callModel(config, {
     system: KEYWORD_SUGGESTION_SYSTEM_PROMPT,
-    prompt: buildKeywordSuggestionPrompt(input.question, input.keywords),
+    prompt,
     maxOutputTokens: 220,
     temperature: 0.2,
     timeoutMs: getAiTimeoutMs(),
     signal: input.signal,
+    outbound: declareOutbound({
+      system: KEYWORD_SUGGESTION_SYSTEM_PROMPT,
+      prompt,
+      grant,
+      ledger,
+      declaration: {
+        channel: 'askKeywordSuggestions.generateKeywordSuggestions',
+        sources: ['user_input'],
+        refs: [],
+        memoryDerived: false,
+      },
+    }),
   });
   const parsed = parseKeywordSuggestions(result.text, input.keywords);
   if (!parsed.ok) throw invalidSuggestion(parsed.detail);

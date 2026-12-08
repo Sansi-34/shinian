@@ -189,21 +189,65 @@ function memoryAttestation(grant: OutboundGrant) {
 
 const allowedGrant = (): OutboundGrant => grantForScene({ scene: 'discussion', useMemory: true });
 
-test('M1-01 not injected: keeps existing behaviour (fail-open, logged as MEMORY-002)', () => {
+test('M1-01 not injected: memory-bearing payload is denied (fail-closed, MEMORY-002 closed)', () => {
   const attestation = memoryAttestation(allowedGrant());
-  const recheck = recheckGrantAtSend({ prompt: memoryPrompt, outbound: attestation });
-  assert.equal(recheck.rechecked, false);
-  assert.equal(recheck.current.allowMemory, null);
-  assert.equal(recheck.evidence.memoryDerived, true);
+  const error = expectDenied(
+    () => recheckGrantAtSend({ prompt: memoryPrompt, outbound: attestation }),
+    OUTBOUND_DENIED_MEMORY,
+  );
+  const details = error.details as Record<string, unknown>;
+  assert.equal(details.decidedBy, 'send-time-recheck');
+  assert.equal(details.readable, false);
+  assert.equal(details.rechecked, false);
 });
 
-test('M1-02 injected provider returning null: also fail-open, no throw', () => {
+test('M1-02 injected provider returning null: memory-bearing payload is also denied (fail-closed)', () => {
+  const error = expectDenied(
+    () => recheckGrantAtSend({
+      prompt: memoryPrompt,
+      outbound: memoryAttestation(allowedGrant()),
+      currentAuth: () => null,
+    }),
+    OUTBOUND_DENIED_MEMORY,
+  );
+  const details = error.details as Record<string, unknown>;
+  assert.equal(details.decidedBy, 'send-time-recheck');
+  assert.equal(details.readable, false);
+  assert.equal(details.rechecked, false);
+});
+
+test('M1-02b not injected: memory-free payload with non-memory grant still passes with allowMemory=false', () => {
+  const clean = JSON.stringify({ note: 'ok' });
+  const grant = grantForScene({ scene: 'discussion', useMemory: false });
   const recheck = recheckGrantAtSend({
-    prompt: memoryPrompt,
-    outbound: memoryAttestation(allowedGrant()),
-    currentAuth: () => null,
+    prompt: clean,
+    outbound: outboundOf({
+      prompt: clean,
+      declaration: declaration({ channel: 'x', sources: ['user_input'] }),
+      grant,
+      ledger: ledgerFrom({ grant, sentRefs: [] }),
+    }),
   });
   assert.equal(recheck.rechecked, false);
+  assert.equal(recheck.current.allowMemory, false);
+  assert.equal(recheck.current.readable, false);
+});
+
+test('M1-02c not injected: memory-granted attestation is denied fail-closed even when prompt looks clean', () => {
+  const clean = JSON.stringify({ note: 'ok' });
+  const grant = allowedGrant();
+  expectDenied(
+    () => recheckGrantAtSend({
+      prompt: clean,
+      outbound: outboundOf({
+        prompt: clean,
+        declaration: declaration({ channel: 'x', sources: ['user_input'] }),
+        grant,
+        ledger: ledgerFrom({ grant, sentRefs: [] }),
+      }),
+    }),
+    OUTBOUND_DENIED_MEMORY,
+  );
 });
 
 test('M1-03 allow path: current auth still allows memory -> no throw', () => {
@@ -483,22 +527,34 @@ test('M4-01 unregistered channel without grant: declared record source is denied
   assert.equal(details.grant, 'missing');
 });
 
-test('M4-02 registered legacy channel without grant keeps working (listed as MEMORY-002)', () => {
+test('M4-02 former legacy channel without grant is now denied (MEMORY-002 closed)', () => {
   const prompt = JSON.stringify({ note: 'ok' });
-  const ledger = assertOutboundGrant({
+  const error = expectDenied(() => assertOutboundGrant({
     prompt,
     outbound: outboundOf({
       prompt,
       declaration: declaration({ channel: 'askAi.generateAskAnswer', sources: ['user_input', 'record', 'explicit'] }),
       grant: null,
     }),
-  });
-  assert.ok(ledger);
-  assert.deepEqual(ledger?.sentRefs, []);
+  }), OUTBOUND_DENIED_VIOLATION);
+  assert.equal((error.details as Record<string, unknown>).grant, 'missing');
 });
 
-test('M4-03 registered channel declaring a source beyond its entry is denied', () => {
+test('M4-03 former legacy channel with explicit grant passes for authorized sources and rejects unauthorized ones', () => {
   const prompt = JSON.stringify({ note: 'ok' });
+  const grant = grantForScene({ scene: 'recall', useMemory: false });
+  const ledger = assertOutboundGrant({
+    prompt,
+    outbound: outboundOf({
+      prompt,
+      declaration: declaration({ channel: 'askAi.generateAskAnswer', sources: ['user_input', 'record', 'explicit'] }),
+      grant,
+      ledger: ledgerFrom({ grant, sentRefs: [] }),
+    }),
+  });
+  assert.ok(ledger);
+  assert.equal(ledger?.allowMemory, false);
+
   expectDenied(() => assertOutboundGrant({
     prompt,
     outbound: outboundOf({
@@ -568,10 +624,9 @@ test('M4-07 declaration with memory source and no memory grant is still memory_d
   }), OUTBOUND_DENIED_MEMORY);
 });
 
-test('M4-08 no allowlist entry may ever authorise memory', () => {
-  for (const [channel, sources] of Object.entries(GRANTLESS_DECLARATION_ALLOWLIST)) {
-    assert.equal(sources.includes('memory'), false, `${channel} 不得登记 memory`);
-  }
+test('M4-08 allowlist is frozen and empty (no channel may ever bypass grant)', () => {
+  assert.equal(Object.isFrozen(GRANTLESS_DECLARATION_ALLOWLIST), true);
+  assert.deepEqual(Object.keys(GRANTLESS_DECLARATION_ALLOWLIST), []);
 });
 
 test('M4-09 allowlisted channel declaring memory is still denied', () => {
@@ -608,40 +663,54 @@ test('M4-12 payload refs not covered by the declaration are still violations', (
   }), OUTBOUND_DENIED_VIOLATION);
 });
 
-/* ---- M-4 登记表本身：8 个待收紧通道的真实声明形状必须仍然放行（不打挂运行时） ---- */
+/* ---- M-4 MEMORY-002 收口回归：9 个通道无 grant 均被拒，带显式 grant 全部放行 ---- */
 
-const LEGACY_GRANTLESS_JOBS: Array<{ channel: string; sources: Array<'user_input' | 'explicit' | 'record' | 'resource' | 'topic_state'> }> = [
-  { channel: 'workspaceAi.analyzeResource', sources: ['user_input', 'explicit', 'resource'] },
-  { channel: 'workspaceAi.generatePlanDraft', sources: ['user_input', 'explicit', 'record', 'topic_state'] },
-  { channel: 'workspaceAi.suggestRelation', sources: ['user_input', 'explicit'] },
-  { channel: 'workspaceAi.summarizeRecord', sources: ['user_input', 'explicit'] },
-  { channel: 'askAi.generateAskAnswer', sources: ['user_input', 'record', 'explicit'] },
-  { channel: 'reviewAi.generateReview', sources: ['user_input', 'record', 'explicit'] },
-  { channel: 'researchService.generateComparison', sources: ['user_input', 'resource', 'explicit'] },
-  { channel: 'researchEngine.report', sources: ['user_input', 'resource'] },
+const CLOSED_MEMORY002_CHANNELS: Array<{
+  channel: string;
+  scene: 'knowledge_explore' | 'planning' | 'discussion' | 'recall' | 'review' | 'general';
+  sources: Array<'user_input' | 'explicit' | 'record' | 'resource' | 'topic_state'>;
+  requiresGrant: boolean;
+}> = [
+  { channel: 'workspaceAi.analyzeResource', scene: 'knowledge_explore', sources: ['user_input', 'explicit', 'resource'], requiresGrant: true },
+  { channel: 'workspaceAi.generatePlanDraft', scene: 'planning', sources: ['user_input', 'explicit', 'record', 'topic_state'], requiresGrant: true },
+  { channel: 'workspaceAi.suggestRelation', scene: 'knowledge_explore', sources: ['user_input', 'explicit'], requiresGrant: true },
+  { channel: 'workspaceAi.summarizeRecord', scene: 'discussion', sources: ['user_input', 'explicit'], requiresGrant: true },
+  { channel: 'askAi.generateAskAnswer', scene: 'recall', sources: ['user_input', 'record', 'explicit'], requiresGrant: true },
+  { channel: 'reviewAi.generateReview', scene: 'review', sources: ['user_input', 'record', 'explicit'], requiresGrant: true },
+  { channel: 'researchService.generateComparison', scene: 'knowledge_explore', sources: ['user_input', 'resource', 'explicit'], requiresGrant: true },
+  { channel: 'researchEngine.report', scene: 'knowledge_explore', sources: ['user_input', 'resource'], requiresGrant: true },
+  { channel: 'askKeywordSuggestions.generateKeywordSuggestions', scene: 'general', sources: ['user_input'], requiresGrant: false },
 ];
 
-for (const job of LEGACY_GRANTLESS_JOBS) {
-  test(`M4-13 ${job.channel} keeps its current (grantless) behaviour, no 500`, () => {
+for (const job of CLOSED_MEMORY002_CHANNELS) {
+  test(`M4-13 ${job.channel} requires explicit grant and passes cleanly with grantForScene(${job.scene}, useMemory:false)`, () => {
     const prompt = JSON.stringify({ note: 'ok' });
+    if (job.requiresGrant) {
+      expectDenied(() => assertOutboundGrant({
+        prompt,
+        outbound: outboundOf({
+          prompt,
+          declaration: declaration({ channel: job.channel, sources: job.sources }),
+          grant: null,
+        }),
+      }), OUTBOUND_DENIED_VIOLATION);
+    }
+    const grant = grantForScene({ scene: job.scene, useMemory: false });
     const ledger = assertOutboundGrant({
       prompt,
       outbound: outboundOf({
         prompt,
         declaration: declaration({ channel: job.channel, sources: job.sources }),
-        grant: null,
+        grant,
+        ledger: ledgerFrom({ grant, sentRefs: [] }),
       }),
     });
-    assert.ok(ledger, '无 grant 的登记通道应仍返回账本（行为未收紧）');
+    assert.ok(ledger, '携带显式 grant 时应放行并返回账本');
+    assert.equal(ledger?.allowMemory, false);
+    assert.equal(ledger?.scene, job.scene);
   });
 }
 
-test('M4-14 the allowlist is exactly the eight known pending channels (no silent widening)', () => {
-  assert.deepEqual(
-    Object.keys(GRANTLESS_DECLARATION_ALLOWLIST).sort(),
-    LEGACY_GRANTLESS_JOBS.map((job) => job.channel).sort(),
-  );
-  for (const job of LEGACY_GRANTLESS_JOBS) {
-    assert.deepEqual([...GRANTLESS_DECLARATION_ALLOWLIST[job.channel]!], job.sources);
-  }
+test('M4-14 the allowlist is permanently empty (zero grantless channels allowed)', () => {
+  assert.deepEqual(Object.keys(GRANTLESS_DECLARATION_ALLOWLIST), []);
 });

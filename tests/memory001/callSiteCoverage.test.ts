@@ -167,6 +167,7 @@ type Kind =
   | 'grant-explicit'
   | 'grant-conditional'
   | 'grant-via-attestation'
+  | 'grant-via-helper'
   | 'declaration-only'
   | 'pending';
 
@@ -180,60 +181,50 @@ type DeclarationSite = {
 };
 
 const DECLARATION_SITES: DeclarationSite[] = [
-  // ---- 已带真实 grant 的通道 ------------------------------------------------
+  // ---- 全量带真实 grant 的出站声明通道（P0-01 / MEMORY-002 已全量收口）-------
   { file: 'agentLoop.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit' },
   { file: 'agentLoop.ts', builder: 'toolRoundDeclaration', channel: 'agentLoop.toolRound', kind: 'declaration-only' },
   { file: 'aiProvider.ts', builder: 'declareOutbound', channel: 'aiProvider.generateSuggestion', kind: 'grant-explicit' },
   { file: 'aiProvider.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit' },
+  { file: 'askAi.ts', builder: 'declareOutbound', channel: 'askAi.generateAskAnswer', kind: 'grant-explicit' },
+  { file: 'askKeywordSuggestions.ts', builder: 'declareOutbound', channel: 'askKeywordSuggestions.generateKeywordSuggestions', kind: 'grant-explicit' },
   { file: 'companion.ts', builder: 'attestContext', channel: 'companion.chat', kind: 'grant-via-attestation' },
   { file: 'contextEngine.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit' },
   { file: 'contextEngine.ts', builder: 'contextDeclaration', channel: '$', kind: 'declaration-only' },
   { file: 'diaryService.ts', builder: 'declareOutbound', channel: 'diaryService.generateDailyDraft', kind: 'grant-explicit' },
-  // ---- 签发时 grant 可能为 null（仍在 allowlist 里，属 MEMORY-002 待收紧）----
+  { file: 'researchEngine.ts', builder: 'declareOutbound', channel: 'researchEngine.report', kind: 'grant-explicit' },
   {
-    file: 'workspaceAi.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-conditional',
-    reason: 'generic generate() 透传 options.outbound.grant ?? null；recordDeclaration 的调用者仍为空',
+    file: 'researchEngine.ts', builder: 'contextDeclaration', channel: '$', kind: 'declaration-only',
+    reason: 'bundle 分支的声明，grant 由上方的 bundle?.grant ?? grantForScene 给出',
+  },
+  { file: 'researchService.ts', builder: 'declareOutbound', channel: 'researchService.generateComparison', kind: 'grant-explicit' },
+  {
+    file: 'reviewAi.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit',
+    reason: '声明来自 reviewDeclaration()，同调用点传入显式 grantForScene(review, useMemory:false)',
+  },
+  {
+    file: 'workspaceAi.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit',
+    reason: 'generic generate() 强制要求非空 options.outbound.grant',
   },
   {
     file: 'workspaceAi.ts', builder: 'contextDeclaration', channel: '$', kind: 'declaration-only',
     reason: 'bundle 路径的声明，grant 由 outbound 对象的 bundle.grant 给出',
   },
   {
-    file: 'researchEngine.ts', builder: 'declareOutbound', channel: 'researchEngine.report', kind: 'grant-conditional',
-    reason: 'grant 取自 bundle?.grant ?? null：无个人上下文时为空',
+    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.analyzeResource', kind: 'grant-via-helper',
+    reason: 'recordDeclaration 内部强制签发 grantForScene(scene, useMemory:false) + ledgerFrom',
   },
   {
-    file: 'researchEngine.ts', builder: 'contextDeclaration', channel: '$', kind: 'declaration-only',
-    reason: 'bundle 分支的声明，grant 由上方的 bundle?.grant 给出',
-  },
-  // ---- 真正缺 grant：pending（文件不在本轮可改范围，逐条登记）-----------------
-  {
-    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.analyzeResource', kind: 'pending',
-    reason: 'recordDeclaration 恒返回空 grant；本轮只允许改 outboundGuard/aiProvider/agentLoop',
-  },
-  {
-    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.generatePlanDraft', kind: 'pending',
+    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.generatePlanDraft', kind: 'grant-via-helper',
     reason: '同上',
   },
   {
-    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.suggestRelation', kind: 'pending',
+    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.suggestRelation', kind: 'grant-via-helper',
     reason: '同上',
   },
   {
-    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.summarizeRecord', kind: 'pending',
+    file: 'workspaceAi.ts', builder: 'recordDeclaration', channel: 'workspaceAi.summarizeRecord', kind: 'grant-via-helper',
     reason: '同上',
-  },
-  {
-    file: 'askAi.ts', builder: 'declareOutbound', channel: 'askAi.generateAskAnswer', kind: 'pending',
-    reason: '声明点在 askAi.ts（不可改），需补 grantForScene',
-  },
-  {
-    file: 'reviewAi.ts', builder: 'declareOutbound', channel: '$', kind: 'pending',
-    reason: '声明来自 reviewDeclaration()（reviewAi.ts，不可改）；通道 reviewAi.generateReview',
-  },
-  {
-    file: 'researchService.ts', builder: 'declareOutbound', channel: 'researchService.generateComparison', kind: 'pending',
-    reason: '声明点在 researchService.ts（不可改），需补 grantForScene',
   },
 ];
 
@@ -266,6 +257,9 @@ function classify(site: DeclarationSite, call: string): Kind {
   const declaresGrant = /\bgrant\s*[:,]/.test(call);
   const nullable = /\bgrant\s*:[^,}]*\?\?\s*null/.test(call);
   if (site.kind === 'pending') return declaresGrant ? 'grant-explicit' : 'pending';
+  if (site.kind === 'grant-via-helper') {
+    return site.builder === 'recordDeclaration' ? 'grant-via-helper' : 'pending';
+  }
   if (site.kind === 'declaration-only' || site.kind === 'grant-via-attestation') {
     return declaresGrant && !nullable ? 'grant-explicit' : site.kind;
   }
@@ -302,52 +296,41 @@ test('COV-03 each site kind matches the source (a deleted or nulled grant is cau
   assert.deepEqual(problems, []);
 });
 
-test('COV-04 pending channels are exactly the allowlist keys', () => {
-  // reviewAi 的通道名写在 reviewDeclaration() 里，仍是静态字面量（不是手填）。
+test('COV-04 allowlist is empty and zero pending/conditional declaration sites remain', () => {
+  // reviewAi 的通道名写在 reviewDeclaration() 里，确认源码通道字面量仍在。
   const reviewChannel = /channel:\s*'(reviewAi\.[A-Za-z0-9_.]+)'/.exec(
     FILES.find((file) => file.name === 'reviewAi.ts')?.code ?? '',
   )?.[1];
   assert.equal(reviewChannel, 'reviewAi.generateReview');
 
-  const expected = new Set([
-    'workspaceAi.analyzeResource',
-    'workspaceAi.generatePlanDraft',
-    'workspaceAi.suggestRelation',
-    'workspaceAi.summarizeRecord',
-    'askAi.generateAskAnswer',
-    'researchService.generateComparison',
-    'researchEngine.report',
-    reviewChannel,
-  ]);
-  const allowlisted = new Set(Object.keys(GRANTLESS_DECLARATION_ALLOWLIST));
-  assert.deepEqual([...allowlisted].sort(), [...expected].sort());
+  assert.deepEqual(Object.keys(GRANTLESS_DECLARATION_ALLOWLIST), [], 'MEMORY-002 已收口，allowlist 必须为空');
 
-  const pendingChannels = DECLARATION_SITES
+  const pendingOrConditional = DECLARATION_SITES
     .filter((site) => site.kind === 'pending' || site.kind === 'grant-conditional')
-    .map((site) => site.channel);
-  for (const channel of pendingChannels) {
-    if (channel === '$') continue; // 静态不可知（reviewAi 已在上面的字面量里核对）
-    assert.ok(expected.has(channel), `${channel} 未登记到 allowlist`);
-  }
+    .map((site) => `${site.file}|${site.channel}`);
+  assert.deepEqual(pendingOrConditional, [], '不得存在未携带显式 grant 的声明点');
 });
 
-test('COV-05 pending channels are still present in the source (no silent removal)', () => {
-  const allCode = FILES.map((file) => file.code).join('\n');
-  for (const channel of Object.keys(GRANTLESS_DECLARATION_ALLOWLIST)) {
-    assert.ok(allCode.includes(`'${channel}'`), `allowlist 里的 ${channel} 在源码里找不到，登记项已过期`);
-  }
+test('COV-05 workspaceAi.recordDeclaration helper mints a real non-memory grant and ledger', () => {
+  const workspaceAiCode = FILES.find((file) => file.name === 'workspaceAi.ts')?.code ?? '';
+  const match = /function\s+recordDeclaration\b[\s\S]*?^}/m.exec(workspaceAiCode);
+  assert.ok(match, '找不到 workspaceAi.recordDeclaration 定义');
+  const body = match[0];
+  assert.ok(/grantForScene\s*\(/.test(body), 'recordDeclaration 必须调用 grantForScene() 签发真实 grant');
+  assert.ok(/useMemory:\s*false/.test(body), 'recordDeclaration 必须显式关闭记忆授权（useMemory: false）');
+  assert.ok(/ledgerFrom\s*\(/.test(body), 'recordDeclaration 必须生成绑定 grant 的 ledger');
+  assert.equal(/grant\s*:\s*null/.test(body), false, 'recordDeclaration 不得返回 grant: null');
 });
 
-test('COV-06 the only empty grant left is the pending mechanism in workspaceAi.recordDeclaration', () => {
+test('COV-06 zero grant: null occurrences across all of src/server', () => {
   const offenders: string[] = [];
   for (const file of FILES) {
     file.code.split('\n').forEach((line, index) => {
       if (!/grant\s*:\s*null/.test(line)) return;
-      if (file.name === 'workspaceAi.ts') return; // recordDeclaration 的 pending 机制（见 allowlist）
       offenders.push(`${file.name}:${index + 1} ${line.trim()}`);
     });
   }
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(offenders, [], 'src/server 中不允许任何 grant: null 逃逸');
 });
 
 /* ------------------------------------------------------- 2) 模型调用点清点 */
@@ -356,18 +339,13 @@ const TRANSPORT = ['callModel(', 'streamModelText('];
 const WRAPPERS = ['generateSuggestion(', 'assistCaptureWithAi(', 'streamAssistCaptureWithAi(', 'runAgent('];
 
 /**
- * 不带 `outbound` 的真实传输点：逐条豁免，必须写明理由。
- * 新增一条豁免 = 新增一个「无法证明授权」的通道，必须同时进 MEMORY-002。
+ * 不带 `outbound` 的真实传输点：仅允许零个人数据的固定探活常量。
+ * 任何业务调用点均不得豁免。
  */
 const UNATTESTED_TRANSPORT: Array<{ file: string; reason: string }> = [
   {
     file: 'aiProvider.ts',
     reason: 'testConnection()：固定常量提示词（TEST_SYSTEM_PROMPT / TEST_USER_PROMPT），不含任何个人数据',
-  },
-  {
-    file: 'askKeywordSuggestions.ts',
-    reason: '无 attestation（原 MINOR-3 未修）：只靠「无声明=仅允许用户输入」的整包扫描 fail-closed；'
-      + '一旦载荷出现个人结构标记即被拒。仍需补声明（MEMORY-002）',
   },
 ];
 
@@ -413,8 +391,10 @@ test('COV-08 wrapper call sites are enumerated (their grant is decided inside th
   );
 });
 
-test('COV-09 summary: how much of M-4 is actually covered', () => {
-  const granted = DECLARATION_SITES.filter((site) => site.kind === 'grant-explicit' || site.kind === 'grant-via-attestation');
+test('COV-09 summary: M-4 / MEMORY-002 is 100% closed (0 pending, 0 conditional)', () => {
+  const granted = DECLARATION_SITES.filter(
+    (site) => site.kind === 'grant-explicit' || site.kind === 'grant-via-attestation' || site.kind === 'grant-via-helper',
+  );
   const pending = DECLARATION_SITES.filter((site) => site.kind === 'pending');
   const conditional = DECLARATION_SITES.filter((site) => site.kind === 'grant-conditional');
   const declarationOnly = DECLARATION_SITES.length - granted.length - pending.length - conditional.length;
@@ -422,7 +402,6 @@ test('COV-09 summary: how much of M-4 is actually covered', () => {
     `[coverage] 声明构造点 ${DECLARATION_SITES.length} 个 = 已带 grant ${granted.length}`
     + ` + 可能为空 ${conditional.length} + 无 grant(pending) ${pending.length} + 仅声明 ${declarationOnly}`,
   );
-  console.log(`[coverage] 仍未携带 grant 的通道：${pending.map((site) => site.channel).join(', ')}`);
-  // M-4 未闭合：pending 非空是事实，不允许为了让测试全绿而清空。
-  assert.equal(pending.length, 7, 'pending 通道数量变化：请同步更新本清单与 allowlist（并计入报告）');
+  assert.equal(pending.length, 0, '不允许回流任何 pending 无 grant 通道');
+  assert.equal(conditional.length, 0, '不允许回流任何可空 grant 通道');
 });

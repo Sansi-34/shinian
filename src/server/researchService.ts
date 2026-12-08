@@ -16,7 +16,7 @@ import {
   type AiErrorCode,
 } from './aiSettings';
 import { callModel } from './aiProvider';
-import { declareOutbound } from './outboundGuard';
+import { declareOutbound, grantForScene, ledgerFrom } from './outboundGuard';
 import {
   GithubApiError,
   cleanRepoDescription,
@@ -1023,6 +1023,9 @@ async function generateComparison(
   const startedAt = now();
   try {
     const apiKey = decryptApiKey(settings.apiKeyCiphertext);
+    const sentResourceRefs = fitted.sentIds.map((key) => `resource:${key}`);
+    const grant = grantForScene({ scene: 'knowledge_explore', useMemory: false });
+    const ledger = ledgerFrom({ grant, sentRefs: sentResourceRefs });
     const result = await callModel(
       {
         baseUrl: settings.baseUrl,
@@ -1037,17 +1040,18 @@ async function generateComparison(
         temperature: 0.2,
         timeoutMs: RESEARCH_LIMITS.modelTimeoutMs,
         signal: controller.signal,
-        // TASK-009C-01D 缺陷 F：旧 GitHub 研究此前**没有任何出站声明**，
-        // 把用户念头原文 + 外部仓库摘录当自由文本直发，属无法验证授权的旁路。
+        // P0-01 收口：显式签发 knowledge_explore 无记忆授权；
         // 声明写死在服务端代码里：用户当前输入 + 用户选中的外部资料（GitHub 仓库摘录）。
         // `memoryDerived:false` 是结构事实——本文件从不查询 memories 表。
         outbound: declareOutbound({
           system: RESEARCH_SYSTEM_PROMPT,
           prompt: promptText,
+          grant,
+          ledger,
           declaration: {
             channel: 'researchService.generateComparison',
             sources: ['user_input', 'resource', 'explicit'],
-            refs: fitted.sentIds.map((key) => `resource:${key}`),
+            refs: sentResourceRefs,
             memoryDerived: false,
           },
         }),

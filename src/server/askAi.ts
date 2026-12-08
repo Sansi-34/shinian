@@ -12,7 +12,7 @@ import {
   getSettingsRow,
 } from './aiSettings';
 import { callModel, extractJsonText, type ModelCallResult, type ProviderConfig } from './aiProvider';
-import { declareOutbound, OutboundDenied } from './outboundGuard';
+import { declareOutbound, grantForScene, ledgerFrom, OutboundDenied } from './outboundGuard';
 import {
   askContextToken,
   askListItemOf,
@@ -269,6 +269,9 @@ export async function generateAskAnswer(
 ): Promise<GenerateAskResult> {
   const system = ASK_SYSTEM_PROMPT;
   const prompt = buildAskUserPrompt(input);
+  const refs = input.records.map((record) => record.sourceKey);
+  const grant = grantForScene({ scene: 'recall', useMemory: false });
+  const ledger = ledgerFrom({ grant, sentRefs: refs });
   const result = await callModel(config, {
     system,
     prompt,
@@ -276,17 +279,19 @@ export async function generateAskAnswer(
     temperature: 0.2,
     timeoutMs: getAiTimeoutMs(),
     signal: input.signal,
-    // P0-01：这条链路只发用户自己点选的记录（attempt / capture），
-    // 不读长期记忆。声明写死，传输层会再核对载荷里没有任何记忆派生标记。
+    // P0-01 收口：显式签发 recall 无记忆授权；只发用户自己点选的记录（attempt / capture），
+    // 不读长期记忆。声明与封条由传输层独立复核。
     outbound: declareOutbound({
       system,
       prompt,
+      grant,
+      ledger,
       declaration: {
         channel: 'askAi.generateAskAnswer',
-        sources: input.records.length > 0
+        sources: refs.length > 0
           ? ['user_input', 'record', 'explicit']
           : ['user_input'],
-        refs: input.records.map((record) => record.sourceKey),
+        refs,
         memoryDerived: false,
       },
     }),

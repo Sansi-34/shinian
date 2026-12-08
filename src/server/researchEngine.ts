@@ -17,7 +17,7 @@ import { callModel, extractJsonText } from './aiProvider';
 import { decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { sqlite } from '../db/db';
 import { buildContext, contextDeclaration, type ContextBundle } from './contextEngine';
-import { declareOutbound } from './outboundGuard';
+import { declareOutbound, grantForScene, ledgerFrom } from './outboundGuard';
 import { longTermMemoryEnabled } from './workspaceSettings';
 import {
   providerById, providersForMode, type ExternalSource, type ProviderOutcome,
@@ -397,6 +397,8 @@ async function synthesize(
   });
   try {
     apiKey = decryptApiKey(row.apiKeyCiphertext);
+    const grant = bundle?.grant ?? grantForScene({ scene: 'knowledge_explore', useMemory: false });
+    const ledger = bundle?.ledger ?? ledgerFrom({ grant, sentRefs: [] });
     const response = await callModel({
       apiKey, baseUrl: row.baseUrl, modelId: row.modelId, allowLocal: Boolean(row.allowLocal),
     }, {
@@ -406,13 +408,13 @@ async function synthesize(
       temperature: 0.2,
       timeoutMs: getAiTimeoutMs(),
       signal,
-      // P0-01：个性化研究里的 personalSummary 是「记忆派生」内容，
-      // 必须携带 ContextEngine 的 grant/ledger，否则传输层会拒发（fail-closed）。
+      // P0-01 收口：无论是否带个人上下文，均恒携带显式服务端 grant 与 ledger；
+      // 无个人上下文时签发 knowledge_explore 无记忆授权。
       outbound: declareOutbound({
         system: systemText,
         prompt: promptText,
-        grant: bundle?.grant ?? null,
-        ledger: bundle?.ledger ?? null,
+        grant,
+        ledger,
         declaration: bundle
           ? contextDeclaration(bundle, 'researchEngine.report')
           : {

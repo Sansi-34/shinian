@@ -99,7 +99,8 @@
 
 - 全局长期记忆开关：`GET/PUT /api/settings/memory`（服务端权威）。关闭后：不检索、不注入、**本会话历史中含记忆派生内容的回答也不回传**（`withheldByMemory` 计数）。
 - 每次出站都要服务端授权（`outboundGuard`）；前端拿到的 `disclosure` 就是真实发送面。
-- `P0-01` 仍为 **OPEN**；桌面默认离线（`desktop_offline_remote_blocked`）、远程模型需 L2 授权（`network_level_not_granted`）。前端不得提供任何绕过开关。
+- `P0-01 / MEMORY-002` 出站授权门禁已全量收口：所有业务出站通道强制携带服务端显式 `grant` 与 `ledger`，`GRANTLESS_DECLARATION_ALLOWLIST` 已清空，`recheckGrantAtSend()` 在无法获取当前授权时对记忆相关请求执行 fail-closed 拒绝。
+- 联网分级与离线门禁：桌面默认允许 L1（本机回环模型）与 L2（用户主动配置的远程 BYOK 模型；未配置模型时不发外网），L3 联网研究与第三方 MCP 执行在桌面壳层默认关闭；若显式启用 `offlineOnly`（如 `SHINIAN_OFFLINE_ONLY=1`），则锁定仅本机回环（`desktop_offline_remote_blocked`）。前端不得提供任何绕过开关。
 - **已发送不可撤回**：撤权/删除只影响后续请求与本地召回，不得向用户宣称「已从模型侧撤回」。
 
 ## 9. 错误码（本轮相关）

@@ -16,10 +16,12 @@
  *    是**工具执行风险**，不是联网等级。两者不得互相赋值或比较。
  *
  * ─────────────────────────────────────────────────────────────
- * 默认姿态（§6「当前阶段默认锁定离线模式」）
+ * 默认姿态（P0-01 已收口后的统一口径）
  * ─────────────────────────────────────────────────────────────
- *   · desktop 模式：默认 maxLevel = 1（只允许本机回环模型），L2/L3 需用户显式授权；
- *     `offlineOnly` 生效时，任何非回环目标一律拒绝（`desktop_offline_remote_blocked`）。
+ *   · desktop 模式：默认允许 L1（用户自配本机模型）与 L2（用户显式配置的远程 BYOK 模型），
+ *     L3（联网研究/第三方 MCP）默认关闭需显式授权；未配置模型时不发外网；
+ *     当 `offlineOnly` 生效（`SHINIAN_OFFLINE_ONLY=1`）时自动收紧到 L1，任何非回环目标一律拒绝
+ *     （`desktop_offline_remote_blocked`）。
  *   · web 模式（自部署）：maxLevel = 3，且 `offlineOnly` 默认 false ⇒ **与改造前行为完全一致**。
  *     这一条是硬约束：本轮不得因新增策略而让既有 Web 功能回归。
  *
@@ -116,13 +118,10 @@ function levelFromGrants(g: NetworkGrants): NetworkLevel {
  * - desktop：`maxLevel = min(授权等级, offlineOnly ? 1 : 3)`。
  *   `offlineOnly` 时即使授了 L2/L3 也不放行远程——离线口径优先于用户授权。
  *
- * **授权来源（DESKTOP-002，model-audit BLOCKER-2 修复）**：
- * 本轮**不新增 IPC/UI**（桌面通道数已固定 11 个，扩面需独立审计），因此把"用户显式授权"
- * 接到**既有的、已文档化的环境变量门禁**上，两者合并取并集：
- *   · L2 = `SHINIAN_DESKTOP_ALLOW_REMOTE=1`（`runtimeConfig.ts` 已用同一变量表达"显式放行远程"，
- *     且会打印 P0-01 未闭合告警）——此处复用，避免出现"配置说放行、策略仍拒绝"的自相矛盾；
- *   · L3 = `SHINIAN_ALLOW_RESEARCH=1`（本轮唯一新增的显式授权位）。
- *   `setNetworkGrants()` 仍保留给未来的设置页/持久化接入（DESKTOP-003 阻断项）。
+ * 授权来源合并（进程内 `grants` 与环境变量取并集，且受 `offlineOnly` 上限约束）：
+ *   · L1/L2：`DEFAULT_NETWORK_GRANTS` 默认开放用户主动配置的本机/远程 BYOK 模型（亦兼容 `SHINIAN_DESKTOP_ALLOW_REMOTE=1`）；
+ *   · L3：`SHINIAN_ALLOW_RESEARCH=1`（默认关闭，需显式授权，桌面壳层默认硬置 `0`）；
+ *   · `offlineOnly`：若启用，优先于用户授权，统一压低上限至 L1。
  */
 export function resolveNetworkPolicy(): NetworkPolicy {
   const runtimeMode = getRuntimeMode();
