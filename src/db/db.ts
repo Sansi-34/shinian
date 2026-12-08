@@ -96,7 +96,12 @@ function openDatabase(verifiedFile: string, busyTimeoutMs: number = DEFAULT_BUSY
 
 // 按文件顺序执行，已执行的记录在该库自己的 _migrations 表里。
 // 两个目录（业务迁移 / 控制库迁移）共用这一份执行器，各自持有独立的 _migrations。
-function runMigrations(conn: Conn, migrationsDir: string, label: string): void {
+function runMigrations(
+  conn: Conn,
+  migrationsDir: string,
+  label: string,
+  allowPendingMigrations = false,
+): void {
   if (!fs.existsSync(migrationsDir)) return;
   conn.exec(`CREATE TABLE IF NOT EXISTS _migrations (
     name TEXT PRIMARY KEY,
@@ -109,20 +114,18 @@ function runMigrations(conn: Conn, migrationsDir: string, label: string): void {
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
-  // ---- DESKTOP-BOOT-001 §07：桌面模式禁止「静默升级」已有数据库 ----------------
-  // 迁移门禁（`desktop/migrationGate.ts`）尚未接线（全仓 0 处 import），因此桌面运行时
-  // **不提供**任何自动迁移路径：只要该库已经有迁移历史、且本次存在待应用迁移，就直接拒绝，
-  // 避免在「无停机快照、无写入者确认、无降级保护」的情况下改用户的库。
-  //  - 全新库（appliedCount === 0）不受影响：首次创建合成 Vault 的正常路径。
+  // ---- DESKTOP-BOOT-001 §07：桌面模式禁止「无门禁的静默升级」已有数据库 --------
+  // 只有当桌面壳已完成升级前快照与写入者停机确认、并显式下发 `allowPendingMigrations: true`
+  // 时才允许对既有库执行前向增量 SQL 迁移；否则依然 fail closed 拒绝。
+  //  - 全新库（appliedCount === 0）不受影响：首次创建 Vault 的正常路径。
   //  - Web 模式（getRuntimeMode() !== 'desktop'）行为与此前**完全一致**，零回归。
-  if (getRuntimeMode() === 'desktop') {
+  if (getRuntimeMode() === 'desktop' && !allowPendingMigrations) {
     const appliedRow = conn.prepare('SELECT COUNT(*) AS n FROM _migrations').get() as { n: number };
     const pending = files.filter((f) => !applied.get(f));
     if (appliedRow.n > 0 && pending.length > 0) {
       throw new Error(
         `[migration:${label}] 检测到 ${pending.length} 个待应用迁移（首个：${pending[0]}），`
-          + '而桌面迁移门禁（migrationGate）尚未接线：为避免无停机快照的静默升级，已拒绝启动。'
-          + ' 请先在受控环境完成迁移并验证，再打开该工作空间。',
+          + '而本次启动未通过桌面升级门禁（allowPendingMigrations=false）：为避免无停机快照的静默升级，已拒绝启动。',
       );
     }
   }
@@ -255,6 +258,7 @@ function resolveEffectiveOptions(
     busyTimeoutMs,
     keyProvider: options?.keyProvider ?? null,
     vaultJsonPath,
+    allowPendingMigrations: options?.allowPendingMigrations === true,
   };
 }
 
@@ -370,6 +374,7 @@ export function initDatabase(options?: Partial<DatabaseRuntimeOptions>): Databas
       keyProviderFingerprint: gateFingerprint,
       // null = 不声明，由门禁自己从 vault.json 读取并比对。
       masterKeyFingerprint: null,
+      allowPendingMigrations: requested.allowPendingMigrations === true,
     });
     // 非敏感日志：只有计数、状态与非敏感身份，不含密钥/令牌/正文。
     console.log(
@@ -409,9 +414,10 @@ export function initDatabase(options?: Partial<DatabaseRuntimeOptions>): Databas
       keyProvider = options.keyProvider ?? null;
     }
 
+    const allowPending = requested.allowPendingMigrations === true;
     const controlInstance = openDatabase(requested.controlDbPath, requested.busyTimeoutMs);
     openedNow.push(controlInstance);
-    runMigrations(controlInstance, requested.controlMigrationsDir, 'control');
+    runMigrations(controlInstance, requested.controlMigrationsDir, 'control', allowPending);
     controlConn = controlInstance;
     controlDrizzleInstance = drizzle(controlInstance);
 
@@ -420,6 +426,7 @@ export function initDatabase(options?: Partial<DatabaseRuntimeOptions>): Databas
       requested.tenantDbPath,
       requested.busyTimeoutMs,
       requested.migrationsDir,
+      allowPending,
     );
     defaultTenantConn = tenant;
 
@@ -676,7 +683,12 @@ export function openTenant(file: string, busyTimeoutMs?: number): Conn {
   return openTenantConn(verifiedFile, busyTimeoutMs);
 }
 
-function openTenantConn(verifiedFile: string, busyTimeoutMs?: number, migrationsDir?: string): Conn {
+function openTenantConn(
+  verifiedFile: string,
+  busyTimeoutMs?: number,
+  migrationsDir?: string,
+  allowPendingMigrations = false,
+): Conn {
   const opened = tenants.get(verifiedFile);
   if (opened) return opened;
   const conn = openDatabase(
@@ -690,7 +702,12 @@ function openTenantConn(verifiedFile: string, busyTimeoutMs?: number, migrations
     // `tenantMigrationsDir`。该常量按产物位置解析（dist/core/db/db.js → `<app>/dist/drizzle/migrations`），
     // 与注入的 `<app>/drizzle/migrations` 不一致；而 runMigrations 对不存在的目录**静默返回**，
     // 结果是桌面端默认租户库 0 迁移建库且不报错。现改为显式传参，并在 initDatabase 内校验目录存在。
-    runMigrations(conn, migrationsDir ?? activeOptions?.migrationsDir ?? tenantMigrationsDir, 'tenant');
+    runMigrations(
+      conn,
+      migrationsDir ?? activeOptions?.migrationsDir ?? tenantMigrationsDir,
+      'tenant',
+      allowPendingMigrations,
+    );
   } catch (error) {
     // 迁移失败：立刻关闭，避免留下一个未登记的悬空连接
     try {

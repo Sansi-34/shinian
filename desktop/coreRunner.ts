@@ -76,8 +76,8 @@ export type CoreRunnerState = 'idle' | 'forking' | 'ready' | 'stopping' | 'stopp
  * `SHINIAN_ALLOW_MCP_*` / `SHINIAN_ALLOW_RESEARCH`）。REAUDIT-BOOT-003 §5 明确要求
  * 「下一候选应将批准的合成环境显式传给子进程」。
  *
- * 因此这里只放行运行系统必需项，其余一律不传；并把三道能力开关**硬置 0**：
- * 桌面端 `offlineOnly` 恒为 true，发行策略本就是关闭第三方工具执行与联网研究，
+ * 因此这里只放行运行系统必需项及 `SHINIAN_OFFLINE_ONLY`，其余一律不传；并把三道高风险外联/执行开关**硬置 0**：
+ * 桌面端默认关闭第三方 MCP 执行与 L3 联网研究（仅允许用户显式配置的 L1/L2 BYOK 模型，未配置时纯离线），
  * 即使启动者 shell 里配了这些变量也不会被 Core 读到。
  */
 const CORE_ENV_ALLOWLIST: readonly string[] = [
@@ -183,6 +183,10 @@ export interface DesktopDatabaseRuntimeOptions {
    * 不传时门禁会按 `dirname(controlDbPath)/vault.json` 推导。
    */
   readonly vaultJsonPath?: string;
+  /**
+   * 受控增量升级开关（默认 false）：仅在主进程完成升级前快照且确认无其它写入者时显式置 true。
+   */
+  readonly allowPendingMigrations?: boolean;
 }
 
 /**

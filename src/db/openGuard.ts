@@ -212,6 +212,15 @@ export interface OpenGuardInput {
    * 非 null 且与 `vault.json#vaultId` 不一致 → `db_fingerprint_mismatch`。
    */
   readonly expectedVaultId?: string | null;
+  /**
+   * 桌面端受控增量升级开关（默认 false，fail closed）。
+   *
+   * 仅当桌面壳已完成升级前快照且确认无其它写入者运行时才显式传 `true`：
+   *  - 仍强制校验迁移清单 SHA-256、vault.json 版本/身份、路径包含、有序前缀、双库齐全与主密钥指纹；
+   *  - 仅对「已应用迁移是候选序列的合法有序真前缀」返回 `state: 'upgradeable'` 放行，
+   *    其余未知迁移/乱序/高版本依然一律拒绝。
+   */
+  readonly allowPendingMigrations?: boolean;
 }
 
 /** 单套迁移资源的体检结论（非敏感：只有计数与目录）。 */
@@ -246,7 +255,9 @@ export type DatabaseGuardState =
   /** 文件存在但没有任何用户表、也没有迁移记录 → 视同全新库。 */
   | 'empty'
   /** 已应用集合恰好等于当前候选集合 → 已知且兼容。 */
-  | 'compatible';
+  | 'compatible'
+  /** 已应用集合是当前候选集合的合法有序真前缀，且调用方显式授权受控升级。 */
+  | 'upgradeable';
 
 export interface DatabaseGuardConclusion {
   readonly label: 'control' | 'tenant';
@@ -851,6 +862,7 @@ function probeExistingDatabase(
   label: 'control' | 'tenant',
   file: string,
   candidate: readonly string[],
+  allowPendingMigrations = false,
 ): DatabaseProbeResult {
   if (!isNonEmptyString(file)) {
     throw reject('db_unreadable', `[open-guard] 拒绝打开：${label} 库路径未提供。`, [
@@ -971,8 +983,11 @@ function probeExistingDatabase(
       );
     }
     if (applied.length < candidate.length) {
-      // 前缀相符但没走完 = 存在待应用迁移 = 需要升级（本轮不支持）。
+      // 前缀相符但没走完 = 存在待应用迁移。
       const pending = candidate.slice(applied.length);
+      if (allowPendingMigrations) {
+        return { state: 'upgradeable', applied, userTableCount: userTables.length, sizeBytes };
+      }
       throw reject(
         'db_upgrade_not_supported',
         `[open-guard] 拒绝打开：${label} 库有 ${pending.length} 个待应用迁移，本轮不支持升级数据库。`,
@@ -1127,8 +1142,19 @@ export function assertOpenableBeforeWrite(input: OpenGuardInput): OpenGuardRepor
   assertDatabaseInsideVault(input.tenantDbPath, vaultJsonPath, 'tenant');
 
   // ④ 既有库的迁移历史（只读打开、读完即关）
-  const controlProbe = probeExistingDatabase('control', input.controlDbPath, controlResources.sqlFiles);
-  const tenantProbe = probeExistingDatabase('tenant', input.tenantDbPath, tenantResources.sqlFiles);
+  const allowPendingMigrations = input.allowPendingMigrations === true;
+  const controlProbe = probeExistingDatabase(
+    'control',
+    input.controlDbPath,
+    controlResources.sqlFiles,
+    allowPendingMigrations,
+  );
+  const tenantProbe = probeExistingDatabase(
+    'tenant',
+    input.tenantDbPath,
+    tenantResources.sqlFiles,
+    allowPendingMigrations,
+  );
 
   // ⑤ 联合分类：**两侧必须同为「全新」或同为「已存在且兼容」**（DESKTOP-BOOT-003D FIX-05）。
   //

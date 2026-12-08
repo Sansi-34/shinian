@@ -205,6 +205,8 @@ function buildRuntimeConfig(payload: CoreInitPayload, keyProvider: KeyProvider |
       ...(typeof database.vaultJsonPath === 'string' && database.vaultJsonPath.length > 0
         ? { vaultJsonPath: database.vaultJsonPath }
         : {}),
+      // 受控增量升级开关：仅当桌面主进程完成升级前快照并显式放行时为 true。
+      ...(database.allowPendingMigrations === true ? { allowPendingMigrations: true } : {}),
       keyProvider,
     },
     desktopToken: payload.desktopToken,
@@ -412,7 +414,12 @@ async function startChildEntry(): Promise<void> {
       });
     } catch (error) {
       initState = 'stopped';
-      postError('init_failed', messageOf(error));
+      const structuredCode = isRecord(error)
+        && typeof error.code === 'string'
+        && /^[a-z0-9_]{1,48}$/i.test(error.code)
+        ? error.code
+        : 'init_failed';
+      postError(structuredCode, messageOf(error));
       exitSoon(1);
     }
   };

@@ -171,6 +171,13 @@ export async function evaluateMigrationGate(input: {
   /** 必须由 SHELL 依据 CoreLifecycleState === 'stopped' && !canStartWriter 提供，不得由本模块推断。 */
   readonly writersConfirmedStopped: boolean;
   readonly backupsDir: string;
+  /** 可选：显式指定随包 `drizzle/` 目录根路径（与 Core 的 migrationsDir 同源）。 */
+  readonly migrationsRoot?: string;
+  /**
+   * 可选（默认 false）：若检测到非空 `-wal`（上次异常断电/强制退出残留未刷盘帧），
+   * 是否在确认无活跃写入者的前提下把 `-wal` / `-shm` 一并纳入升级前快照而不阻断升级。
+   */
+  readonly includeNonEmptyWalInSnapshot?: boolean;
 }): Promise<MigrationGateDecision> {
   /* ---------- 0. 输入 / 身份 ---------- */
   if (!isPlainObject(input)) {
@@ -235,7 +242,7 @@ export async function evaluateMigrationGate(input: {
   }
 
   // 迁移清单：**只做静态文件名对比**（不连库、不查已执行记录）
-  const inventory = readStaticMigrationInventory();
+  const inventory = readStaticMigrationInventory(input.migrationsRoot);
   if (inventory === null) {
     return block(
       'pending_unknown',
@@ -264,14 +271,14 @@ export async function evaluateMigrationGate(input: {
   }
 
   /* ---------- ③ 升级前快照（只读复制 + SHA-256） ---------- */
-  const walArtifacts = [
-    ...findWriteAheadArtifacts(paths.controlDb),
-    ...findWriteAheadArtifacts(paths.tenantDb),
-  ];
-  if (walArtifacts.length > 0) {
+  const controlWal = inspectWriteAheadArtifacts(paths.controlDb);
+  const tenantWal = inspectWriteAheadArtifacts(paths.tenantDb);
+  const nonEmptyWalNames = [...controlWal.nonEmptyNames, ...tenantWal.nonEmptyNames];
+  const includeNonEmptyWal = input.includeNonEmptyWalInSnapshot === true;
+  if (nonEmptyWalNames.length > 0 && !includeNonEmptyWal) {
     return block(
       'snapshot_failed',
-      `检测到写前日志残留（${walArtifacts.join('、')}）：此时复制出来的库不构成一致恢复点，`
+      `检测到未收敛的写前日志残留（${nonEmptyWalNames.join('、')}）：此时仅复制主库文件不构成一致恢复点，`
       + '因此既不做快照，也不允许进入迁移。注意：本次没有任何迁移被执行，Vault 未被修改。',
       { pendingMigrations, recoveryPath: ROLLBACK_INSTRUCTION },
     );
@@ -284,17 +291,21 @@ export async function evaluateMigrationGate(input: {
     });
   }
 
+  const snapshotSources: Array<{ readonly name: string; readonly sourcePath: string }> = [
+    { name: VAULT_JSON_FILE_NAME, sourcePath: paths.vaultJson },
+    { name: CONTROL_DB_FILE_NAME, sourcePath: paths.controlDb },
+    { name: TENANT_DB_FILE_NAME, sourcePath: paths.tenantDb },
+    ...(includeNonEmptyWal ? [...controlWal.extraSnapshotSources, ...tenantWal.extraSnapshotSources] : []),
+  ];
+
   const outcome = takePreMigrationSnapshot({
     backupsDir: input.backupsDir,
     vault,
     formatVersion,
     schemaVersion,
-    sources: [
-      { name: VAULT_JSON_FILE_NAME, sourcePath: paths.vaultJson },
-      { name: CONTROL_DB_FILE_NAME, sourcePath: paths.controlDb },
-      { name: TENANT_DB_FILE_NAME, sourcePath: paths.tenantDb },
-    ],
+    sources: snapshotSources,
     pendingMigrations,
+    includedWalNames: includeNonEmptyWal ? nonEmptyWalNames : [],
   });
   if (!outcome.ok) {
     return block('snapshot_failed', outcome.message, {
@@ -332,22 +343,26 @@ export async function evaluateMigrationGate(input: {
  * 任一目录缺失或读不出文件名 → 返回 `null`（调用方据此 `blocked: pending_unknown`）。
  * 排序方式与 `src/db/db.ts` 的迁移执行器一致（默认 `.sort()`），保证清单顺序 = 执行顺序。
  */
-function readStaticMigrationInventory(): StaticMigrationInventory | null {
-  let moduleDir: string;
-  try {
-    moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  } catch {
-    return null;
+function readStaticMigrationInventory(explicitRoot?: string): StaticMigrationInventory | null {
+  const rootCandidates: string[] = [];
+  if (typeof explicitRoot === 'string' && explicitRoot.trim().length > 0) {
+    rootCandidates.push(path.resolve(explicitRoot));
+  } else {
+    let moduleDir: string;
+    try {
+      moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    } catch {
+      return null;
+    }
+    rootCandidates.push(
+      path.resolve(moduleDir, '..', MIGRATIONS_ROOT_DIR_NAME),
+      path.resolve(moduleDir, '..', '..', MIGRATIONS_ROOT_DIR_NAME),
+    );
   }
-
-  const rootCandidates = [
-    path.resolve(moduleDir, '..', MIGRATIONS_ROOT_DIR_NAME),
-    path.resolve(moduleDir, '..', '..', MIGRATIONS_ROOT_DIR_NAME),
-  ];
 
   for (const migrationsRoot of rootCandidates) {
     try {
-      if (!fs.lstatSync(migrationsRoot).isDirectory()) continue;
+      if (!fs.statSync(migrationsRoot).isDirectory()) continue;
     } catch {
       continue;
     }
@@ -370,12 +385,18 @@ function readStaticMigrationInventory(): StaticMigrationInventory | null {
   return null;
 }
 
-/** 单层列出一个目录下的 `.sql` 文件名（不递归）；读不出返回 `null`。 */
+/** 单层列出一个目录下的 `.sql` 文件名（不递归）；兼容常规目录与 Electron asar 虚拟路径，读不出返回 `null`。 */
 function listSqlFileNames(dir: string): string[] | null {
   try {
-    const names = fs.readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.sql'))
-      .map((entry) => entry.name);
+    const names = fs.readdirSync(dir)
+      .filter((name) => {
+        if (!name.toLowerCase().endsWith('.sql')) return false;
+        try {
+          return fs.statSync(path.join(dir, name)).isFile();
+        } catch {
+          return false;
+        }
+      });
     return names.sort();
   } catch {
     return null;
@@ -403,6 +424,7 @@ function takePreMigrationSnapshot(opts: {
   readonly schemaVersion: number;
   readonly sources: readonly { readonly name: string; readonly sourcePath: string }[];
   readonly pendingMigrations: readonly string[];
+  readonly includedWalNames: readonly string[];
 }): SnapshotOutcome {
   let backupsDir: string;
   try {
@@ -468,7 +490,8 @@ function takePreMigrationSnapshot(opts: {
       // 口径必须写得比实际能力更保守：本模块不连库、不做写入探针。
       status: 'writers-stopped-asserted-by-caller',
       writersConfirmedStoppedByCaller: true,
-      writeAheadArtifactsPresent: false,
+      writeAheadArtifactsPresent: opts.includedWalNames.length > 0,
+      writeAheadArtifactsIncluded: opts.includedWalNames,
       sameRestorePointGuaranteed: true,
       requiredPrecondition:
         '调用方必须先确认 Core 已停止（三层停机）且排他锁未被其它进程持有；'
@@ -643,23 +666,51 @@ function copyFileWithSha256(sourcePath: string, destinationPath: string): { byte
 }
 
 /**
- * 查找 SQLite 的写前日志副作用文件（`-wal` / `-shm`）。
+ * 检查 SQLite 的写前日志副作用文件（`-wal` / `-shm`）。
  *
- * 它们存在 ⇒ 上一次写入没有正常收敛 ⇒ 单靠复制主库文件不能保证一致快照，
- * 因此门禁**直接 blocked**，不做「复制了就当成功」的处理。
+ * - `-wal` 不存在或为 0 字节：不含任何未 checkpoint 的事务帧（SQLite 对 WAL 模式库做
+ *   只读探测后也会留下 0 字节 `-wal` 与 `-shm` 索引缓存），主库文件本身即是完整恢复点；
+ * - `-wal` 存在且 > 0 字节（或为非普通文件/链接）：记为未收敛的 WAL 残留。调用方默认阻断，
+ *   或在 `includeNonEmptyWalInSnapshot: true` 时连同 `-wal`（及配套 `-shm`）按字节纳入快照。
  */
-function findWriteAheadArtifacts(dbPath: string): string[] {
-  const found: string[] = [];
-  for (const suffix of ['-wal', '-shm'] as const) {
-    const candidate = `${dbPath}${suffix}`;
-    try {
-      fs.lstatSync(candidate);
-      found.push(`${path.basename(dbPath)}${suffix}`);
-    } catch {
-      /* 不存在是正常情况 */
-    }
+function inspectWriteAheadArtifacts(dbPath: string): {
+  readonly nonEmptyNames: readonly string[];
+  readonly extraSnapshotSources: readonly { readonly name: string; readonly sourcePath: string }[];
+} {
+  const walPath = `${dbPath}-wal`;
+  const walName = `${path.basename(dbPath)}-wal`;
+  let walStat: Stats | null = null;
+  try {
+    walStat = fs.lstatSync(walPath);
+  } catch {
+    walStat = null;
   }
-  return found;
+  if (walStat === null) {
+    return { nonEmptyNames: [], extraSnapshotSources: [] };
+  }
+  if (walStat.isSymbolicLink() || !walStat.isFile()) {
+    return { nonEmptyNames: [walName], extraSnapshotSources: [] };
+  }
+  if (walStat.size === 0) {
+    return { nonEmptyNames: [], extraSnapshotSources: [] };
+  }
+
+  const nonEmptyNames: string[] = [walName];
+  const extraSnapshotSources: Array<{ readonly name: string; readonly sourcePath: string }> = [
+    { name: walName, sourcePath: walPath },
+  ];
+  const shmPath = `${dbPath}-shm`;
+  const shmName = `${path.basename(dbPath)}-shm`;
+  try {
+    const shmStat = fs.lstatSync(shmPath);
+    if (!shmStat.isSymbolicLink() && shmStat.isFile()) {
+      nonEmptyNames.push(shmName);
+      extraSnapshotSources.push({ name: shmName, sourcePath: shmPath });
+    }
+  } catch {
+    /* 不存在 shm 时仅纳入 wal */
+  }
+  return { nonEmptyNames, extraSnapshotSources };
 }
 
 /* ==========================================================================

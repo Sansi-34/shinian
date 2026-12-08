@@ -114,6 +114,7 @@ import {
   resolveDesktopRuntimePaths,
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
+import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
   SHINIAN_DIR_NAME,
@@ -1206,7 +1207,11 @@ function requireClientDir(): string {
   return dir;
 }
 
-function buildCoreRuntimeConfig(instanceId: string, token: string): DesktopCoreRuntimeConfig {
+function buildCoreRuntimeConfig(
+  instanceId: string,
+  token: string,
+  allowPendingMigrations = false,
+): DesktopCoreRuntimeConfig {
   const active = vaultSession;
   if (active === null) {
     throw new Error('vault_session_missing: 未激活任何 Vault，拒绝启动 Core。');
@@ -1232,6 +1237,7 @@ function buildCoreRuntimeConfig(instanceId: string, token: string): DesktopCoreR
       // DESKTOP-BOOT-003C FIX-C05：把 vault.json 路径交给 Core，供打开前门禁校验
       // Vault 版本 / schema 版本 / 主密钥指纹（门禁在打开任何 SQLite 之前执行）。
       vaultJsonPath: active.paths.vaultJson,
+      ...(allowPendingMigrations ? { allowPendingMigrations: true } : {}),
     },
   };
 }
@@ -1277,13 +1283,62 @@ function assertNoInheritedProductionEnv(): void {
   );
 }
 
+/** 判断 Core 启动拒绝是否精确命中 `db_upgrade_not_supported`（既有库仅需前向增量迁移）。 */
+function isDbUpgradeRequiredError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.includes('db_upgrade_not_supported');
+}
+
 /**
  * 启动 Core 并等到 `ready`（20 秒超时视为失败并回收子进程）。
  *
- * fail closed 三件套：fork 抛错 / ready 超时 / ready 报错 → 写脱敏日志 + 回收子进程 + 向上抛错
- * （由 `fatal()` 弹可读错误对话框并以非 0 退出码停机），**不做任何静默降级**。
+ * 默认 `allowPendingMigrations = false`（普通启动零快照开销）；若既有数据库仅因新版本
+ * 新增前向 SQL 迁移而命中 `db_upgrade_not_supported`，则在确认试探子进程完全退出后，
+ * 自动调用 `evaluateMigrationGate()` 留存升级前完整快照（含 SHA-256 与 manifest.json），
+ * 随后以 `allowPendingMigrations = true` 重新启动 Core 完成受控增量升级。
  */
 async function startCore(): Promise<number> {
+  try {
+    return await startCoreOnce(false);
+  } catch (error: unknown) {
+    if (!isDbUpgradeRequiredError(error) || core !== null || exitLatch) {
+      throw error;
+    }
+    const active = vaultSession;
+    if (active === null || !recheckLockOwnership(active.lock)) {
+      throw new Error('vault_lock_ownership_lost：准备执行数据库升级前，本地锁所有权复核失败。');
+    }
+    logLine('info', '检测到新版本包含数据库增量迁移，开始执行升级前安全门禁与快照备份…');
+    const decision = await evaluateMigrationGate({
+      vault: active.info,
+      writersConfirmedStopped: true,
+      backupsDir: active.paths.backupsDir,
+      migrationsRoot: path.join(app.getAppPath(), 'drizzle'),
+      includeNonEmptyWalInSnapshot: true,
+    });
+    if (decision.action !== 'proceed' || !decision.snapshot.taken) {
+      logLine(
+        'error',
+        `数据库升级前门禁阻止（code=${String(decision.code)}）：${decision.message}`,
+      );
+      throw new Error(
+        `migration_gate_blocked（${String(decision.code ?? 'blocked')}）：${decision.message}`
+          + (decision.recoveryPath ? `\n恢复指引：${decision.recoveryPath}` : ''),
+      );
+    }
+    logLine(
+      'info',
+      `升级前快照已完成：path=${String(decision.snapshot.snapshotPath)} `
+        + `sha256=${String(decision.snapshot.sha256).slice(0, 12)}…，正在应用数据库增量迁移…`,
+    );
+    resetCoreErrorState();
+    resetStopRecords();
+    setCoreLifecycle('stopped');
+    return await startCoreOnce(true);
+  }
+}
+
+async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
   // DESKTOP-BOOT-003D FIX-01：退出过程中禁止再 fork 新的写入者。
   assertNotExiting('Core 启动');
   assertNoInheritedProductionEnv();
@@ -1300,7 +1355,8 @@ async function startCore(): Promise<number> {
   const plan = resolveCoreLaunchPlan();
   logLine(
     'info',
-    `Core 启动方案：mode=${plan.mode} entry=${plan.entryPath} execArgv=${plan.execArgv === undefined ? '(none)' : plan.execArgv.join(' ')}`,
+    `Core 启动方案：mode=${plan.mode} entry=${plan.entryPath} execArgv=${plan.execArgv === undefined ? '(none)' : plan.execArgv.join(' ')}`
+      + (allowPendingMigrations ? ' allowPendingMigrations=true' : ''),
   );
 
   let handle: CoreHandle;
@@ -1308,7 +1364,7 @@ async function startCore(): Promise<number> {
     handle = forkCore({
       coreEntryPath: plan.entryPath,
       ...(plan.execArgv === undefined ? {} : { execArgv: plan.execArgv }),
-      runtimeConfig: buildCoreRuntimeConfig(instanceId, token),
+      runtimeConfig: buildCoreRuntimeConfig(instanceId, token, allowPendingMigrations),
       // DESKTOP-BOOT-003D FIX-02：**传独立副本**。Runner 只清零自己的副本，
       // Vault 会话的 Buffer 由会话在自身释放时清零；两者互不影响。
       masterKey: Buffer.from(active.masterKey),
@@ -1385,11 +1441,19 @@ async function startCore(): Promise<number> {
     return ready.port;
   } catch (error: unknown) {
     const detail = error instanceof Error ? error.message : 'unknown';
-    logLine('error', `Core 启动失败（mode=${plan.mode}）：${detail}`);
-    setCoreLastError('core_ready_failed', `Core 未能在 ready 握手中就绪（mode=${plan.mode}）。`);
-    const result = await handle.stop('ready-failed');
+    const upgradeProbe = !allowPendingMigrations && isDbUpgradeRequiredError(error);
+    logLine(
+      upgradeProbe ? 'info' : 'error',
+      upgradeProbe
+        ? `Core 探测到既有数据库需增量迁移（mode=${plan.mode}），即将回收探针子进程并执行升级前快照。`
+        : `Core 启动失败（mode=${plan.mode}）：${detail}`,
+    );
+    if (!upgradeProbe) {
+      setCoreLastError('core_ready_failed', `Core 未能在 ready 握手中就绪（mode=${plan.mode}）。`);
+    }
+    const result = await handle.stop(upgradeProbe ? 'upgrade-probe' : 'ready-failed');
     // FIX-C03：进程退出 / 退出码 / 数据库关闭 / WAL 分开登记。
-    recordCoreStop(result, 'ready-failed');
+    recordCoreStop(result, upgradeProbe ? 'upgrade-probe' : 'ready-failed');
     logLine(
       result.confirmed ? 'info' : 'error',
       `启动失败后停机：layer=${result.layer} evidence=${result.evidence} exitCode=${String(result.exitCode)} `
@@ -1617,10 +1681,9 @@ function isBootProbeMode(): boolean {
  * 目的：在**不启动 Core、不打开任何数据库、不读取 app-config、不接触任何 Vault** 的前提下，
  * 验证「Electron 主进程 + 窗口 + 会话安全基线」这一层是真的能跑起来的。
  *
- * 为什么需要它：正常启动路径是 `resolveStartupVaultPath()` → `activateVault()` →
- * `startCore()` → `createMainWindow(port)`，**窗口依赖 Core 端口**；无工作空间时走
- * `runFirstRunFlow()` 只弹原生对话框、不建窗。因此"只开窗口、不起 Core"在现有实现里
- * 没有天然入口 —— 这个函数就是那个入口，且被三重封条限制：
+ * 为什么需要它：正常启动路径是 `resolveStartupVaultPath()` → `activateInitialVault()` →
+ * `startCore()` → `createMainWindow(port)`，**窗口依赖 Core 端口**；启动失败时也不建窗。
+ * 因此"只开窗口、不起 Core"在现有实现里没有天然入口 —— 这个函数就是那个入口，且被三重封条限制：
  *   1. 仅在 `!app.isPackaged`（开发态）生效；
  *   2. 必须显式传 `--boot-probe` 参数；
  *   3. `bootstrap()` 里在 `loadAppConfig()` 之前就 return（不会读用户配置/最近工作空间）。
@@ -2967,32 +3030,7 @@ async function resolveStartupVaultPath(): Promise<string> {
   return fallbackDefault;
 }
 
-/* ==========================================================================
- * 首次使用（契约 §07）
- * ==========================================================================
- * 硬约束（Lead 定案）：
- *  - **不引入** `file://`、自定义协议、Core 空壳模式，也不改 `src/server/**`；
- *  - 全部用**原生对话框**：欢迎框（创建 / 打开 / 退出）→ 原生目录选择 → `probeVaultDirectory()` 分类
- *    → 用户明确确认 → 走与 `createVault`/`openVault` IPC **同一条**链路
- *    （`switchVaultToPath` → `activateResolvedVault` → `startCore()` → 注册 IPC → 建窗 → 推 `workspace:ready`）；
- *  - 全流程可取消：取消目录选择回到欢迎框；在欢迎框选「退出」→ `shutdown('no-vault-selected', 0)`。
- */
-
-/** 首次使用的目录选择：两种意图各用一个原生目录对话框；结果登记进授予表（§3.4 来源 A）。 */
-async function promptFirstRunDirectory(mode: 'create' | 'open'): Promise<string | null> {
-  const creating = mode === 'create';
-  const result = await showOpenDialogToMain({
-    title: creating ? '选择一个空目录来创建新的工作空间' : '选择已有工作空间目录',
-    buttonLabel: creating ? '在此创建' : '打开',
-    properties: creating ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
-  });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  const chosen = path.resolve(result.filePaths[0]);
-  grantApprovedDir(chosen);
-  return chosen;
-}
-
-/** 「该工作空间由更新版本写入」的统一拒绝文案。 */
+/** 「该工作空间由更新版本写入」的统一拒绝文案（供菜单手动切换目录使用）。 */
 async function warnIncompatibleNewer(dirPath: string, probe: VaultDirectoryProbe): Promise<void> {
   await showMessageBoxToMain({
     type: 'error',
@@ -3005,178 +3043,9 @@ async function warnIncompatibleNewer(dirPath: string, probe: VaultDirectoryProbe
       '旧版本软件打开新版本工作空间会静默损坏数据，已拒绝打开。',
       '请升级拾念桌面版后重试。',
     ].join('\n'),
-    buttons: ['重新选择目录'],
+    buttons: ['知道了'],
     noLink: true,
   });
-}
-
-/**
- * 依据 `probeVaultDirectory()` 的分类结果，决定本次目录选择的**最终意图**。
- *
- * 返回 `'create' | 'open'` 表示继续；`null` 表示本次选择作废、回到欢迎框。
- * 纪律：**不把「创建」静默改成「打开」**——必须由用户在读到明确说明后再确认一次。
- */
-async function resolveFirstRunMode(
-  mode: 'create' | 'open',
-  dirPath: string,
-  probe: VaultDirectoryProbe,
-): Promise<'create' | 'open' | null> {
-  if (mode === 'create') {
-    if (probe.kind === 'absent' || probe.kind === 'empty') return 'create';
-
-    if (probe.kind === 'existing-vault') {
-      const answer = await showMessageBoxToMain({
-        type: 'warning',
-        title: '该目录已经是拾念工作空间',
-        message: '所选目录已经是拾念工作空间',
-        detail: [
-          `目录：${dirPath}`,
-          '',
-          '你选择的是「创建新的工作空间」，但该目录里已存在工作空间数据。',
-          '继续将改为「打开」这个已有工作空间：不会覆盖、不会重建、不会写入任何新数据。',
-          '若要新建，请改选一个空目录，或先在该目录下新建一个子文件夹。',
-        ].join('\n'),
-        buttons: ['改为打开它', '重新选择目录'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      });
-      return answer.response === 0 ? 'open' : null;
-    }
-
-    if (probe.kind === 'foreign-dir') {
-      await showMessageBoxToMain({
-        type: 'warning',
-        title: '该目录不能用于创建',
-        message: '所选目录不是空目录',
-        detail: [
-          `目录：${dirPath}`,
-          '',
-          '拾念只把数据写进一个专用目录，不会混进已有文件里。',
-          '请选择一个空目录，或先在该目录下新建一个子文件夹再选择它。',
-          `（技术原因：${probe.reason}）`,
-        ].join('\n'),
-        buttons: ['重新选择目录'],
-        noLink: true,
-      });
-      return null;
-    }
-
-    await warnIncompatibleNewer(dirPath, probe);
-    return null;
-  }
-
-  // mode === 'open'
-  if (probe.kind === 'existing-vault') return 'open';
-  if (probe.kind === 'incompatible-newer') {
-    await warnIncompatibleNewer(dirPath, probe);
-    return null;
-  }
-  await showMessageBoxToMain({
-    type: 'warning',
-    title: '该目录不是拾念工作空间',
-    message: '所选目录不是拾念工作空间',
-    detail: [
-      `目录：${dirPath}`,
-      '',
-      '该目录里没有拾念的工作空间数据（缺少 .shinian/vault.json）。',
-      '请选择之前用拾念创建过的工作空间目录；若要新建，请改选「创建新的工作空间」。',
-      `（技术原因：${probe.reason}）`,
-    ].join('\n'),
-    buttons: ['重新选择目录'],
-    noLink: true,
-  });
-  return null;
-}
-
-/**
- * 原生首次使用流程：无可用工作空间时**不再直接退出**（否则用户第一次双击拾念会看到窗口一闪而过）。
- * 成功后统一走 `switchVaultToPath()`，与 IPC 链路完全同一条（不写第二套编排）。
- */
-async function runFirstRunFlow(): Promise<void> {
-  // 语义：`no-vault` = 「原生首次使用流程进行中」（此时还没有窗口，`getDesktopState()` 仍可正常返回）。
-  workspaceInitState = 'no-vault';
-  logLine('info', '首次使用流程：以原生对话框引导创建或打开工作空间。');
-
-  for (;;) {
-    const choice = await showMessageBoxToMain({
-      type: 'question',
-      title: '欢迎使用拾念 SHINIAN',
-      message: '还没有可用的工作空间',
-      detail: [
-        '拾念把数据保存在你选择的本地目录（「工作空间」）里，主密钥单独存放在系统安全存储中。',
-        '· 创建新的工作空间：选择一个空目录，或先在该目录下新建一个子文件夹。',
-        '· 打开已有工作空间：选择之前用拾念创建过的目录。',
-        DESKTOP_OFFLINE_ONLY
-          ? '当前桌面模式已开启强制离线（SHINIAN_OFFLINE_ONLY=1），不向任何远程服务发送数据。'
-          : '未配置模型时完全本地离线运行，配置外部模型后仅在你主动触发时联网。',
-      ].join('\n'),
-      buttons: ['创建新的工作空间', '打开已有工作空间', '退出'],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-
-    if (choice.response !== 0 && choice.response !== 1) {
-      logLine('info', '首次使用流程：用户选择退出（显式退出，不是故障）。');
-      await shutdown('no-vault-selected', 0);
-      return;
-    }
-
-    const intent: 'create' | 'open' = choice.response === 0 ? 'create' : 'open';
-    const dirPath = await promptFirstRunDirectory(intent);
-    if (dirPath === null) continue; // 取消目录选择 → 回到欢迎框（不是退出）
-
-    let probe: VaultDirectoryProbe;
-    try {
-      probe = probeVaultDirectory(dirPath);
-    } catch (error: unknown) {
-      const detail = error instanceof Error ? error.message : 'unknown';
-      logLine('warn', `首次使用流程：目录探测失败（${detail}），让用户重新选择。`);
-      continue;
-    }
-
-    const effective = await resolveFirstRunMode(intent, dirPath, probe);
-    if (effective === null) continue;
-
-    try {
-      // DESKTOP-BOOT-003D FIX-01：首次使用是「本次进程唯一一次装配」，不是热切换。
-      await runWorkspaceExclusive('first-run-activate', async () => {
-        await activateInitialVault(dirPath, effective);
-      });
-      return;
-    } catch (error: unknown) {
-      // DESKTOP-BOOT-003C FIX-C08（AG-BOOT-03）：首次使用失败以前会直接 `shutdown()` 杀掉应用，
-      // 用户既看不到锁/迁移的具体拒绝原因，也没有任何重试入口。现在：
-      //  - 结构化拒绝（含 VaultError 明细）已经写入 `workspaceRejection`，由 UI 可读展示；
-      //  - 不可重试时（锁所有者未知 / 迁移门禁拒绝）明确告知「本版本不支持自动恢复」；
-      //  - 回到欢迎框让用户换一个目录或显式退出（不再静默退出）。
-      const detail = error instanceof Error ? error.message : 'unknown';
-      logLine('error', `首次使用流程失败（返回欢迎框，不强制退出）：${detail}`);
-      const rejection = workspaceRejection;
-      const retryText = rejection === null || rejection.retryable
-        ? '可以重新选择一个目录再试。'
-        : '该工作空间当前无法自动恢复（锁的所有者无法确认或数据库版本不受支持），'
-          + '请按提示人工处理后重试，或选择其它目录。';
-      try {
-        await showMessageBoxToMain({
-          type: 'error',
-          title: '拾念 SHINIAN 打开工作空间失败',
-          message: rejection?.message ?? detail,
-          detail: [
-            `错误码：${rejection?.code ?? 'workspace_switch_failed'}`,
-            ...(rejection?.detail ?? []),
-            retryText,
-          ].join('\n'),
-          buttons: ['返回'],
-          noLink: true,
-        });
-      } catch {
-        // 无 GUI 时忽略（日志已有同义记录）。
-      }
-      continue;
-    }
-  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -3215,33 +3084,47 @@ async function bootstrap(): Promise<void> {
   logLine('info', `已载入 app-config（已知工作空间 ${loaded.config.vaults.length} 个）`);
 
   const vaultPath = await resolveStartupVaultPath();
-  // 方案 B 开箱即用：自动创建或打开默认数据目录（如 `<安装目录>\data`），直接进入主界面。
-  try {
-    await runWorkspaceExclusive('bootstrap', async () => {
-      await activateInitialVault(vaultPath, 'auto');
-    });
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    logLine('error', `自动打开默认数据目录失败（${vaultPath}）：${detail}，转入目录选择向导`);
-    const rejection = workspaceRejection;
+  // 方案 B 开箱即用：始终直接打开/创建/升级默认数据目录（如 `<安装目录>\data`），
+  // 启动阶段不再弹出工作空间选择向导。
+  for (;;) {
     try {
-      await showMessageBoxToMain({
-        type: 'warning',
-        title: '无法打开默认数据目录',
-        message: rejection?.message ?? detail,
-        detail: [
-          `目录：${vaultPath}`,
-          ...(rejection?.detail ?? []),
-          '',
-          '你可以选择打开已有数据目录，或选择新的目录重新初始化。',
-        ].join('\n'),
-        buttons: ['选择其他目录'],
-        noLink: true,
+      await runWorkspaceExclusive('bootstrap', async () => {
+        await activateInitialVault(vaultPath, 'auto');
       });
-    } catch {
-      // 无 GUI 时忽略
+      return;
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logLine('error', `启动默认数据目录失败（${vaultPath}）：${detail}`);
+      const rejection = workspaceRejection;
+      const canRetry = !exitLatch
+        && core === null
+        && vaultSession === null
+        && (rejection === null || rejection.retryable);
+      let shouldRetry = false;
+      try {
+        const answer = await showMessageBoxToMain({
+          type: 'error',
+          title: '拾念 SHINIAN 启动失败',
+          message: rejection?.message ?? detail,
+          detail: [
+            `数据目录：${vaultPath}`,
+            ...(rejection?.detail ?? []),
+            '',
+            `日志：${logFilePath}`,
+          ].join('\n'),
+          buttons: canRetry ? ['重试', '退出'] : ['退出'],
+          defaultId: 0,
+          cancelId: canRetry ? 1 : 0,
+          noLink: true,
+        });
+        shouldRetry = canRetry && answer.response === 0;
+      } catch {
+        shouldRetry = false;
+      }
+      if (shouldRetry) continue;
+      await shutdown('startup-failed', 1);
+      return;
     }
-    await runFirstRunFlow();
   }
 }
 

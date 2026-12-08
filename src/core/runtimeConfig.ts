@@ -52,6 +52,14 @@ export interface DatabaseRuntimeOptions {
    * 缺省时门禁会按 `path.dirname(controlDbPath)/vault.json` 推导。
    */
   vaultJsonPath?: string;
+  /**
+   * 桌面端受控增量升级开关（默认 false，fail closed）。
+   *
+   * 仅当桌面壳已完成：排他锁持有 + 确认无其它写入者运行 + `desktop/migrationGate.ts`
+   * 升级前快照落盘后，才显式传入 `true`，允许 `openGuard` 与 `runMigrations` 执行
+   * 合法有序的前向增量 SQL 迁移。未传或为 `false` 时，遇到待应用迁移仍严格拒绝。
+   */
+  allowPendingMigrations?: boolean;
 }
 
 /** Core 启动配置：Web 与桌面共用的唯一入参形状。 */
@@ -66,7 +74,7 @@ export interface RuntimeConfig {
   database: DatabaseRuntimeOptions;
   /** `runtimeMode === 'desktop'` 时必填（长度 ≥ 32，建议 32 字节随机 hex）。 */
   desktopToken?: string | null;
-  /** 缺省：desktop => true / web => false。desktop 恒为 true（除非显式放行，见下）。 */
+  /** 缺省：false（未配置模型时纯离线运行；显式传 true 或 SHINIAN_OFFLINE_ONLY=1 时强制仅允许回环）。 */
   offlineOnly?: boolean;
   instanceId?: string;
 }
@@ -103,8 +111,6 @@ export function resolveOfflineOnly(config: RuntimeConfig, env: NodeJS.ProcessEnv
  * 拒绝：
  *  - `runtimeMode` 不是 'web' / 'desktop'；
  *  - `runtimeMode === 'desktop'` 且 `desktopToken` 缺失或长度 < 32（或含空白/控制字符）；
- *  - `runtimeMode === 'desktop'` 且 `offlineOnly === false` 但未提供 `SHINIAN_DESKTOP_ALLOW_REMOTE=1`
- *    （提供了则打印"P0-01 未闭合，已强制离线"类说明后放行）；
  *  - 任一 `database.*` 路径为空 / 含前后空白 / 含控制字符；
  *    （`database.vaultJsonPath` 为**可选**字段：仅在提供时校验，DESKTOP-BOOT-003C FIX-C05）
  *  - `busyTimeoutMs` 非正整数；`port` 越界。
