@@ -1,0 +1,163 @@
+{
+  "schema": "shinian-source-snapshot-whitelist/v1",
+  "taskId": "SHINIAN-TASK-INFRA-002-CI",
+  "generatedAt": "2026-11-30T00:00:00+08:00",
+  "purpose": "声明哪些文件进入候选源码快照（远程隔离 CI 的构建上下文）。只允许源码、迁移、脚本、文档与 CI 工件；真实数据、密钥、备份、附件、依赖与构建产物一律不得进入。",
+  "semantics": {
+    "root": "仓库根目录（--root 参数）",
+    "selection": "worktree（当前工作区语义，含未提交与未跟踪文件），不是 git HEAD，也不读取 git 索引",
+    "pathForm": "相对 root 的 POSIX 形式（分隔符统一为 /），升序排序",
+    "symlinks": "不跟随符号链接/目录联接；符号链接文件与其下内容都不进入快照",
+    "precedence": "denyGlobs 优先于 include：任何命中 denyGlobs 的路径即使命中 include 也必须排除"
+  },
+  "includeRules": [
+    {
+      "id": "INC-01-src",
+      "include": [
+        "src/**"
+      ],
+      "reason": "应用源码（Electron/React 19 客户端 + Fastify 服务端 + Drizzle 数据层）。测试与类型检查的被测对象，必须进入候选快照。"
+    },
+    {
+      "id": "INC-02-scripts",
+      "include": [
+        "scripts/**"
+      ],
+      "reason": "测试编排、隔离守卫、合成桩、灾备 CLI 与 CI 脚本。远程 CI 需要 scripts/run_tests.py 与 scripts/test_*.py，必须进入快照；scripts/__pycache__/ 由 denyGlobs 排除。"
+    },
+    {
+      "id": "INC-03-drizzle",
+      "include": [
+        "drizzle/**"
+      ],
+      "reason": "迁移 SQL 与 meta 快照。OS-7（容器内合成库迁移）依赖 drizzle/migrations/*.sql，必须进入快照。"
+    },
+    {
+      "id": "INC-04-ci",
+      "include": [
+        "ci/**"
+      ],
+      "reason": "CI 工件自身（Dockerfile.test、本白名单、容器入口脚本）。构建上下文必须自包含，否则容器内无法复现同一候选。"
+    },
+    {
+      "id": "INC-05-root-manifests",
+      "include": [
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "vite.config.ts",
+        "drizzle.config.ts",
+        "index.html"
+      ],
+      "reason": "依赖版本锁、TypeScript/Vite/Drizzle 配置与前端入口。npm ci 只认 package-lock.json，必须随快照进入构建阶段。"
+    },
+    {
+      "id": "INC-06-public",
+      "include": [
+        "public/**"
+      ],
+      "reason": "Vite 静态资源（guide.html、promo.html）。构建与静态服务需要，属源码资产而非真实用户数据。"
+    },
+    {
+      "id": "INC-07-docs",
+      "include": [
+        "docs/**"
+      ],
+      "reason": "接口契约与设计文档，纯文本，用于候选自描述；不含密钥。"
+    },
+    {
+      "id": "INC-08-readme",
+      "include": [
+        "README.md"
+      ],
+      "reason": "项目说明与运行方式，候选可读性所需，纯文本。"
+    }
+  ],
+  "denyGlobs": [
+    {
+      "glob": "db/**",
+      "reason": "真实业务库、控制库、WAL/SHM 与 db/master.key 主密钥所在目录。本地优先产品的真实个人数据与解密密钥，绝不允许进入任何快照、镜像层或测试容器。"
+    },
+    {
+      "glob": "db/master.key",
+      "reason": "显式冗余声明（已被 db/** 覆盖）：主密钥是解密 AI 设置与附件的根凭据，一旦进入镜像层即无法用删除挽回。"
+    },
+    {
+      "glob": "backups/**",
+      "reason": "真实灾备产物（完整备份包、单库备份、恢复报告），含真实用户数据与加密资源副本。"
+    },
+    {
+      "glob": "output/**",
+      "reason": "审计、验收、复审与 CI 证据目录。属派生产物而非候选源码；同时避免清单自引用（清单写入 output/ 后又被自己纳入）与证据污染候选摘要。"
+    },
+    {
+      "glob": "node_modules/**",
+      "reason": "依赖目录。远程 CI 必须在构建阶段用 npm ci 从 package-lock.json 重装，绝不把宿主二进制依赖（含宿主 win32 原生绑定）复制进镜像。"
+    },
+    {
+      "glob": "dist/**",
+      "reason": "构建产物。应由构建阶段重新生成，保证可重复构建（reproducible build）。"
+    },
+    {
+      "glob": ".env*",
+      "reason": "环境文件（.env、.env.local、.env.standalone、.env.example）。可能含真实模型密钥、代理与部署凭据；容器内只允许由 run_remote_ci.py 生成的合成 --env-file 注入。"
+    },
+    {
+      "glob": "**/*.log",
+      "reason": "运行日志（如 audit-api.log）。可能含请求体、路径与令牌片段，属真实运行痕迹。"
+    },
+    {
+      "glob": "scripts/__pycache__/**",
+      "reason": "Python 字节码缓存，环境相关内容，不可重复，且可能残留宿主绝对路径。"
+    },
+    {
+      "glob": "**/__pycache__/**",
+      "reason": "任意深度的 Python 字节码缓存，同上。"
+    },
+    {
+      "glob": "**/*.pyc",
+      "reason": "单个字节码文件，同上。"
+    },
+    {
+      "glob": ".git/**",
+      "reason": "版本库内部数据（对象、引用、钩子、config 中的远程地址与凭据）。快照是工作区语义，不需要也不允许携带 .git。"
+    },
+    {
+      "glob": "**/*.mp4",
+      "reason": "宣传片等大体积媒体素材，与测试无关，且体积会破坏镜像与上下文可重复性。"
+    },
+    {
+      "glob": "*.mp4",
+      "reason": "根目录宣传片（冗余声明，同上）。"
+    },
+    {
+      "glob": "*.gif",
+      "reason": "大体积演示动图，与测试无关。"
+    },
+    {
+      "glob": "*.docx",
+      "reason": "教程文档二进制，与测试无关。"
+    },
+    {
+      "glob": "*.pdf",
+      "reason": "教程 PDF 二进制，与测试无关。"
+    },
+    {
+      "glob": "recon/**",
+      "reason": "一次性逆向分析与走查截图目录，含真实界面与用户数据截图。"
+    },
+    {
+      "glob": ".playwright-cli/**",
+      "reason": "本地浏览器调试配置与状态（可能含 cookie/会话）。"
+    },
+    {
+      "glob": "shots/**",
+      "reason": "走查截图。"
+    }
+  ],
+  "safetyNotes": [
+    "本白名单只做“包含声明”，实际复制由 scripts/ci/make_source_snapshot.py 执行，并对复制结果再做一次 denyGlobs 复核。",
+    "候选源码清单与摘要由 scripts/ci/candidate_manifest.py 依据本文件生成（契约 §8）。",
+    "远程 CI 的构建上下文就是快照目录；ci/Dockerfile.test 只 COPY 快照内容，不存在把宿主 db/、backups/、.env* 送进镜像的路径。"
+  ]
+}

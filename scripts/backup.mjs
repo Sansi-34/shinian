@@ -24,10 +24,42 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MISSING_TEST_ROOT_CAUSE,
+  TestIsolationError,
+  assertNoSymlinkOrJunctionInChain,
+  isDirectRun as isDirectRunModule,
+  isTestMode,
+  mkdirChainSafe,
+  resolveTestRootStrict,
+  resolveVerifiedChildPath,
+  validatePathForIsolation,
+} from './lib/testIsolation.mjs';
+import { enforceEntryGate } from './lib/testCommandGate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DB = path.join(ROOT, 'db', 'shinian.sqlite');
 const DEFAULT_OUT = path.join(ROOT, 'backups');
+
+function isDirectRun() {
+  return isDirectRunModule(import.meta.url);
+}
+
+/**
+ * 契约 §5.3 强制接入点：运行时测试命令门禁。
+ * 仅在测试模式（NODE_ENV=test / SHINIAN_TEST_MODE=1）执行；生产模式完全不执行（本 CLI 也是正式工具）。
+ * 未命中 test_whitelist.json 的已批准条目 → 结构化 stderr + 退出码 4，零副作用。
+ */
+function enforceTestCommandGate() {
+  if (!isTestMode(process.env)) return null;
+  const result = enforceEntryGate({ argv: process.argv.slice(2), entryFile: 'scripts/backup.mjs', emit: false });
+  if (result.exitCode !== 0) {
+    console.error(`[backup] 拒绝(test_command_not_approved): ${result.verdict.reason}`);
+    console.error(`[test-command-gate] test_command_not_approved ${JSON.stringify(result.record)}`);
+    process.exit(result.exitCode);
+  }
+  return result.verdict;
+}
 const CORE_TABLES = ['captures', 'attempts', 'attempt_references', 'accounts', 'mutation_receipts'];
 /**
  * 后续迭代新增的表：存在时校验并统计行数，缺失时只提示不判损坏。
@@ -106,10 +138,16 @@ function timestamp(d = new Date()) {
  * 以 O_EXCL 原子预留一个不存在的文件名；返回 { path, fd }。
  * 同秒冲突时依次尝试 -1、-2 ……，绝不覆盖已有文件。
  */
-function reserveDestination(outDir) {
+function reserveDestination(outDir, { testRoot = null, repoRoot = ROOT } = {}) {
   const base = `shinian-backup-${timestamp()}`;
   for (let i = 0; i <= 9999; i += 1) {
-    const candidate = path.join(outDir, i === 0 ? `${base}.sqlite` : `${base}-${i}.sqlite`);
+    const fileName = i === 0 ? `${base}.sqlite` : `${base}-${i}.sqlite`;
+    const candidate = resolveVerifiedChildPath('单库备份目标文件', outDir, fileName, {
+      testRoot,
+      repoRoot,
+      kind: 'file',
+      mustExist: false,
+    });
     try {
       const fd = fs.openSync(candidate, 'wx');
       return { path: candidate, fd };
@@ -187,14 +225,62 @@ function verifyDatabase(filePath) {
 }
 
 async function main() {
+  // ---- -1. 运行时门禁（仅测试模式）：未命中已批准条目 → stderr + 退出码 4，零副作用 ----
+  enforceTestCommandGate();
+
+  // ---- 0. 测试隔离校验：早于任何文件读取、SQLite 打开或目录创建 ----
+  // 测试模式下缺少合法 SHINIAN_TEST_ROOT 时 resolveTestRootStrict 直接抛错（fail closed）。
+  const testRoot = resolveTestRootStrict(ROOT);
+
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     usage();
     return;
   }
 
-  const dbPath = path.resolve(opts.db ?? DEFAULT_DB);
-  const outDir = path.resolve(opts.out ?? DEFAULT_OUT);
+  if (testRoot) {
+    const missing = [];
+    if (!opts.db) missing.push('--db');
+    if (!opts.out) missing.push('--out');
+    if (missing.length > 0) {
+      throw new TestIsolationError(
+        `测试模式（SHINIAN_TEST_ROOT 已设置）必须显式指定源库与输出目录，缺少：${missing.join('、')}`,
+        ['测试模式下绝不回退仓库默认的 db/shinian.sqlite 与 backups/。'],
+      );
+    }
+  }
+
+  const dbPath = validatePathForIsolation('--db 源数据库', opts.db ?? DEFAULT_DB, {
+    testRoot,
+    repoRoot: ROOT,
+    kind: 'file',
+    mustBeStrictChild: true,
+  });
+  const rawOut = opts.out ?? DEFAULT_OUT;
+  let outDir = validatePathForIsolation('--out 备份目录', rawOut, {
+    testRoot,
+    repoRoot: ROOT,
+    kind: 'dir',
+    mustBeStrictChild: true,
+  });
+  outDir = assertNoSymlinkOrJunctionInChain('--out 备份目录', rawOut, {
+    testRoot,
+    repoRoot: ROOT,
+  });
+  let masterKeyPath = null;
+  if (testRoot) {
+    if (process.env.SHINIAN_MASTER_KEY_FILE !== undefined) {
+      masterKeyPath = validatePathForIsolation(
+        'SHINIAN_MASTER_KEY_FILE 主密钥',
+        process.env.SHINIAN_MASTER_KEY_FILE,
+        { testRoot, repoRoot: ROOT, kind: 'file', mustBeStrictChild: true },
+      );
+    }
+  } else {
+    masterKeyPath = process.env.SHINIAN_MASTER_KEY_FILE
+      ? path.resolve(process.env.SHINIAN_MASTER_KEY_FILE)
+      : path.join(ROOT, 'db', 'master.key');
+  }
 
   let stat;
   try {
@@ -204,7 +290,7 @@ async function main() {
   }
   if (!stat.isFile()) throw new Error(`数据库路径不是文件: ${dbPath}`);
 
-  fs.mkdirSync(outDir, { recursive: true });
+  outDir = mkdirChainSafe('--out 备份目录', outDir, { testRoot, repoRoot: ROOT });
 
   // 先确认源文件是 SQLite（只读打开，不写源库）
   let source;
@@ -217,7 +303,7 @@ async function main() {
     throw new Error(`无法作为 SQLite 打开源数据库: ${dbPath} (${err.message})`);
   }
 
-  const reserved = reserveDestination(outDir);
+  const reserved = reserveDestination(outDir, { testRoot, repoRoot: ROOT });
   const destPath = reserved.path;
   fs.closeSync(reserved.fd); // SQLite 会以读写方式打开这个 0 字节文件并写入快照
 
@@ -255,10 +341,7 @@ async function main() {
           '这不视为损坏，恢复后启动服务时会按迁移自动建表。'
       );
     }
-    const masterKeyPath = process.env.SHINIAN_MASTER_KEY_FILE
-      ? path.resolve(process.env.SHINIAN_MASTER_KEY_FILE)
-      : path.join(ROOT, 'db', 'master.key');
-    if (fs.existsSync(masterKeyPath)) {
+    if (masterKeyPath && fs.existsSync(masterKeyPath)) {
       console.error(
         `[backup] 注意：AI 配置的主密钥不在数据库内，请同时单独备份 ${masterKeyPath}；` +
           '恢复数据库时需使用同一个主密钥，否则已保存的 API Key 无法解密。'
@@ -295,6 +378,22 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  fail(err && err.message ? err.message : String(err));
-});
+if (isDirectRun()) {
+  main().catch((err) => {
+    if (err instanceof TestIsolationError) {
+      console.error(`[backup] 拒绝(test_isolation): ${err.message}`);
+      if (Array.isArray(err.detail)) {
+        for (const line of err.detail) console.error(`  - ${line}`);
+      } else if (err.detail) {
+        console.error(`  ${err.detail}`);
+      }
+      // 测试隔离越界沿用退出码 3；「测试模式缺少合法 SHINIAN_TEST_ROOT」的 fail-closed
+      // 拒绝使用契约 §5.2 的统一拒绝码 4（与运行时命令门禁一致）。
+      process.exitCode = err.causeCode === MISSING_TEST_ROOT_CAUSE ? 4 : 3;
+      return;
+    }
+    fail(err && err.message ? err.message : String(err));
+  });
+}
+
+export { main, isDirectRun };

@@ -6,10 +6,22 @@
 - 归档/恢复与筛选
 - 删除被引用来源：新尝试完整保留、引用按预览处理、无检索残留
 """
+import os
 import sys
 import uuid
 import threading
-from common import Client, Checker
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import Client, Checker  # noqa: E402
+from test_isolation import TestIsolationError, require_inherited_isolated_context  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 入口守卫：任何网络连接之前先要求合法的继承隔离上下文（仅允许由 run_tests.py 托管调用）。
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(4)
 
 c = Checker()
 uid = uuid.uuid4().hex[:6]

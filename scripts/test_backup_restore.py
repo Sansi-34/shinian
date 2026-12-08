@@ -11,8 +11,24 @@
 6. 失败情况：缺失备份、损坏备份、目标已存在、空库备份；失败后原库仍可读写。
 7. 备份期间并发写入，校验快照一致性（integrity、引用 from/to、日程 attempt 外键、记录数区间）。
 
-只使用 db/backup-*.sqlite 演练库，绝不打开 db/shinian.sqlite；只占用 3401/3402 端口。
+隔离约定（P2-02 修复 + 009C-01 §12 路径隔离）：
+  - 每个演练实例（main / restored / empty_* / old_restored / p0-02 前后两套）都拿到**自己的**
+    控制库、业务库、资料目录与主密钥（临时工作目录下），绝不共用仓库里真实的 db/control.sqlite。
+    旧版复用默认控制库，导致旧库场景启动时抛「SHINIAN_OWNER_USERNAME 与现有工作区管理员不匹配」，
+    后续用例全部无法执行（AUDIT-009B P2-02）。
+  - 工作目录统一经 create_trusted_test_context() 在已验证系统临时目录下**新建独占根**
+    （失败时保留现场），拒绝 SHINIAN_TEST_WORKDIR / SHINIAN_TEST_ROOT 外部覆盖。
+  - **路径白名单**：控制库、业务库、资料目录、备份目录、恢复目录、测试密钥全部必须落在
+    本次唯一临时根内。判定按 os.path.realpath 之后的**实际位置**，因此符号链接与
+    Windows 目录联接（junction）指向仓库时同样被拒绝；落在仓库默认 db/、db/shinian.sqlite、
+    db/control.sqlite、db/resources、backups/ 里 → 立即失败（IsolationError），不继续演练。
+  - 子进程环境采用 build_disaster_cli_env()（最小 OS 白名单 + NODE_ENV=test + SHINIAN_TEST_ROOT），
+    彻底剥离默认路径与生产密钥，让 CLI（backup-all.mjs / restore-backup.mjs）再做一次隔离校验。
+  - 绝不读写仓库里真实的 db/、backups/、资料目录与生产主密钥。
+全部服务端口由系统动态分配空闲端口，通过 /__test/instance 校验身份，绝不按端口强杀未知 PID。
 """
+import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -28,43 +44,76 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 from common import Client, Checker, TEST_OWNER_ENV
+from test_isolation import (
+    TestIsolationError,
+    TrustedTestContext,
+    allocate_free_port,
+    build_clean_os_env,
+    build_disaster_cli_env,
+    build_isolated_env,
+    cleanup_trusted_context,
+    create_trusted_test_context,
+    generate_instance_id,
+    is_port_in_use,
+    resolve_approved_temp_base,
+    resolve_canonical_path_strict,
+    terminate_owned_process_tree,
+    validate_test_path_strict,
+    validate_test_root_strict,
+    verify_test_server_ready,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
 TSX = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
-MAIN_DB = os.path.join(ROOT, "db", "shinian.sqlite")
+FORBIDDEN_PORTS = {3000, 3100, 3200}
 
-PORT_MAIN = 3401
-PORT_RESTORED = 3402
-BASE_MAIN = f"http://127.0.0.1:{PORT_MAIN}"
-BASE_RESTORED = f"http://127.0.0.1:{PORT_RESTORED}"
+# 真实库位置：只用来做「演练绝不碰它们」的断言，本套件从不读写。
+MAIN_DB = os.path.join(ROOT, "db", "shinian.sqlite")
+MAIN_CONTROL_DB = os.path.join(ROOT, "db", "control.sqlite")
+MAIN_RESOURCE_DIR = os.path.join(ROOT, "db", "resources")
+MAIN_MASTER_KEY = os.path.join(ROOT, "db", "master.key")
+
+# 动态分配空闲端口（在 init_workdir() 初始化，彻底杜绝固定端口 3401-3404 冲突与按端口误杀）
+PORT_MAIN = 0
+PORT_RESTORED = 0
+PORT_BUNDLE_SRC = 0
+PORT_BUNDLE_RESTORED = 0
+BASE_MAIN = ""
+BASE_RESTORED = ""
+BASE_BUNDLE_SRC = ""
+BASE_BUNDLE_RESTORED = ""
 
 STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-SRC_DB = os.path.join(ROOT, "db", "backup-src.sqlite")
-RESTORED_DB = os.path.join(ROOT, "db", "backup-restored.sqlite")
-EMPTY_SRC_DB = os.path.join(ROOT, "db", "backup-empty-src.sqlite")
-EMPTY_RESTORED_DB = os.path.join(ROOT, "db", "backup-empty-restored.sqlite")
-TARGET_EXISTS_DB = os.path.join(ROOT, "db", "backup-target-exists.sqlite")
-BAD_BACKUP_DB = os.path.join(ROOT, "db", "backup-bad.sqlite")
-SCHEMA_LESS_DB = os.path.join(ROOT, "db", "backup-schema-less.sqlite")
-MISSING_BACKUP_DB = os.path.join(ROOT, "db", "backup-missing.sqlite")
-OLD_DB = os.path.join(ROOT, "db", "backup-old-0004.sqlite")
-OLD_RESTORED_DB = os.path.join(ROOT, "db", "backup-old-restored.sqlite")
-TEST_OUT = os.path.join(ROOT, "backups", f"_test_backup_restore_{STAMP}")
+# 模块导入阶段严格零副作用：所有临时目录路径占位，在 init_workdir() 统一经 create_trusted_test_context() 建立。
+_TRUSTED_CTX: TrustedTestContext | None = None
+WORK_ROOT = ""
+WORK_ROOT_REAL = ""
+DB_DIR = ""
+KEY_DIR = ""
+RES_DIR = ""
+BACKUP_DIR = ""
+RESTORE_DIR = ""
+LOG_DIR = ""
 
-TEST_DBS = [
-    SRC_DB,
-    RESTORED_DB,
-    EMPTY_SRC_DB,
-    EMPTY_RESTORED_DB,
-    TARGET_EXISTS_DB,
-    BAD_BACKUP_DB,
-    SCHEMA_LESS_DB,
-    MISSING_BACKUP_DB,
-    OLD_DB,
-    OLD_RESTORED_DB,
-]
+SRC_DB = ""
+RESTORED_DB = ""
+EMPTY_SRC_DB = ""
+EMPTY_RESTORED_DB = ""
+TARGET_EXISTS_DB = ""
+BAD_BACKUP_DB = ""
+SCHEMA_LESS_DB = ""
+MISSING_BACKUP_DB = ""
+OLD_DB = ""
+OLD_RESTORED_DB = ""
+TEST_OUT = ""
+BUNDLE_WORK = ""
+TEST_DBS = []
 
 CORE_TABLES = ["captures", "attempts", "attempt_references", "accounts", "mutation_receipts"]
 # 本轮新增表：备份/恢复必须保留；旧库（0000–0005）允许缺失，由启动迁移补建。
@@ -74,12 +123,193 @@ RESEARCH_TABLES = ["research_runs", "research_sources", "github_settings"]
 
 c = Checker()
 servers = {}
+# 每个实例各自的控制库（P2-02）：name -> 路径，start_server 负责写入环境变量。
+INSTANCE_CONTROLS = {}
 
 
-# ---------------------------------------------------------------- 基础工具
+# ---------------------------------------------------------------- 路径隔离（TASK-INFRA-001）
+class IsolationError(TestIsolationError):
+    """测试数据路径或端口隔离失败：立即失败，不继续演练、不写入任何文件。"""
+
+
+def real_location(path):
+    """解析符号链接 / Windows 目录联接（junction）后的严格实际位置（不回退字面路径）。"""
+    try:
+        return resolve_canonical_path_strict("演练路径", path)
+    except TestIsolationError as exc:
+        raise IsolationError(str(exc)) from exc
+
+
+REPO_ROOT_REAL = os.path.realpath(os.path.abspath(ROOT))
+
+# 仓库里真实的默认数据位置：测试路径一个都不许落进去。
+REAL_DATA_GUARDS = (
+    ("仓库业务主库 db/shinian.sqlite", MAIN_DB),
+    ("仓库控制库 db/control.sqlite", MAIN_CONTROL_DB),
+    ("仓库资料目录 db/resources", MAIN_RESOURCE_DIR),
+    ("仓库主密钥 db/master.key", MAIN_MASTER_KEY),
+    ("仓库备份目录 backups/", os.path.join(ROOT, "backups")),
+    ("仓库数据库目录 db/", os.path.join(ROOT, "db")),
+)
+
+
+def _allocate_distinct_ports(count: int) -> list[int]:
+    ports: list[int] = []
+    used = set(FORBIDDEN_PORTS)
+    while len(ports) < count:
+        candidate = allocate_free_port("127.0.0.1")
+        if candidate >= 1024 and candidate not in used and not is_port_in_use("127.0.0.1", candidate):
+            used.add(candidate)
+            ports.append(candidate)
+    return ports
+
+
+def init_workdir() -> TrustedTestContext:
+    """在任何文件创建或服务启动之前建立独占测试根并分配 4 个互不冲突的空闲端口。"""
+    global _TRUSTED_CTX, WORK_ROOT, WORK_ROOT_REAL
+    global DB_DIR, KEY_DIR, RES_DIR, BACKUP_DIR, RESTORE_DIR, LOG_DIR
+    global SRC_DB, RESTORED_DB, EMPTY_SRC_DB, EMPTY_RESTORED_DB, TARGET_EXISTS_DB
+    global BAD_BACKUP_DB, SCHEMA_LESS_DB, MISSING_BACKUP_DB, OLD_DB, OLD_RESTORED_DB
+    global TEST_OUT, BUNDLE_WORK, TEST_DBS
+    global PORT_MAIN, PORT_RESTORED, PORT_BUNDLE_SRC, PORT_BUNDLE_RESTORED
+    global BASE_MAIN, BASE_RESTORED, BASE_BUNDLE_SRC, BASE_BUNDLE_RESTORED
+
+    if _TRUSTED_CTX is not None:
+        return _TRUSTED_CTX
+
+    for forbidden_env in ("SHINIAN_TEST_WORKDIR", "SHINIAN_TEST_ROOT"):
+        if forbidden_env in os.environ:
+            raise IsolationError(
+                f"[test-isolation] 拒绝启动：备份恢复演练不允许外部环境变量 {forbidden_env} 覆盖工作根"
+                f"（收到 {os.environ.get(forbidden_env)!r}）。本次未创建任何目录、未启动任何服务。"
+            )
+
+    try:
+        ctx = create_trusted_test_context(
+            prefix=f"shinian-backup-restore-{STAMP}-",
+            reject_inherited_test_root=True,
+            repo_root=ROOT,
+        )
+    except TestIsolationError as exc:
+        raise IsolationError(str(exc)) from exc
+
+    _TRUSTED_CTX = ctx
+    WORK_ROOT = ctx.root
+    WORK_ROOT_REAL = ctx.root
+    DB_DIR = os.path.join(WORK_ROOT_REAL, "db")
+    KEY_DIR = ctx.master_key and os.path.dirname(ctx.master_key) or os.path.join(WORK_ROOT_REAL, "keys")
+    RES_DIR = ctx.resource_dir
+    BACKUP_DIR = ctx.backup_dir
+    RESTORE_DIR = ctx.restore_dir
+    LOG_DIR = ctx.log_dir
+
+    SRC_DB = os.path.join(DB_DIR, "backup-src.sqlite")
+    RESTORED_DB = os.path.join(DB_DIR, "backup-restored.sqlite")
+    EMPTY_SRC_DB = os.path.join(DB_DIR, "backup-empty-src.sqlite")
+    EMPTY_RESTORED_DB = os.path.join(DB_DIR, "backup-empty-restored.sqlite")
+    TARGET_EXISTS_DB = os.path.join(DB_DIR, "backup-target-exists.sqlite")
+    BAD_BACKUP_DB = os.path.join(DB_DIR, "backup-bad.sqlite")
+    SCHEMA_LESS_DB = os.path.join(DB_DIR, "backup-schema-less.sqlite")
+    MISSING_BACKUP_DB = os.path.join(DB_DIR, "backup-missing.sqlite")
+    OLD_DB = os.path.join(DB_DIR, "backup-old-0004.sqlite")
+    OLD_RESTORED_DB = os.path.join(DB_DIR, "backup-old-restored.sqlite")
+    TEST_OUT = os.path.join(BACKUP_DIR, f"_test_backup_restore_{STAMP}")
+    BUNDLE_WORK = os.path.join(WORK_ROOT_REAL, "p0-02")
+    TEST_DBS[:] = [
+        SRC_DB,
+        RESTORED_DB,
+        EMPTY_SRC_DB,
+        EMPTY_RESTORED_DB,
+        TARGET_EXISTS_DB,
+        BAD_BACKUP_DB,
+        SCHEMA_LESS_DB,
+        MISSING_BACKUP_DB,
+        OLD_DB,
+        OLD_RESTORED_DB,
+    ]
+
+    p_main, p_restored, p_bsrc, p_brest = _allocate_distinct_ports(4)
+    PORT_MAIN = p_main
+    PORT_RESTORED = p_restored
+    PORT_BUNDLE_SRC = p_bsrc
+    PORT_BUNDLE_RESTORED = p_brest
+    BASE_MAIN = f"http://127.0.0.1:{PORT_MAIN}"
+    BASE_RESTORED = f"http://127.0.0.1:{PORT_RESTORED}"
+    BASE_BUNDLE_SRC = f"http://127.0.0.1:{PORT_BUNDLE_SRC}"
+    BASE_BUNDLE_RESTORED = f"http://127.0.0.1:{PORT_BUNDLE_RESTORED}"
+    return ctx
+
+
+def _require_ctx() -> TrustedTestContext:
+    if _TRUSTED_CTX is None:
+        raise IsolationError("[test-isolation] 备份恢复演练隔离工作根尚未初始化（请先调用 init_workdir()）")
+    return _TRUSTED_CTX
+
+
+def assert_isolated(path, label):
+    """所有测试数据路径必须落在本次唯一临时根内，且不得指向仓库真实数据位置。"""
+    ctx = _require_ctx()
+    try:
+        return validate_test_path_strict(label, path, ctx.root, repo_root=ROOT)
+    except TestIsolationError as exc:
+        raise IsolationError(str(exc)) from exc
+
+
+def assert_not_real_data(path):
+    """演练路径绝不能落在仓库真实的 db/ 或资料目录里（保留旧名，语义已加固为全路径白名单）。"""
+    assert_isolated(path, "演练路径")
+
+
+def assert_test_isolation_selftest():
+    """演练开始前先自检守卫本身：越界样例必须被拦住，临时根内必须放行。"""
+    _require_ctx()
+    for sample, label in (
+        (os.path.join(ROOT, "db", "shinian.sqlite"), "自检：仓库业务库"),
+        (os.path.join(ROOT, "db", "control.sqlite"), "自检：仓库控制库"),
+        (os.path.join(ROOT, "backups", "x.sqlite"), "自检：仓库备份目录"),
+        (resolve_approved_temp_base(repo_root=ROOT), "自检：临时根之外"),
+        (os.path.join(resolve_approved_temp_base(repo_root=ROOT), "shinian-outside-root-selftest.sqlite"), "自检：临时根之外文件"),
+    ):
+        try:
+            assert_isolated(sample, label)
+        except IsolationError:
+            continue
+        raise IsolationError(f"{label} 的路径没有被隔离守卫拦住：{sample}")
+    assert_isolated(os.path.join(WORK_ROOT_REAL, "db", "selftest-ok.sqlite"), "自检：临时根内")
+
+
+def child_env(extra=None):
+    """灾备 CLI 最小安全环境契约：最小 OS 白名单 + NODE_ENV=test + SHINIAN_TEST_ROOT，剥离生产配置/密钥。"""
+    ctx = _require_ctx()
+    return build_disaster_cli_env(ctx, extra=extra, repo_root=ROOT)
+
+
+def ensure_work_dirs():
+    _require_ctx()
+    for folder in (DB_DIR, KEY_DIR, RES_DIR, BACKUP_DIR, RESTORE_DIR, LOG_DIR, BUNDLE_WORK):
+        assert_isolated(folder, f"工作目录 {os.path.basename(folder)}")
+        os.makedirs(folder, exist_ok=True)
+
+
+def instance_paths(name):
+    """每个隔离实例自己的控制库 / 资料目录 / 主密钥（P2-02 的核心修复）。"""
+    return {
+        "control": os.path.join(DB_DIR, f"control-{name}.sqlite"),
+        "resources": os.path.join(RES_DIR, name),
+        "master_key": os.path.join(KEY_DIR, f"master-{name}.key"),
+    }
+
+
+def write_master_key(path, seed):
+    """写一把确定的主密钥（64 位 hex），便于恢复时核对指纹。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(hashlib.sha256(seed.encode("utf-8")).hexdigest())
+
+
 def remove_db(path):
     """只删除明确的演练库路径（调用方保证不传主库）。"""
-    assert os.path.abspath(path) != os.path.abspath(MAIN_DB), "拒绝删除主库"
+    assert_not_real_data(path)
     for suffix in ("", "-wal", "-shm"):
         target = path + suffix
         for attempt in range(12):
@@ -96,6 +326,8 @@ def remove_db(path):
 
 
 def connect(path, timeout=15):
+    if not str(path).startswith(":"):
+        assert_isolated(path, "演练数据库连接")
     conn = sqlite3.connect(path, timeout=timeout)
     conn.row_factory = sqlite3.Row
     return conn
@@ -158,61 +390,129 @@ def file_sha256(path):
 
 
 def port_in_use(port):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.4)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+    return is_port_in_use("127.0.0.1", port)
 
 
-def wait_ready(proc, port, timeout=40):
-    deadline = time.time() + timeout
-    url = f"http://127.0.0.1:{port}/api/session/check"
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"服务进程已退出（端口 {port}），退出码 {proc.returncode}")
+def rmtree_strict(path, label):
+    """删除演练目录；Windows 上文件句柄可能短暂占用，重试后仍失败就明确报错。"""
+    if not os.path.exists(path):
+        return
+    assert_not_real_data(path)
+    for attempt in range(10):
         try:
-            urllib.request.urlopen(url, timeout=1)
+            shutil.rmtree(path)
             return
-        except urllib.error.HTTPError:
-            return  # 401 表示已监听
-        except Exception:
-            time.sleep(0.2)
-    raise RuntimeError(f"服务未能在 {timeout}s 内就绪（端口 {port}）")
+        except OSError as err:
+            if attempt == 9:
+                raise RuntimeError(f"无法清理演练目录 {label}: {path}（{err}）。可能有残留演练服务占用文件。")
+            time.sleep(0.5)
 
 
-def start_server(name, port, db_path):
+def start_server(name, port, db_path, paths=None, extra_env=None, log_name=None):
+    """启动一个隔离实例并通过 /__test/instance 验证全部 6 项服务身份条件。
+
+    绝不按固定端口查杀未知 PID，绝不凭 HTTP 401 判定就绪。
+    """
+    ctx = _require_ctx()
     assert os.path.abspath(db_path) != os.path.abspath(MAIN_DB)
-    if port_in_use(port):
-        raise RuntimeError(f"端口 {port} 已被占用，拒绝启动演练服务")
-    env = {**os.environ, **TEST_OWNER_ENV}
+    assert_isolated(db_path, "实例业务库")
+    owned = paths or instance_paths(name)
+    control_db = owned["control"]
+    resource_dir = owned["resources"]
+    key_file = owned["master_key"]
+    assert_isolated(control_db, "实例控制库")
+    assert_isolated(resource_dir, "实例资料目录")
+    assert_isolated(key_file, "实例主密钥")
+
+    if is_port_in_use("127.0.0.1", port):
+        raise RuntimeError(f"端口 {port} 已被占用，拒绝启动或复用未知进程（绝不按端口强杀未知 PID）")
+
+    previous_owner = INSTANCE_CONTROLS.get(control_db)
+    if previous_owner is not None and previous_owner != name and previous_owner in servers:
+        raise RuntimeError(f"控制库被两个实例并发复用: {control_db} ({previous_owner} / {name})")
+    INSTANCE_CONTROLS[control_db] = name
+    os.makedirs(resource_dir, exist_ok=True)
+    os.makedirs(os.path.dirname(key_file), exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(RESTORE_DIR, exist_ok=True)
+
+    verified_db = assert_isolated(db_path, "实例业务库")
+    verified_ctrl = assert_isolated(control_db, "实例控制库")
+    verified_res = assert_isolated(resource_dir, "实例资料目录")
+    verified_key = assert_isolated(key_file, "实例主密钥")
+    verified_backup = assert_isolated(BACKUP_DIR, "实例备份目录")
+    verified_restore = assert_isolated(RESTORE_DIR, "实例恢复目录")
+    verified_log_dir = assert_isolated(LOG_DIR, "实例日志目录")
+    log_path = assert_isolated(os.path.join(verified_log_dir, f"server-{log_name or name}.log"), "实例服务日志")
+
+    inst_ctx = TrustedTestContext(
+        root=ctx.root,
+        control_db=verified_ctrl,
+        tenant_db=verified_db,
+        master_key=verified_key,
+        resource_dir=verified_res,
+        backup_dir=verified_backup,
+        restore_dir=verified_restore,
+        log_dir=verified_log_dir,
+        server_log=log_path,
+        owned_by_launcher=False,
+    )
+    instance_id = generate_instance_id()
+    extra = {
+        **TEST_OWNER_ENV,
+        "PORT": str(port),
+        "HOST": "127.0.0.1",
+        "SHINIAN_TEST_INSTANCE_ID": instance_id,
+    }
     if name == "old_restored":
-        env["SHINIAN_OWNER_USERNAME"] = "旧库升级用户"
-    env["PORT"] = str(port)
-    env["DATABASE_URL"] = db_path
-    env["NODE_ENV"] = "test"
+        extra["SHINIAN_OWNER_USERNAME"] = "旧库升级用户"
+    if extra_env:
+        extra.update(extra_env)
+
+    env = build_isolated_env(inst_ctx, extra=extra, repo_root=ROOT)
+    log_handle = open(log_path, "wb")
     proc = subprocess.Popen(
         [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
         cwd=ROOT,
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
     )
     try:
-        wait_ready(proc, port)
+        identity = verify_test_server_ready(
+            proc,
+            host="127.0.0.1",
+            port=port,
+            expected_instance_id=instance_id,
+            expected_test_root=ctx.root,
+            timeout=40.0,
+        )
     except Exception:
-        # 启动失败也要清掉 tsx 派生的子进程，避免占用端口/数据库
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-        else:
-            proc.kill()
+        terminate_owned_process_tree(proc, timeout=8.0)
+        log_handle.close()
+        dump_server_log(log_path)
         raise
-    servers[name] = {"proc": proc, "port": port}
+    servers[name] = {
+        "proc": proc,
+        "port": port,
+        "log": log_path,
+        "handle": log_handle,
+        "instance_id": instance_id,
+        "identity": identity,
+    }
     return proc
+
+
+def dump_server_log(log_path, tail=30):
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+        print(f"  --- 服务日志 {log_path}（最后 {min(tail, len(lines))} 行）---")
+        for line in lines[-tail:]:
+            print(f"  | {line}")
+        print("  --- 日志结束 ---")
+    except OSError as err:
+        print(f"  （服务日志不可读: {err!r}）")
 
 
 def stop_server(name):
@@ -221,35 +521,22 @@ def stop_server(name):
         return
     proc = entry["proc"]
     port = entry["port"]
-    # tsx 会再派生一个真正跑服务的子进程，只 terminate 父进程会留下孤儿进程占用数据库。
-    # Windows 用 taskkill /T 终止整棵进程树；其它平台退回 terminate/kill。
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    else:
-        proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-    # 等端口释放，避免下一步启动/清理遇到占用
+    terminate_owned_process_tree(proc, timeout=8.0)
+    # 只等待自有进程释放端口，绝不按端口查杀未知 PID
     for _ in range(80):
-        if not port_in_use(port):
+        if not is_port_in_use("127.0.0.1", port):
             break
         time.sleep(0.1)
+    handle = entry.get("handle")
+    if handle:
+        try:
+            handle.close()
+        except OSError:
+            pass
 
 
-def run_node(args, timeout=180):
+def run_node(args, timeout=180, env_extra=None):
+    """跑 node 子进程。环境已剥离回退变量并声明 SHINIAN_TEST_ROOT（双层隔离的第二层）。"""
     p = subprocess.run(
         [NODE] + args,
         cwd=ROOT,
@@ -258,19 +545,77 @@ def run_node(args, timeout=180):
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=child_env(env_extra),
     )
     return p.returncode, p.stdout, p.stderr
 
 
+def node_check(script_relative, timeout=120):
+    """语法检查只用 node --check。绝不用 node -e "import(...)"：
+    正是它让模块末尾无条件的 main() 在没有参数时回退到仓库真实 db/（REAUDIT-009C-01 §7）。"""
+    return run_node(["--check", script_relative], timeout=timeout)
+
+
 def run_backup(db_path, out_dir):
+    assert_isolated(db_path, "旧整库备份源库")
+    assert_isolated(out_dir, "旧整库备份输出目录")
     return run_node(["scripts/backup.mjs", "--db", db_path, "--out", out_dir])
 
 
 def run_restore(backup_path, target_path=None):
+    assert_isolated(backup_path, "旧整库备份文件")
     args = ["scripts/restore.mjs", "--backup", backup_path]
     if target_path is not None:
+        assert_isolated(target_path, "旧整库恢复目标")
         args += ["--target", target_path]
     return run_node(args)
+
+
+def run_backup_all(out_dir, control_db, tenant_db, resource_dir, key_file, timeout=300, extra=()):
+    """P0-02 全量备份：显式传参，绝不依赖进程环境里的默认路径。
+
+    每个路径先过白名单（必须在本次临时根内、不得是仓库默认位置），
+    缺参或越界会在起进程之前就抛 IsolationError。
+    """
+    assert_isolated(out_dir, "备份输出目录 --out")
+    assert_isolated(control_db, "控制库 --control")
+    assert_isolated(tenant_db, "业务库 --tenant")
+    assert_isolated(resource_dir, "资料目录 --resource-dir")
+    assert_isolated(key_file, "主密钥 --key-file")
+    args = [
+        "scripts/backup-all.mjs",
+        "--out", out_dir,
+        "--control", control_db,
+        "--tenant", tenant_db,
+        "--resource-dir", resource_dir,
+        "--key-file", key_file,
+        "--label", "p0-02-drill",
+    ]
+    args += list(extra)
+    return run_node(args, timeout=timeout)
+
+
+def load_manifest(bundle_dir):
+    """读备份清单；不存在或坏掉时返回 {}（让断言自己报错，而不是抛异常打断演练）。"""
+    path = os.path.join(bundle_dir, "manifest.json")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def run_restore_bundle(bundle_dir, target_dir, key_file=None, extra=(), timeout=300):
+    assert_isolated(bundle_dir, "恢复源备份目录 --bundle")
+    assert_isolated(target_dir, "恢复目标目录 --target")
+    args = ["scripts/restore-backup.mjs", "--bundle", bundle_dir, "--target", target_dir]
+    if key_file:
+        assert_isolated(key_file, "恢复主密钥 --master-key-file")
+        args += ["--master-key-file", key_file]
+    args += list(extra)
+    return run_node(args, timeout=timeout)
 
 
 def single_stdout_line(stdout):
@@ -518,21 +863,69 @@ class Writer(threading.Thread):
                 time.sleep(0.02)
 
 
+class ResourceWriter(threading.Thread):
+    """备份并发演练用：持续创建文本资料（无本地原件 → 清单里应为 no_attachment）。
+
+    说明：上传 PDF 会按 content_hash 去重，同样的字节不会产生新行，所以并发新增资料用
+    「文本资料」这条真实产品路径；PDF 原件的哈希一致性另有专项断言。
+    """
+
+    def __init__(self, base, tag):
+        super().__init__(daemon=True)
+        self.base = base
+        self.tag = tag
+        self.stop_event = threading.Event()
+        self.errors = []
+        self.iterations = 0
+        self.client = Client(base)
+        self.client.login()
+
+    def run(self):
+        i = 0
+        while not self.stop_event.is_set():
+            try:
+                status, res = self.client.post(
+                    "/api/resources",
+                    {
+                        "title": f"并发资料 {i} [{self.tag}]",
+                        "text": f"并发期间写入的资料正文 {i} [{self.tag}]，用于检验备份是否是一致恢复点。",
+                        "resourceType": "text",
+                    },
+                )
+                if status not in (200, 201):
+                    raise RuntimeError(f"resource {status} {res}")
+                self.iterations += 1
+                i += 1
+            except Exception as err:  # 终止瞬间的失败记录但不阻断
+                self.errors.append(repr(err))
+                time.sleep(0.02)
+
+
 # ---------------------------------------------------------------- 主流程
-def main():
+def run_legacy_suite():
     c.check(
         "演练库均不是主库 db/shinian.sqlite",
         all(os.path.abspath(p) != os.path.abspath(MAIN_DB) for p in TEST_DBS),
     )
+    c.check(
+        "演练路径全部位于临时工作目录，且不在仓库真实 db/ 与 backups/ 下",
+        all(os.path.abspath(p).startswith(os.path.abspath(WORK_ROOT) + os.sep) for p in TEST_DBS)
+        and all(
+            not os.path.abspath(p).startswith(os.path.abspath(os.path.join(ROOT, "db")) + os.sep)
+            for p in TEST_DBS
+        ),
+        WORK_ROOT,
+    )
 
     for port in (PORT_MAIN, PORT_RESTORED):
-        if port_in_use(port):
-            print(f"FAIL  端口 {port} 已被占用；演练不会触碰其它端口，终止。")
+        if is_port_in_use("127.0.0.1", port):
+            print(f"FAIL  端口 {port} 已被占用；演练绝不按端口终止未知进程，终止。")
             return 2
 
+    ensure_work_dirs()
     for path in TEST_DBS:
         remove_db(path)
-    shutil.rmtree(TEST_OUT, ignore_errors=True)
+    rmtree_strict(TEST_OUT, "旧套件备份目录")
 
     # =========================================================== 1. 造数据
     print("\n### 1. 启动 3401 演练服务并写入数据")
@@ -1260,12 +1653,12 @@ def main():
 
     # =========================================================== 6. 失败情况
     print("\n### 6. 失败情况：缺失/损坏/目标已存在/空库")
-    rc, stdout, stderr = run_restore(MISSING_BACKUP_DB, os.path.join(ROOT, "db", "backup-missing-target.sqlite"))
+    rc, stdout, stderr = run_restore(MISSING_BACKUP_DB, os.path.join(DB_DIR, "backup-missing-target.sqlite"))
     c.check("缺失备份 -> 非零退出", rc != 0, f"rc={rc}")
     c.check("缺失备份 -> 明确报错", "不存在" in stderr or "not found" in stderr.lower(), stderr[-400:])
     c.check(
         "缺失备份 -> 未创建目标",
-        not os.path.exists(os.path.join(ROOT, "db", "backup-missing-target.sqlite")),
+        not os.path.exists(os.path.join(DB_DIR, "backup-missing-target.sqlite")),
     )
 
     rc, stdout, stderr = run_node(["scripts/restore.mjs"])
@@ -1273,7 +1666,7 @@ def main():
 
     with open(BAD_BACKUP_DB, "wb") as f:
         f.write(b"THIS IS NOT A SQLITE DATABASE\n" * 256)
-    rc, stdout, stderr = run_restore(BAD_BACKUP_DB, os.path.join(ROOT, "db", "backup-bad-target.sqlite"))
+    rc, stdout, stderr = run_restore(BAD_BACKUP_DB, os.path.join(DB_DIR, "backup-bad-target.sqlite"))
     c.check("损坏备份 -> 非零退出", rc != 0, f"rc={rc}")
     c.check(
         "损坏备份 -> 报错包含校验/无法打开",
@@ -1282,13 +1675,13 @@ def main():
     )
     c.check(
         "损坏备份 -> 未留下目标文件",
-        not os.path.exists(os.path.join(ROOT, "db", "backup-bad-target.sqlite")),
+        not os.path.exists(os.path.join(DB_DIR, "backup-bad-target.sqlite")),
     )
 
     with closing(sqlite3.connect(SCHEMA_LESS_DB)) as conn:
         conn.execute("CREATE TABLE only_one (id INTEGER PRIMARY KEY)")
         conn.commit()
-    rc, stdout, stderr = run_restore(SCHEMA_LESS_DB, os.path.join(ROOT, "db", "backup-schema-less-target.sqlite"))
+    rc, stdout, stderr = run_restore(SCHEMA_LESS_DB, os.path.join(DB_DIR, "backup-schema-less-target.sqlite"))
     c.check("缺少核心表的 SQLite 备份 -> 非零退出", rc != 0 and "核心业务表" in stderr, stderr[-400:])
 
     with open(TARGET_EXISTS_DB, "wb") as f:
@@ -1597,14 +1990,1229 @@ def main():
     print(f"演练产物目录: {TEST_OUT}")
     print(f"演练源库: {SRC_DB}")
     print(f"恢复库: {RESTORED_DB}")
-    ok = c.report("备份/恢复演练")
+    ok = c.report("旧套件：单库备份 + 旧库迁移兼容")
     return 0 if ok else 1
+
+# ============================================================ P0-02：全量备份包 + 完整恢复
+PDF_PAGE_ONE = "SHINIAN BACKUP DRILL PAGE ONE synthetic pdf page one exact words"
+PDF_PAGE_TWO = "SHINIAN BACKUP DRILL PAGE TWO restored text must match these words"
+
+# 主密钥指纹算法必须与 scripts/backup-all.mjs / scripts/restore-backup.mjs 一致。
+MASTER_KEY_FP_PREFIX = "shinian:master-key:v1:"
+
+
+def build_drill_pdf():
+    """内容与字节都确定的 2 页合成 PDF（无压缩文字层，产品自带 extractPdfText 能解析）。"""
+    def page_body(text):
+        return f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
+    ]
+    body_one = page_body(PDF_PAGE_ONE)
+    body_two = page_body(PDF_PAGE_TWO)
+    objects.append(b"<< /Length " + str(len(body_one)).encode() + b" >>\nstream\n" + body_one + b"\nendstream")
+    objects.append(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>"
+    )
+    objects.append(b"<< /Length " + str(len(body_two)).encode() + b" >>\nstream\n" + body_two + b"\nendstream")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{index} 0 obj\n".encode("latin-1") + obj + b"\nendobj\n"
+    xref_at = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n".encode("latin-1")
+    pdf += b"0000000000 65535 f \n"
+    for offset in offsets:
+        pdf += f"{offset:010d} 00000 n \n".encode("latin-1")
+    pdf += (
+        b"trailer\n<< /Size " + str(len(objects) + 1).encode("latin-1") + b" /Root 1 0 R >>\n"
+        b"startxref\n" + str(xref_at).encode("latin-1") + b"\n%%EOF\n"
+    )
+    return bytes(pdf)
+
+
+def master_key_fingerprint(key_hex):
+    return "mk1:" + hashlib.sha256(
+        (MASTER_KEY_FP_PREFIX + key_hex.strip().lower()).encode("utf-8")
+    ).hexdigest()[:32]
+
+
+def extract_pdf_with_product(pdf_path):
+    """用产品自己的 pdfText.ts 真实打开 PDF 并取文本（不是看数据库里的旧分段）。"""
+    code = (
+        "import { extractPdfText } from './src/server/pdfText.ts';"
+        "import fs from 'node:fs';"
+        f"const r = extractPdfText(fs.readFileSync({json.dumps(pdf_path)}));"
+        "console.log(JSON.stringify(r));"
+    )
+    return run_node(["--import", "tsx", "-e", code], timeout=120)
+
+
+def run_bundle_suite():
+    """P0-02 验收演练：全量备份包 → 逐文件校验 → 全新目录恢复 → 逐项核对 → 负例。"""
+    suite = Checker()
+    print("\n" + "=" * 72)
+    print("P0-02 全量备份 / 完整恢复演练（隔离控制库 + 业务库 + 资料目录 + 主密钥）")
+    print("=" * 72)
+
+    for port in (PORT_BUNDLE_SRC, PORT_BUNDLE_RESTORED):
+        if is_port_in_use("127.0.0.1", port):
+            print(f"FAIL  端口 {port} 已被占用；演练绝不按端口终止未知进程，终止。")
+            return 1
+
+    ensure_work_dirs()
+    rmtree_strict(BUNDLE_WORK, "P0-02 演练目录")
+    base = BUNDLE_WORK
+    src_dir = os.path.join(base, "src")
+    control_db = os.path.join(src_dir, "db", "control.sqlite")
+    tenant_db = os.path.join(src_dir, "db", "shinian.sqlite")
+    resource_dir = os.path.join(src_dir, "resources")
+    key_file = os.path.join(src_dir, "master.key")
+    for folder in (os.path.join(src_dir, "db"), resource_dir):
+        os.makedirs(folder, exist_ok=True)
+    write_master_key(key_file, f"p0-02-drill-{STAMP}")
+    with open(key_file, "r", encoding="utf-8") as handle:
+        key_hex = handle.read().strip()
+    expected_fp = master_key_fingerprint(key_hex)
+    src_paths = {"control": control_db, "resources": resource_dir, "master_key": key_file}
+
+    pdf_bytes = build_drill_pdf()
+    pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    suite.check("合成 PDF 内容确定（2 页、含两段可解析文字）",
+                pdf_bytes.startswith(b"%PDF-") and PDF_PAGE_ONE.encode() in pdf_bytes
+                and PDF_PAGE_TWO.encode() in pdf_bytes, f"sha256={pdf_sha}")
+
+    # ---------------- 1. 造数据 ----------------
+    print("\n### P0-02 1) 在隔离实例里造合成数据")
+    start_server("p0src", PORT_BUNDLE_SRC, tenant_db, paths=src_paths, log_name="p0-02-source")
+    client = Client(BASE_BUNDLE_SRC)
+    body = client.login()
+    suite.check("3403 源实例可登录（独立控制库，未共用默认真实控制库）",
+                body.get("ok") is True, str(body))
+
+    status, res = client.post("/api/captures", {"rawText": "P0-02 演练念头 A：PWM 调光在低亮度下仍有闪烁 [p0-02]"})
+    suite.check("创建念头 A", status == 200, str(res))
+    cap_a = res["capture"]
+    status, res = client.post("/api/captures", {"rawText": "P0-02 演练念头 B：改用 2 kHz 复测 [p0-02]"})
+    suite.check("创建念头 B", status == 200, str(res))
+
+    status, res = client.post(
+        "/api/topics",
+        {"title": "P0-02 演练主题：低亮度调光", "captureIds": [cap_a["id"]],
+         "operationId": f"p002-topic-{STAMP}"},
+    )
+    suite.check("创建主题并纳入念头 A", status in (200, 201), f"{status} {res}")
+
+    plan_content_v1 = {
+        "title": "P0-02 演练计划：稳定调光",
+        "goal": "让 LED 在低亮度下肉眼不可见闪烁",
+        "analysis": "先固定电源与占空比，只改频率",
+        "steps": [
+            {"id": "step-1", "title": "复现 500 Hz 闪烁", "estimatedMinutes": 20},
+            {"id": "step-2", "title": "改用 2 kHz 复测", "estimatedMinutes": 30, "dependsOn": ["step-1"]},
+        ],
+        "rationale": "先固定其它条件，避免多因素同时变化",
+    }
+    status, res = client.post(
+        "/api/plans",
+        {"content": plan_content_v1, "operationId": f"p002-plan-{STAMP}"},
+    )
+    suite.check("创建正式计划 v1", status in (200, 201), f"{status} {str(res)[:400]}")
+    plan_id = (res or {}).get("plan", {}).get("id")
+
+    plan_content_v2 = dict(plan_content_v1)
+    plan_content_v2["steps"] = plan_content_v1["steps"] + [
+        {"id": "step-3", "title": "记录最终示波器波形", "estimatedMinutes": 15, "dependsOn": ["step-2"]},
+    ]
+    plan_content_v2["adjustments"] = "第二轮加入波形留证"
+    if plan_id:
+        status, res = client.patch(
+            f"/api/plans/{plan_id}",
+            {"revision": 1, "content": plan_content_v2, "operationId": f"p002-plan-v2-{STAMP}"},
+        )
+        suite.check("保存计划 v2（形成历史版本）", status == 200, f"{status} {str(res)[:300]}")
+        status, versions = client.get(f"/api/plans/{plan_id}/versions?limit=10")
+        suite.check("计划历史版本可读且为 2 条",
+                    status == 200 and len((versions or {}).get("items") or []) == 2,
+                    f"{status} {str(versions)[:300]}")
+
+    status, res = client.post(
+        "/api/attempts",
+        {
+            "captureId": cap_a["id"],
+            "step": "P0-02 演练实践：把频率从 500 Hz 提到 2 kHz [p0-02]",
+            "state": "done",
+            "resultText": "500 Hz 仍有可见闪烁，2 kHz 肉眼未见闪烁 [p0-02-fail]",
+            "outcome": "failure",
+            "operationId": f"p002-practice-{STAMP}",
+        },
+    )
+    suite.check("记录一次失败实践", status in (200, 201), f"{status} {str(res)[:300]}")
+    attempt_id = (res or {}).get("attempt", {}).get("id")
+
+    if attempt_id:
+        status, res = client.post(
+            f"/api/attempts/{attempt_id}/schedules",
+            {"date": "2027-07-01", "startTime": "09:00", "endTime": "10:00",
+             "timezone": "Asia/Shanghai", "note": "P0-02 演练日程",
+             "operationId": f"p002-sch-{STAMP}"},
+        )
+        suite.check("创建日程", status in (200, 201), f"{status} {str(res)[:300]}")
+
+        status, res = client.post(
+            "/api/experiences",
+            {
+                "title": "P0-02 演练经验：先固定占空比再改频率",
+                "understanding": "频率低于 1 kHz 时人眼仍能察觉闪烁，改到 2 kHz 后肉眼不可见。",
+                "conditions": "室内弱光、无滤光片、同一颗 LED",
+                "limitations": "只测了一个亮度档位",
+                "sourceKeys": [f"attempt:{attempt_id}"],
+                "originKind": "manual",
+                "operationId": f"p002-exp-{STAMP}",
+            },
+        )
+        suite.check("记录经验并关联来源实践", status in (200, 201), f"{status} {str(res)[:400]}")
+
+        status, res = client.post(
+            "/api/memories",
+            {
+                "kind": "conclusion",
+                "content": "2 kHz 以上肉眼看不到 LED 闪烁 [p0-02]",
+                "title": "P0-02 演练记忆",
+                "sourceRef": f"attempt:{attempt_id}",
+                "scope": "global",
+            },
+        )
+        suite.check("记录一条记忆", status in (200, 201), f"{status} {str(res)[:300]}")
+
+    status, res = client.post(
+        "/api/resources/upload",
+        {
+            "filename": "p0-02-drill.pdf",
+            "contentBase64": base64.b64encode(pdf_bytes).decode("ascii"),
+            "title": "P0-02 合成 PDF",
+            "description": "备份恢复演练用，内容与哈希都确定",
+        },
+    )
+    suite.check("上传合成 PDF（产品真实解析分段）", status in (200, 201), f"{status} {str(res)[:400]}")
+    resource_id = ((res or {}).get("resource") or {}).get("id")
+    if resource_id:
+        status, res = client.get(f"/api/resources/{resource_id}")
+        chunks = ((res or {}).get("resource") or {}).get("chunks") or []
+        suite.check("源实例 PDF 已解析出文字分段（page/offset 保留）",
+                    status == 200 and len(chunks) >= 1
+                    and all(c.get("page") in (1, 2) for c in chunks),
+                    f"{status} chunks={len(chunks)} {str(chunks)[:300]}")
+
+    status, res = client.request(
+        "PUT",
+        "/api/settings/ai",
+        {
+            "name": "P0-02 演练模型配置",
+            "modelId": "drill-model",
+            "baseUrl": "https://api.shinian-drill.invalid/v1",
+            "apiKey": "sk-p0-02-drill-secret-key",
+            "enabled": True,
+            "allowLocal": False,
+        },
+    )
+    suite.check("写入 BYOK 配置（密钥加密存库）", status == 200, f"{status} {str(res)[:300]}")
+    suite.check("响应不回传明文 API Key",
+                "sk-p0-02-drill-secret-key" not in json.dumps(res, ensure_ascii=False), "响应里没有明文密钥")
+
+    status, res = client.post(
+        "/api/mcp/servers",
+        {
+            "name": "p0-02-drill-mcp",
+            "endpoint": "https://mcp.shinian-drill.invalid/rpc",
+            "token": "mcp-p0-02-drill-token",
+        },
+    )
+    suite.check("写入 MCP 服务器与其 token（加密存库）", status == 201, f"{status} {str(res)[:300]}")
+    suite.check("MCP 响应不回传明文 token",
+                "mcp-p0-02-drill-token" not in json.dumps(res, ensure_ascii=False), "响应里没有明文 token")
+
+    stop_server("p0src")
+
+    # 从库里取真实 ID/计数（不依赖响应形状），作为「恢复后必须一致」的基线。
+    # 经验在本项目里是 kind='experience' 的念头 + experience_notes/experience_sources。
+    with closing(connect(tenant_db)) as conn:
+        resource_row = conn.execute(
+            "SELECT id, file_ref, content_hash FROM resources WHERE resource_type='pdf'"
+        ).fetchone()
+        experience_row = conn.execute(
+            "SELECT id FROM captures WHERE kind='experience' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        experience_source_count = conn.execute(
+            "SELECT COUNT(*) FROM experience_sources WHERE deleted = 0"
+        ).fetchone()[0]
+        plan_row = conn.execute("SELECT id, revision FROM plans ORDER BY created_at DESC LIMIT 1").fetchone()
+        attempt_row = conn.execute("SELECT id FROM attempts ORDER BY created_at DESC LIMIT 1").fetchone()
+        cap_row = conn.execute(
+            "SELECT id FROM captures WHERE raw_text LIKE 'P0-02 演练念头 A%' LIMIT 1"
+        ).fetchone()
+        chunk_count = conn.execute("SELECT COUNT(*) FROM resource_chunks").fetchone()[0]
+        relation_count = conn.execute("SELECT COUNT(*) FROM knowledge_relations").fetchone()[0]
+        cipher_row = conn.execute("SELECT api_key_ciphertext FROM ai_settings LIMIT 1").fetchone()
+        mcp_cipher_row = conn.execute(
+            "SELECT auth_token_ciphertext FROM mcp_servers WHERE auth_token_ciphertext IS NOT NULL LIMIT 1"
+        ).fetchone()
+
+    resource_id = resource_row["id"] if resource_row else None
+    file_ref = resource_row["file_ref"] if resource_row else None
+    content_hash = resource_row["content_hash"] if resource_row else None
+    experience_id = experience_row["id"] if experience_row else None
+    plan_id = plan_row["id"] if plan_row else plan_id
+    attempt_id = attempt_row["id"] if attempt_row else attempt_id
+    cap_a_id = cap_row["id"] if cap_row else cap_a["id"]
+
+    suite.check("源库 PDF 行记录了 file_ref 且 content_hash = 上传字节哈希",
+                bool(file_ref) and content_hash == pdf_sha,
+                f"fileRef={file_ref} content_hash={content_hash}")
+    suite.check("源实例资料目录里真实存在该 PDF 原件",
+                bool(file_ref) and os.path.isfile(os.path.join(resource_dir, file_ref or "")),
+                os.path.join(resource_dir, file_ref or ""))
+    suite.check("源库 byok / mcp 凭据是密文（v1.iv.tag.data）",
+                bool(cipher_row) and str(cipher_row[0]).startswith("v1.")
+                and bool(mcp_cipher_row) and str(mcp_cipher_row[0]).startswith("v1."),
+                f"ai={str(cipher_row[0])[:16] if cipher_row else None}…")
+
+    # 知识关系：经验 supports 念头（用 API 建，确保是产品认可的关系）
+    relation_id = None
+    if experience_id and cap_a_id:
+        start_server("p0rel", PORT_BUNDLE_SRC, tenant_db, paths=src_paths, log_name="p0-02-relations")
+        rel_client = Client(BASE_BUNDLE_SRC)
+        rel_client.login()
+        status, res = rel_client.post(
+            "/api/knowledge-relations",
+            {"sourceRef": f"experience:{experience_id}", "targetRef": f"capture:{cap_a_id}",
+             "type": "supports", "basis": "同一次实践得出的结论"},
+        )
+        suite.check("创建知识关系（经验 → 念头）", status == 201, f"{status} {str(res)[:300]}")
+        relation_id = ((res or {}).get("relation") or {}).get("id")
+        status, res = rel_client.get("/api/graph?archived=1")
+        suite.check("图谱可读到节点/边", status == 200, f"{status}")
+        stop_server("p0rel")
+        with closing(connect(tenant_db)) as conn:
+            relation_count = conn.execute("SELECT COUNT(*) FROM knowledge_relations").fetchone()[0]
+    suite.check("源库知识关系数量 >= 1", relation_count >= 1, str(relation_count))
+    suite.check("源库经验有来源快照（experience_sources >= 1）", experience_source_count >= 1,
+                str(experience_source_count))
+
+    # ---------------- 2. 全量备份（官方停机口径：源实例已停止，无并发写入者） ----------------
+    print("\n### P0-02 2) 执行全量备份（已停机的正式口径 --offline：SQLite 快照 + 附件 + 清单）")
+    bundle_dir = os.path.join(base, "bundle")
+    rc, stdout, stderr = run_backup_all(
+        bundle_dir, control_db, tenant_db, resource_dir, key_file, extra=["--offline"]
+    )
+    print(f"  backup-all 退出码={rc}")
+    for line in [ln for ln in stderr.splitlines() if ln.strip()][-6:]:
+        print(f"  | {line}")
+    suite.check("backup-all.mjs 退出码 0（清单标记完整）", rc == 0, stderr[-1200:])
+    produced = single_stdout_line(stdout)
+    suite.check("stdout 只有一行且为备份目录绝对路径",
+                produced is not None and os.path.isabs(produced or ""), repr(stdout))
+    if produced:
+        bundle_dir = produced
+
+    manifest_path = os.path.join(bundle_dir, "manifest.json")
+    manifest = {}
+    if os.path.isfile(manifest_path):
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    suite.check("生成 manifest.json", bool(manifest), manifest_path)
+    suite.check("清单含格式版本/应用版本/库版本/创建时间",
+                manifest.get("manifestFormat") == 2
+                and bool((manifest.get("app") or {}).get("version"))
+                and bool((manifest.get("dbSchema") or {}).get("tenant"))
+                and bool(manifest.get("createdAt")),
+                f"format={manifest.get('manifestFormat')} app={(manifest.get('app') or {}).get('version')}")
+    suite.check("清单 integrity.status = complete", (manifest.get("integrity") or {}).get("status") == "complete",
+                str((manifest.get("integrity") or {}).get("failures")))
+    consistency = manifest.get("consistency") or {}
+    suite.check("停机口径：清单 consistency.status = stop-the-world-verified",
+                consistency.get("status") == "stop-the-world-verified",
+                f"status={consistency.get('status')} mode={consistency.get('freezeMode')}")
+    suite.check("停机口径：清单 sameRestorePointGuaranteed = true 且未被拒绝",
+                consistency.get("sameRestorePointGuaranteed") is True
+                and consistency.get("restorePointAccepted") is True,
+                f"{consistency.get('sameRestorePointGuaranteed')} / {consistency.get('restorePointAccepted')}")
+    suite.check("停机口径：清单写明正式前置条件与「文件完整性≠跨数据库一致性」",
+                "停止应用服务" in str(consistency.get("requiredPrecondition"))
+                and "跨数据库一致性" in str(consistency.get("fileIntegrityVsCrossDatabase"))
+                and "docs/backup-restore.md" == consistency.get("documentedIn"),
+                str(consistency.get("requiredPrecondition"))[:120])
+    suite.check("停机口径：写入活动探针记入清单且未观察到写入",
+                (consistency.get("detection") or {}).get("observedWriteActivity") is False
+                and bool((consistency.get("detection") or {}).get("probes")),
+                str((consistency.get("detection") or {}).get("evidence"))[:200])
+    suite.check("清单含逐文件 bytes + sha256 与 bundleDigest",
+                len(manifest.get("files") or []) >= 3
+                and all("sha256" in f and "bytes" in f for f in manifest.get("files") or [])
+                and bool((manifest.get("integrity") or {}).get("bundleDigest")),
+                f"files={len(manifest.get('files') or [])}")
+
+    # ---------------- 3. 备份包内真实存在 PDF 原件 ----------------
+    print("\n### P0-02 3) 验证备份包里真实存在 PDF 原件并逐文件校验哈希")
+    pdf_entry = next(
+        (item for item in manifest.get("resources") or [] if item.get("id") == resource_id), None,
+    )
+    suite.check("清单记录了该资料 → 附件的对应关系",
+                bool(pdf_entry) and pdf_entry.get("fileRef") == file_ref
+                and bool(pdf_entry.get("bundlePath")),
+                str(pdf_entry)[:300] if pdf_entry else "缺失")
+    pdf_in_bundle = os.path.join(bundle_dir, (pdf_entry or {}).get("bundlePath") or "resources/__missing__.pdf")
+    suite.check("备份包内真实存在 PDF 原件文件", os.path.isfile(pdf_in_bundle), pdf_in_bundle)
+    bundle_pdf_sha = None
+    if os.path.isfile(pdf_in_bundle):
+        with open(pdf_in_bundle, "rb") as handle:
+            bundle_pdf_bytes = handle.read()
+        bundle_pdf_sha = hashlib.sha256(bundle_pdf_bytes).hexdigest()
+        suite.check("备份包内 PDF 字节数 = 源文件字节数",
+                    len(bundle_pdf_bytes) == len(pdf_bytes), f"{len(bundle_pdf_bytes)} vs {len(pdf_bytes)}")
+        suite.check("备份包内 PDF sha256 = 源文件 sha256 = 库内 content_hash",
+                    bundle_pdf_sha == pdf_sha == content_hash,
+                    f"bundle={bundle_pdf_sha} src={pdf_sha} db={content_hash}")
+
+    file_failures = []
+    for entry in manifest.get("files") or []:
+        full = os.path.join(bundle_dir, entry["path"])
+        if not os.path.isfile(full):
+            file_failures.append(f"{entry['path']}: 缺失")
+            continue
+        with open(full, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        if digest != entry.get("sha256"):
+            file_failures.append(f"{entry['path']}: sha256 不符")
+        if os.path.getsize(full) != entry.get("bytes"):
+            file_failures.append(f"{entry['path']}: 字节数不符")
+    suite.check("清单里每个文件的字节数与 sha256 全部复核通过（python 侧独立计算）",
+                not file_failures, str(file_failures[:3]))
+    print(f"  清单文件数={len(manifest.get('files') or [])}, "
+          f"bundleDigest={(manifest.get('integrity') or {}).get('bundleDigest')}")
+    for entry in manifest.get("files") or []:
+        print(f"    {entry['path']}  bytes={entry['bytes']}  sha256={entry['sha256']}")
+    for item in manifest.get("resources") or []:
+        print(f"    资料 {item['id']} → {item.get('bundlePath')} sha256={item.get('sha256')} "
+              f"contentHashMatches={item.get('contentHashMatches')}")
+
+    # 清单、包内业务库、附件文件：三方交叉校验（python 侧独立做，不复用脚本自己的结论）
+    bundle_tenant_rel = next(
+        (db.get("restorePath") for db in manifest.get("databases") or [] if db.get("role") != "control"),
+        "db/shinian.sqlite",
+    )
+    bundle_tenant_path = os.path.join(bundle_dir, bundle_tenant_rel)
+    with closing(connect(bundle_tenant_path)) as conn:
+        db_resources = conn.execute("SELECT id, file_ref, content_hash FROM resources ORDER BY id").fetchall()
+        db_chunk_count = conn.execute("SELECT COUNT(*) FROM resource_chunks").fetchone()[0]
+    manifest_resources = {item.get("id"): item for item in manifest.get("resources") or []}
+    cross_problems = []
+    if set(manifest_resources) != {row["id"] for row in db_resources}:
+        cross_problems.append(
+            f"清单资料条目 {len(manifest_resources)} 条 vs 库内 {len(db_resources)} 行"
+        )
+    for row in db_resources:
+        item = manifest_resources.get(row["id"])
+        if not item:
+            cross_problems.append(f"资料 {row['id']} 在包里但清单没有它")
+            continue
+        if (item.get("fileRef") or None) != row["file_ref"]:
+            cross_problems.append(f"资料 {row['id']} fileRef 与库不一致")
+        if not row["file_ref"]:
+            if item.get("status") != "no_attachment":
+                cross_problems.append(f"资料 {row['id']} 无原件却没有 no_attachment 标记")
+            continue
+        in_bundle = os.path.join(bundle_dir, item.get("bundlePath") or "")
+        if not os.path.isfile(in_bundle):
+            cross_problems.append(f"资料 {row['id']} 附件不在包里")
+            continue
+        with open(in_bundle, "rb") as handle:
+            file_digest = hashlib.sha256(handle.read()).hexdigest()
+        if file_digest != row["content_hash"]:
+            cross_problems.append(f"资料 {row['id']} 文件哈希 ≠ 库内 content_hash")
+        if item.get("sha256") != file_digest:
+            cross_problems.append(f"资料 {row['id']} 清单 sha256 与包内文件不符")
+    suite.check("清单、包内业务库、附件文件三方一致（python 独立校验）",
+                not cross_problems, str(cross_problems[:4]))
+    suite.check("清单记录的解析分段数与包内业务库一致（分段随库快照恢复）",
+                (manifest.get("summary") or {}).get("resourceChunkCount") == db_chunk_count
+                and db_chunk_count >= 1,
+                f"manifest={(manifest.get('summary') or {}).get('resourceChunkCount')} db={db_chunk_count}")
+
+    # ---------------- 4. 主密钥安全 ----------------
+    print("\n### P0-02 4) 主密钥：清单只写指纹，不写明文")
+    key_info = manifest.get("masterKey") or {}
+    key_copy = os.path.join(bundle_dir, "key", "master.key")
+    suite.check("清单记录主密钥指纹且 = 演练密钥指纹",
+                key_info.get("fingerprint") == expected_fp, f"{key_info.get('fingerprint')} vs {expected_fp}")
+    suite.check("主密钥本体默认不在备份包内",
+                not os.path.exists(key_copy) and key_info.get("includedInBackup") is False, key_copy)
+    plain_secrets = []
+    for root, _dirs, names in os.walk(bundle_dir):
+        for name in names:
+            if name == "manifest.json":
+                continue
+            full = os.path.join(root, name)
+            try:
+                with open(full, "rb") as handle:
+                    blob = handle.read()
+            except OSError:
+                continue
+            if key_hex.encode() in blob or b"sk-p0-02-drill-secret-key" in blob or b"mcp-p0-02-drill-token" in blob:
+                plain_secrets.append(full)
+    suite.check("备份包里没有任何明文主密钥 / API Key / MCP token",
+                not plain_secrets, str(plain_secrets[:3]))
+
+    # ---------------- 5. 全新目录恢复 ----------------
+    print("\n### P0-02 5) 恢复到全新隔离目录")
+    restored_dir = os.path.join(base, "restored")
+    suite.check("恢复前目标目录不存在", not os.path.exists(restored_dir), restored_dir)
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, restored_dir, key_file)
+    print(f"  restore-backup 退出码={rc}")
+    for line in [ln for ln in stderr.splitlines() if ln.strip()]:
+        print(f"  | {line}")
+    suite.check("restore-backup.mjs 退出码 0（含主密钥指纹与解密校验）", rc == 0, stderr[-1500:])
+    suite.check("stdout 只有恢复目录绝对路径",
+                single_stdout_line(stdout) == os.path.abspath(restored_dir), repr(stdout))
+    restore_report = {}
+    report_path = os.path.join(restored_dir, "RESTORE-REPORT.json")
+    if os.path.isfile(report_path):
+        with open(report_path, "r", encoding="utf-8") as handle:
+            restore_report = json.load(handle)
+    suite.check("恢复报告 configRestored = true",
+                restore_report.get("configRestored") is True,
+                json.dumps(restore_report.get("masterKey"), ensure_ascii=False))
+    suite.check("恢复报告记录凭据真实解密成功（ai_settings / mcp_servers 均为 ok）",
+                ((restore_report.get("masterKey") or {}).get("decrypt") or {}) ==
+                {"aiSettings": "ok", "mcpServer": "ok"},
+                json.dumps((restore_report.get("masterKey") or {}).get("decrypt")))
+    restored_pdf = os.path.join(restored_dir, "resources", file_ref or "missing.pdf")
+    suite.check("恢复目录里存在 PDF 原件", os.path.isfile(restored_pdf), restored_pdf)
+    restored_control = os.path.join(restored_dir, "db", "control.sqlite")
+    restored_tenant = os.path.join(restored_dir, "db", "shinian.sqlite")
+    suite.check("恢复目录含控制库与业务库",
+                os.path.isfile(restored_control) and os.path.isfile(restored_tenant),
+                f"{restored_control} / {restored_tenant}")
+    if rc != 0:
+        # 恢复没成功就不要继续：否则空目录会被服务自动迁移成新库，造出「假通过」。
+        suite.check("恢复失败 → 后续核对整体跳过（不产生假成功）", False, f"restore rc={rc}")
+        suite.report("P0-02 全量备份/完整恢复演练（恢复失败，后续核对跳过）")
+        return 1
+
+    # ---------------- 6. 用恢复后的账号登录并核对业务数据 ----------------
+    print("\n### P0-02 6) 用恢复后的测试账号登录，逐项核对")
+    restored_paths = {
+        "control": restored_control,
+        "resources": os.path.join(restored_dir, "resources"),
+        "master_key": key_file,
+    }
+    suite.check("恢复失败时不启动任何实例（避免空库自动迁移造成假成功）",
+                os.path.isdir(restored_dir) and os.path.isfile(restored_tenant), restored_dir)
+    start_server("p0restored", PORT_BUNDLE_RESTORED, restored_tenant, paths=restored_paths,
+                 log_name="p0-02-restored")
+    rc_client = Client(BASE_BUNDLE_RESTORED)
+    body = rc_client.login()
+    suite.check("恢复实例可登录（控制库账号已恢复）", body.get("ok") is True, str(body))
+
+    status, res = rc_client.get(f"/api/captures/{cap_a_id}")
+    suite.check("恢复后念头 A 可读且原文一致",
+                status == 200 and res["capture"]["rawText"].startswith("P0-02 演练念头 A"),
+                f"{status} {str(res)[:200]}")
+
+    status, res = rc_client.get(f"/api/plans/{plan_id}")
+    restored_plan = (res or {}).get("plan") or {}
+    suite.check("恢复后计划内容一致（含 v2 的第三步）",
+                status == 200 and restored_plan.get("revision") == 2
+                and len(restored_plan.get("content", {}).get("steps") or []) == 3,
+                f"{status} revision={restored_plan.get('revision')}")
+    status, res = rc_client.get(f"/api/plans/{plan_id}/versions?limit=10")
+    suite.check("恢复后计划历史版本 2 条",
+                status == 200 and len((res or {}).get("items") or []) == 2, f"{status}")
+
+    status, res = rc_client.get(f"/api/attempts/{attempt_id}")
+    restored_attempt = (res or {}).get("attempt") or {}
+    suite.check("恢复后失败实践的结论与 outcome 保留",
+                status == 200 and restored_attempt.get("outcome") == "failure"
+                and "[p0-02-fail]" in str(restored_attempt.get("resultText")),
+                f"{status} {str(restored_attempt)[:200]}")
+
+    status, res = rc_client.get(f"/api/experiences/{experience_id}")
+    restored_experience = (res or {}).get("experience") or (res or {}).get("capture") or {}
+    suite.check("恢复后经验详情可读且标题一致",
+                status == 200 and "P0-02 演练经验" in str(restored_experience.get("title") or ""),
+                f"{status} {str(restored_experience)[:200]}")
+
+    status, res = rc_client.get("/api/memories?limit=20")
+    mem_items = (res or {}).get("items") or (res or {}).get("memories") or []
+    suite.check("恢复后记忆列表含该条记忆",
+                status == 200 and bool(mem_items), f"{status} {str(mem_items)[:200]}")
+
+    status, res = rc_client.get(f"/api/knowledge-relations?node=experience:{experience_id}")
+    rel_items = (res or {}).get("items") or []
+    suite.check("恢复后知识关系（经验 → 念头）保留",
+                status == 200 and bool(relation_id) and any(x.get("id") == relation_id for x in rel_items),
+                f"{status} {str(rel_items)[:300]}")
+
+    status, res = rc_client.get(f"/api/resources/{resource_id}")
+    restored_resource = (res or {}).get("resource") or {}
+    restored_chunks = restored_resource.get("chunks") or []
+    suite.check("恢复后资料解析分段完整（段数一致、页码保留）",
+                status == 200 and len(restored_chunks) == chunk_count and chunk_count >= 1
+                and all(c.get("page") in (1, 2) for c in restored_chunks),
+                f"{status} chunks={len(restored_chunks)} 期望 {chunk_count}")
+
+    # ---------------- 7. 实际打开恢复后的 PDF ----------------
+    print("\n### P0-02 7) 实际打开恢复后的 PDF 并读出内容")
+    rc, stdout, stderr = extract_pdf_with_product(restored_pdf)
+    extracted = {}
+    if rc == 0 and stdout.strip():
+        try:
+            extracted = json.loads(stdout.strip().splitlines()[-1])
+        except json.JSONDecodeError:
+            extracted = {}
+    pages = extracted.get("pages") or []
+    joined = " ".join(page.get("text", "") for page in pages)
+    suite.check("用产品代码 extractPdfText 打开恢复后的 PDF 成功（exit 0）", rc == 0,
+                (stderr or stdout)[-400:])
+    suite.check("恢复后的 PDF 能读出两页原文",
+                len(pages) == 2 and PDF_PAGE_ONE in joined and PDF_PAGE_TWO in joined,
+                f"pages={len(pages)} text={joined[:160]}")
+    print(f"  PDF 提取结果: pages={len(pages)} pageUnknown={extracted.get('pageUnknown')}")
+    for page in pages:
+        print(f"    page {page.get('page')}: {page.get('text')}")
+
+    restored_pdf_sha = None
+    if os.path.isfile(restored_pdf):
+        with open(restored_pdf, "rb") as handle:
+            restored_pdf_sha = hashlib.sha256(handle.read()).hexdigest()
+    suite.check("恢复前后 PDF 哈希一致（源 = 包内 = 恢复后）",
+                restored_pdf_sha == bundle_pdf_sha == pdf_sha,
+                f"restored={restored_pdf_sha} bundle={bundle_pdf_sha} src={pdf_sha}")
+
+    # ---------------- 8. 配置可用性（密钥正确） ----------------
+    print("\n### P0-02 8) 用正确主密钥时配置可用")
+    status, res = rc_client.get("/api/settings/ai")
+    suite.check("恢复后 AI 配置存在且标记已保存密钥",
+                status == 200 and ((res or {}).get("config") or {}).get("hasApiKey") is True,
+                f"{status} {str(res)[:300]}")
+    status, res = rc_client.post("/api/settings/ai/test", {})
+    ai_test = ((res or {}).get("test") or {})
+    suite.check("恢复后服务端能用该主密钥解开已保存 API Key（错误码不是 ai_not_configured）",
+                status == 200 and ai_test.get("errorCode") != "ai_not_configured",
+                f"{status} errorCode={ai_test.get('errorCode')} detail={str(ai_test.get('errorDetail'))[:120]}")
+    status, res = rc_client.get("/api/mcp/servers")
+    servers_list = (res or {}).get("servers") or []
+    suite.check("恢复后 MCP 服务器配置存在",
+                status == 200 and any(s.get("name") == "p0-02-drill-mcp" for s in servers_list),
+                f"{status} {str(servers_list)[:200]}")
+
+    status, res = rc_client.post("/api/captures", {"rawText": "P0-02 恢复后新增念头 [p0-02]"})
+    suite.check("恢复实例可继续写入新数据", status == 200, f"{status} {str(res)[:200]}")
+    stop_server("p0restored")
+
+    # ---------------- 9. 负例 ----------------
+    print("\n### P0-02 9) 负例：缺件 / 篡改 / 缺密钥 / 错密钥 / 旧格式 / 不破坏原数据")
+
+    broken = os.path.join(base, "bundle-missing-attachment")
+    shutil.copytree(bundle_dir, broken)
+    os.remove(os.path.join(broken, (pdf_entry or {}).get("bundlePath") or "resources/missing.pdf"))
+    target_missing = os.path.join(base, "restore-missing")
+    rc, stdout, stderr = run_restore_bundle(broken, target_missing, key_file)
+    suite.check("删掉一个附件后恢复退出码非 0", rc != 0, f"rc={rc}")
+    suite.check("缺件报错指明具体文件与原因",
+                "resources/" in stderr and ("缺失" in stderr or "sha256" in stderr), stderr[-500:])
+    suite.check("缺件时未创建目标目录", not os.path.exists(target_missing), target_missing)
+
+    tampered = os.path.join(base, "bundle-tampered")
+    shutil.copytree(bundle_dir, tampered)
+    target_tampered = os.path.join(base, "restore-tampered")
+    tampered_pdf = os.path.join(tampered, (pdf_entry or {}).get("bundlePath") or "resources/missing.pdf")
+    with open(tampered_pdf, "r+b") as handle:
+        blob = bytearray(handle.read())
+        flip_at = len(blob) // 2          # 原地改一个字节：字节数不变，只有 sha256 会变
+        blob[flip_at] = blob[flip_at] ^ 0xFF
+        handle.seek(0)
+        handle.write(bytes(blob))
+        handle.truncate()
+    rc, stdout, stderr = run_restore_bundle(tampered, target_tampered, key_file)
+    suite.check("篡改附件一个字节后恢复退出码非 0", rc != 0, f"rc={rc}")
+    suite.check("篡改报错包含 sha256 不一致",
+                "sha256" in stderr and (pdf_entry or {}).get("bundlePath", "") in stderr, stderr[-500:])
+    suite.check("篡改时未创建目标目录", not os.path.exists(target_tampered), target_tampered)
+
+    target_nokey = os.path.join(base, "restore-nokey")
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, target_nokey, None)
+    suite.check("不给主密钥时退出码 3（数据恢复，但配置不可恢复）", rc == 3, f"rc={rc}")
+    suite.check("缺密钥时明确列出不可恢复的配置项",
+                "ai_settings.api_key_ciphertext" in stderr and "mcp_servers.auth_token_ciphertext" in stderr,
+                stderr[-600:])
+    nokey_report_path = os.path.join(target_nokey, "RESTORE-REPORT.json")
+    if os.path.isfile(nokey_report_path):
+        with open(nokey_report_path, "r", encoding="utf-8") as handle:
+            nokey_report = json.load(handle)
+        suite.check("缺密钥报告 configRestored=false 且数据仍已恢复",
+                    nokey_report.get("configRestored") is False
+                    and nokey_report.get("status") == "restored-without-config",
+                    json.dumps(nokey_report.get("status")))
+    else:
+        suite.check("缺密钥报告 configRestored=false 且数据仍已恢复", False, nokey_report_path)
+
+    wrong_key = os.path.join(base, "wrong-master.key")
+    write_master_key(wrong_key, f"p0-02-wrong-key-{STAMP}")
+    target_wrong = os.path.join(base, "restore-wrongkey")
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, target_wrong, wrong_key)
+    suite.check("错误主密钥时退出码 3（不是 0，不谎报成功）", rc == 3, f"rc={rc}")
+    suite.check("错密钥报错指出指纹不匹配且说明配置不可恢复",
+                "不匹配" in stderr and expected_fp in stderr, stderr[-600:])
+    require_target = os.path.join(base, "restore-requirekey")
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, require_target, wrong_key, extra=["--require-key"])
+    suite.check("--require-key + 错密钥 → 退出码 1 且目标未被创建",
+                rc == 1 and not os.path.exists(require_target), f"rc={rc}")
+
+    legacy = os.path.join(base, "bundle-legacy-single-db")
+    os.makedirs(legacy, exist_ok=True)
+    shutil.copyfile(tenant_db, os.path.join(legacy, "shinian-backup-legacy.sqlite"))
+    rc, stdout, stderr = run_restore_bundle(legacy, os.path.join(base, "restore-legacy"))
+    suite.check("无 manifest.json 的旧单库备份 → 拒绝并说明缺清单",
+                rc == 1 and "manifest.json" in stderr, stderr[-400:])
+    old_format = os.path.join(base, "bundle-format-1")
+    shutil.copytree(bundle_dir, old_format)
+    with open(os.path.join(old_format, "manifest.json"), "r", encoding="utf-8") as handle:
+        old_manifest = json.load(handle)
+    old_manifest["manifestFormat"] = 1
+    with open(os.path.join(old_format, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(old_manifest, handle, ensure_ascii=False)
+    rc, stdout, stderr = run_restore_bundle(old_format, os.path.join(base, "restore-format-1"))
+    suite.check("manifestFormat=1 的旧清单 → 拒绝并说明支持的格式",
+                rc == 1 and "manifestFormat" in stderr, stderr[-400:])
+
+    keep_dir = os.path.join(base, "keep-target")
+    os.makedirs(keep_dir, exist_ok=True)
+    keep_file = os.path.join(keep_dir, "KEEP.txt")
+    keep_text = "原有数据，恢复失败时不许动"
+    with open(keep_file, "w", encoding="utf-8") as handle:
+        handle.write(keep_text)
+    keep_hash = hashlib.sha256(keep_text.encode("utf-8")).hexdigest()
+    rc, stdout, stderr = run_restore_bundle(tampered, keep_dir, key_file, extra=["--force"])
+    with open(keep_file, "r", encoding="utf-8") as handle:
+        keep_after = handle.read()
+    suite.check("失败恢复（--force）后原目录内容完全未变",
+                rc != 0 and hashlib.sha256(keep_after.encode("utf-8")).hexdigest() == keep_hash
+                and os.listdir(keep_dir) == ["KEEP.txt"],
+                f"rc={rc} files={os.listdir(keep_dir)}")
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, keep_dir, key_file)
+    suite.check("目标非空且未加 --force → 拒绝覆盖并提示原目录保留方式",
+                rc == 1 and "拒绝覆盖" in stderr and "pre-restore" in stderr, stderr[-500:])
+    suite.check("拒绝覆盖后目标目录仍只有原文件", os.listdir(keep_dir) == ["KEEP.txt"], str(os.listdir(keep_dir)))
+
+    force_target = os.path.join(base, "force-target")
+    os.makedirs(force_target, exist_ok=True)
+    with open(os.path.join(force_target, "OLD.txt"), "w", encoding="utf-8") as handle:
+        handle.write("旧数据")
+    rc, stdout, stderr = run_restore_bundle(bundle_dir, force_target, key_file, extra=["--force"])
+    preserved = [n for n in os.listdir(base) if n.startswith("force-target.pre-restore-")]
+    suite.check("--force 覆盖成功且旧目录被改名保留（未删除）",
+                rc == 0 and bool(preserved)
+                and os.path.isfile(os.path.join(base, preserved[0], "OLD.txt")),
+                f"rc={rc} preserved={preserved}")
+
+    traversal = os.path.join(base, "bundle-traversal")
+    shutil.copytree(bundle_dir, traversal)
+    with open(os.path.join(traversal, "manifest.json"), "r", encoding="utf-8") as handle:
+        trav_manifest = json.load(handle)
+    trav_manifest["files"].append(
+        {"path": "../../evil.txt", "role": "resource", "bytes": 1, "sha256": "0" * 64}
+    )
+    with open(os.path.join(traversal, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(trav_manifest, handle, ensure_ascii=False)
+    rc, stdout, stderr = run_restore_bundle(traversal, os.path.join(base, "restore-traversal"))
+    suite.check("清单含 .. 穿越路径 → 拒绝（unsafe_path）",
+                rc == 1 and "不安全路径" in stderr, stderr[-400:])
+
+    # ---------------- 10) 备份端负例 ----------------
+    print("\n### P0-02 10) 备份端负例：缺原件 / 原件被改 / 无主密钥 / --verify-only 都不许假成功")
+    neg_dir = os.path.join(base, "backup-negatives")
+    neg_db_dir = os.path.join(neg_dir, "db")
+    neg_res_dir = os.path.join(neg_dir, "resources")
+    os.makedirs(neg_db_dir, exist_ok=True)
+    os.makedirs(neg_res_dir, exist_ok=True)
+    neg_control = os.path.join(neg_db_dir, "control.sqlite")
+    neg_tenant = os.path.join(neg_db_dir, "shinian.sqlite")
+    shutil.copyfile(control_db, neg_control)
+    shutil.copyfile(tenant_db, neg_tenant)
+    neg_pdf = os.path.join(neg_res_dir, file_ref or "missing.pdf")
+
+    # 10a) 库里有记录、原件不在目录里（AUDIT-009B 的原始缺陷形态）
+    rc, stdout, stderr = run_backup_all(
+        os.path.join(base, "bundle-neg-missing"), neg_control, neg_tenant, neg_res_dir, key_file
+    )
+    neg_manifest = load_manifest(os.path.join(base, "bundle-neg-missing"))
+    neg_failures = (neg_manifest.get("integrity") or {}).get("failures") or []
+    suite.check("10a 库内有资料行但原件缺失 → backup-all 退出码非 0（不再表面成功）",
+                rc != 0, f"rc={rc}")
+    suite.check("10a 失败时不向 stdout 输出备份目录（不给成功信号）", stdout.strip() == "", repr(stdout))
+    suite.check("10a 清单 integrity.status = incomplete 且留下失败原因",
+                (neg_manifest.get("integrity") or {}).get("status") == "incomplete"
+                and any("缺少资料原件" in str(x) for x in neg_failures),
+                str(neg_failures)[:300])
+    suite.check("10a 失败原因点名具体 file_ref 与资料 id",
+                (file_ref or "") in stderr and (resource_id or "") in stderr, stderr[-500:])
+    suite.check("10a 清单摘要 missingAttachments >= 1",
+                ((neg_manifest.get("summary") or {}).get("missingAttachments") or 0) >= 1,
+                str((neg_manifest.get("summary") or {}).get("missingAttachments")))
+    neg_restore_target = os.path.join(base, "restore-neg-missing")
+    rc, stdout, stderr = run_restore_bundle(os.path.join(base, "bundle-neg-missing"), neg_restore_target, key_file)
+    suite.check("10a 不完整的包 → 恢复端拒绝且不创建目标目录",
+                rc == 1 and not os.path.exists(neg_restore_target) and "incomplete" in stderr,
+                f"rc={rc} {stderr[-300:]}")
+
+    # 10b) 原件存在但与库内 content_hash 不符（字节数不变，只有哈希变了）
+    with open(neg_pdf, "wb") as handle:
+        blob = bytearray(pdf_bytes)
+        blob[len(blob) // 2] ^= 0xFF
+        handle.write(bytes(blob))
+    rc, stdout, stderr = run_backup_all(
+        os.path.join(base, "bundle-neg-hash"), neg_control, neg_tenant, neg_res_dir, key_file
+    )
+    neg_hash_manifest = load_manifest(os.path.join(base, "bundle-neg-hash"))
+    suite.check("10b 原件与库内 content_hash 不一致 → 退出码非 0", rc != 0, f"rc={rc}")
+    suite.check("10b 报错指出 content_hash 不一致并给出两个哈希",
+                "content_hash 不一致" in stderr and (file_ref or "") in stderr, stderr[-500:])
+    suite.check("10b 清单标记 incomplete 且 mismatchedAttachments >= 1",
+                (neg_hash_manifest.get("integrity") or {}).get("status") == "incomplete"
+                and ((neg_hash_manifest.get("summary") or {}).get("mismatchedAttachments") or 0) >= 1,
+                str((neg_hash_manifest.get("summary") or {}).get("mismatchedAttachments")))
+
+    # 10c) 主密钥不在：不能假装「加密配置也能恢复」
+    with open(neg_pdf, "wb") as handle:
+        handle.write(pdf_bytes)
+    missing_key = os.path.join(base, "no-such-master.key")
+    rc, stdout, stderr = run_backup_all(
+        os.path.join(base, "bundle-neg-nokey"), neg_control, neg_tenant, neg_res_dir, missing_key
+    )
+    neg_nokey_manifest = load_manifest(os.path.join(base, "bundle-neg-nokey"))
+    neg_key_info = neg_nokey_manifest.get("masterKey") or {}
+    suite.check("10c 主密钥文件不存在 → backup-all 退出码非 0（配置恢复不了要说出来）",
+                rc != 0 and "主密钥文件不存在" in stderr, f"rc={rc} {stderr[-300:]}")
+    suite.check("10c 清单 masterKey.filePresent=false 且没有指纹",
+                neg_key_info.get("filePresent") is False and not neg_key_info.get("fingerprint"),
+                str(neg_key_info)[:300])
+
+    # 10d) --verify-only 承诺「不动任何文件」：备份包目录内容必须完全不变
+    bundle_listing_before = sorted(os.listdir(bundle_dir))
+    verify_only_target = os.path.join(base, "verify-only-target")
+    verify_report = os.path.join(base, "verify-only-report.json")
+    rc, stdout, stderr = run_restore_bundle(
+        bundle_dir, verify_only_target, key_file, extra=["--verify-only", "--verify-report", verify_report]
+    )
+    suite.check("10d --verify-only 退出码 0 且不创建目标目录",
+                rc == 0 and not os.path.exists(verify_only_target), f"rc={rc} {stderr[-300:]}")
+    suite.check("10d --verify-only 未改动备份包目录（没有写进包里的报告文件）",
+                sorted(os.listdir(bundle_dir)) == bundle_listing_before,
+                str(sorted(os.listdir(bundle_dir))[:6]))
+    verify_payload = {}
+    if os.path.isfile(verify_report):
+        with open(verify_report, "r", encoding="utf-8") as handle:
+            verify_payload = json.load(handle)
+    suite.check("10d --verify-only 的校验报告写到指定路径且状态正确",
+                verify_payload.get("status") in ("verified", "verified-without-config"),
+                f"{verify_report} status={verify_payload.get('status')}")
+
+    # ---------------- 11) 备份期间并发写入，仍必须是一致恢复点 ----------------
+    print("\n### P0-02 11) 备份期间并发写入：包必须是一致恢复点，不是「表面成功」")
+    conc_dir = os.path.join(base, "concurrent")
+    conc_db_dir = os.path.join(conc_dir, "db")
+    conc_res_dir = os.path.join(conc_dir, "resources")
+    os.makedirs(conc_db_dir, exist_ok=True)
+    os.makedirs(conc_res_dir, exist_ok=True)
+    conc_control = os.path.join(conc_db_dir, "control.sqlite")
+    conc_tenant = os.path.join(conc_db_dir, "shinian.sqlite")
+    conc_key = os.path.join(conc_dir, "master.key")
+    write_master_key(conc_key, f"p0-02-concurrent-{STAMP}")
+    start_server(
+        "p0conc", PORT_BUNDLE_SRC, conc_tenant,
+        paths={"control": conc_control, "resources": conc_res_dir, "master_key": conc_key},
+        log_name="p0-02-concurrent",
+    )
+    conc_client = Client(BASE_BUNDLE_SRC)
+    conc_client.login()
+    status, res = conc_client.post(
+        "/api/resources/upload",
+        {
+            "filename": "p0-02-concurrent.pdf",
+            "contentBase64": base64.b64encode(pdf_bytes).decode("ascii"),
+            "title": "P0-02 并发演练 PDF",
+        },
+    )
+    suite.check("11 并发实例先上传一份 PDF 原件", status in (200, 201), f"{status} {str(res)[:200]}")
+    status, res = conc_client.post(
+        "/api/resources",
+        {"title": "并发前文本资料", "text": "并发前的文本资料正文", "resourceType": "text"},
+    )
+    suite.check("11 并发实例先写入一条无原件资料（文本）", status in (200, 201), f"{status} {str(res)[:200]}")
+    with closing(connect(conc_tenant)) as conn:
+        conc_pre = {
+            "captures": conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0],
+            "attempts": conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
+            "resources": conn.execute("SELECT COUNT(*) FROM resources").fetchone()[0],
+        }
+    writers = [Writer(BASE_BUNDLE_SRC, f"p002c-{STAMP}"), ResourceWriter(BASE_BUNDLE_SRC, f"p002c-{STAMP}")]
+    for w in writers:
+        w.start()
+    time.sleep(0.4)
+    # 11a) 有运行中的写入者 + 没有显式接受在线快照 → 正式入口必须拒绝，且不写入任何目录。
+    refused_dir = os.path.join(base, "bundle-concurrent-refused")
+    rc_ref, out_ref, err_ref = run_backup_all(
+        refused_dir, conc_control, conc_tenant, conc_res_dir, conc_key
+    )
+    suite.check("11a 检测到运行中写入者时默认入口拒绝（退出码 2）", rc_ref == 2,
+                f"rc={rc_ref} {err_ref[-500:]}")
+    suite.check("11a 拒绝时不给出成功信号（stdout 为空）且未创建备份目录",
+                out_ref.strip() == "" and not os.path.exists(refused_dir),
+                f"stdout={out_ref!r} exists={os.path.exists(refused_dir)}")
+    suite.check("11a 拒绝信息写明停机前提、--offline / --online 两条出路与写入证据",
+                "拒绝" in err_ref and "停机" in err_ref and "--offline" in err_ref and "--online" in err_ref
+                and ("data_version" in err_ref or "WAL" in err_ref),
+                err_ref[-700:])
+    # 11b) 显式 --online：允许在线快照，但清单必须如实标注混合时点。
+    conc_bundle = os.path.join(base, "bundle-concurrent")
+    rc, stdout, stderr = run_backup_all(
+        conc_bundle, conc_control, conc_tenant, conc_res_dir, conc_key, extra=["--online"]
+    )
+    for w in writers:
+        w.stop_event.set()
+    for w in writers:
+        w.join(timeout=30)
+    with closing(connect(conc_tenant)) as conn:
+        conc_post = {
+            "captures": conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0],
+            "attempts": conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
+            "resources": conn.execute("SELECT COUNT(*) FROM resources").fetchone()[0],
+        }
+    stop_server("p0conc")
+    writer_errors = [e for w in writers for e in w.errors]
+    suite.check("11 备份期间确有并发写入发生（写入次数 > 0）",
+                sum(w.iterations for w in writers) > 0,
+                f"captures/attempts={writers[0].iterations} resources={writers[1].iterations} errors={writer_errors[:2]}")
+    suite.check("11 并发写入下 backup-all 仍然退出码 0", rc == 0, f"rc={rc} {stderr[-400:]}")
+    conc_manifest = load_manifest(conc_bundle)
+    suite.check("11 并发写入下清单标记 complete",
+                (conc_manifest.get("integrity") or {}).get("status") == "complete",
+                str((conc_manifest.get("integrity") or {}).get("failures"))[:300])
+    conc_consistency = conc_manifest.get("consistency") or {}
+    suite.check("11 在线备份清单如实标注 mixed-point-in-time-*（不谎报同一恢复点）",
+                str(conc_consistency.get("status", "")).startswith("mixed-point-in-time-")
+                and conc_consistency.get("sameRestorePointGuaranteed") is False
+                and conc_consistency.get("freezeMode") == "explicit-online",
+                f"status={conc_consistency.get('status')} "
+                f"guaranteed={conc_consistency.get('sameRestorePointGuaranteed')} "
+                f"mode={conc_consistency.get('freezeMode')}")
+    suite.check("11 在线备份清单记录了写入证据（探针实际观察到提交）",
+                (conc_consistency.get("detection") or {}).get("observedWriteActivity") is True
+                and bool((conc_consistency.get("detection") or {}).get("evidence")),
+                str((conc_consistency.get("detection") or {}).get("evidence"))[:300])
+    conc_tenant_copy = os.path.join(conc_bundle, "db", "shinian.sqlite")
+    with closing(connect(conc_tenant_copy)) as conn:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        fk_rows = conn.execute("PRAGMA foreign_key_check").fetchall()
+        torn_attempts = conn.execute(
+            "SELECT COUNT(*) FROM attempts a LEFT JOIN captures c ON c.id = a.capture_id WHERE c.id IS NULL"
+        ).fetchone()[0]
+        torn_refs = conn.execute(
+            "SELECT COUNT(*) FROM attempt_references r "
+            "LEFT JOIN attempts a1 ON a1.id = r.from_attempt_id "
+            "LEFT JOIN attempts a2 ON a2.id = r.to_attempt_id "
+            "WHERE a1.id IS NULL OR a2.id IS NULL"
+        ).fetchone()[0]
+        snap_counts = {
+            "captures": conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0],
+            "attempts": conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
+            "resources": conn.execute("SELECT COUNT(*) FROM resources").fetchone()[0],
+        }
+        snap_rows = conn.execute(
+            "SELECT id, file_ref, content_hash FROM resources ORDER BY id"
+        ).fetchall()
+    suite.check("11 并发快照 integrity_check = ok 且 foreign_key_check 无错误",
+                integrity == "ok" and not fk_rows, f"{integrity} fk={len(fk_rows)}")
+    suite.check("11 并发快照没有撕裂：尝试都挂在存在的念头上、引用两端都存在",
+                torn_attempts == 0 and torn_refs == 0, f"torn_attempts={torn_attempts} torn_refs={torn_refs}")
+    suite.check("11 并发快照记录数落在备份前后区间（是某一时刻的一致点，不是拼装）",
+                all(conc_pre[k] <= snap_counts[k] <= conc_post[k] for k in snap_counts),
+                f"pre={conc_pre} snap={snap_counts} post={conc_post}")
+    conc_manifest_resources = {item.get("id"): item for item in conc_manifest.get("resources") or []}
+    conc_problems = []
+    if set(conc_manifest_resources) != {row["id"] for row in snap_rows}:
+        conc_problems.append("清单资料条目与并发快照里的 resources 行不一致")
+    for row in snap_rows:
+        item = conc_manifest_resources.get(row["id"]) or {}
+        if (item.get("fileRef") or None) != row["file_ref"]:
+            conc_problems.append(f"资料 {row['id']} fileRef 与快照不一致")
+        if not row["file_ref"]:
+            continue
+        target_file = os.path.join(conc_bundle, item.get("bundlePath") or "")
+        if not os.path.isfile(target_file):
+            conc_problems.append(f"资料 {row['id']} 附件不在包里")
+            continue
+        with open(target_file, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        if digest != row["content_hash"]:
+            conc_problems.append(f"资料 {row['id']} 附件哈希 ≠ 快照内 content_hash")
+    suite.check("11 并发包内每条资料都有原件且哈希与该快照一致（资料与附件对齐）",
+                not conc_problems, str(conc_problems[:4]))
+    suite.check("11 并发包里的无原件资料被标为 no_attachment（不被当成缺件）",
+                all(
+                    (item.get("status") == "no_attachment")
+                    for item in conc_manifest.get("resources") or []
+                    if not item.get("fileRef")
+                ),
+                str([(i.get("status"), i.get("fileRef")) for i in (conc_manifest.get("resources") or [])][:4]))
+    conc_restored = os.path.join(base, "restore-concurrent")
+    rc, stdout, stderr = run_restore_bundle(conc_bundle, conc_restored, conc_key)
+    suite.check("11 并发包可恢复到全新目录（退出码 0）", rc == 0, f"rc={rc} {stderr[-400:]}")
+    conc_pdf_row = next((row for row in snap_rows if row["file_ref"]), None)
+    if conc_pdf_row:
+        restored_pdf_path = os.path.join(conc_restored, "resources", conc_pdf_row["file_ref"])
+        suite.check("11 并发包恢复后的 PDF 哈希 = 源 PDF 哈希",
+                    os.path.isfile(restored_pdf_path)
+                    and file_sha256(restored_pdf_path) == pdf_sha,
+                    restored_pdf_path)
+
+    # ---------------- 12) --include-master-key：显式选项才行 ----------------
+    print("\n### P0-02 12) --include-master-key 显式选项：默认不含密钥，显式才含")
+    withkey_bundle = os.path.join(base, "bundle-withkey")
+    rc, stdout, stderr = run_backup_all(
+        withkey_bundle, control_db, tenant_db, resource_dir, key_file, extra=["--include-master-key"]
+    )
+    withkey_manifest = load_manifest(withkey_bundle)
+    withkey_info = withkey_manifest.get("masterKey") or {}
+    withkey_file = os.path.join(withkey_bundle, "key", "master.key")
+    suite.check("12 显式 --include-master-key 时密钥进包且清单标注 includedInBackup=true",
+                rc == 0 and os.path.isfile(withkey_file) and withkey_info.get("includedInBackup") is True,
+                f"rc={rc} {str(withkey_info)[:200]}")
+    suite.check("12 包内密钥文件哈希 = 源密钥文件哈希（不是被改过的副本）",
+                os.path.isfile(withkey_file) and file_sha256(withkey_file) == file_sha256(key_file))
+    suite.check("12 包内密钥指纹仍与演练密钥一致",
+                withkey_info.get("fingerprint") == expected_fp,
+                f"{withkey_info.get('fingerprint')} vs {expected_fp}")
+    suite.check("12 对照组：不带该选项的包里没有 key/master.key",
+                not os.path.exists(os.path.join(bundle_dir, "key", "master.key")))
+    rc, stdout, stderr = run_restore_bundle(withkey_bundle, os.path.join(base, "restore-withkey"), withkey_file)
+    withkey_report = {}
+    withkey_report_path = os.path.join(base, "restore-withkey", "RESTORE-REPORT.json")
+    if os.path.isfile(withkey_report_path):
+        with open(withkey_report_path, "r", encoding="utf-8") as handle:
+            withkey_report = json.load(handle)
+    suite.check("12 用包内密钥恢复：退出码 0 且 configRestored=true",
+                rc == 0 and withkey_report.get("configRestored") is True,
+                f"rc={rc} status={withkey_report.get('status')}")
+
+    # ---------------- 13) 模拟停机：官方灾备口径的完整备份 → 恢复闭环 ----------------
+    print("\n### P0-02 13) 模拟停机（无并发写入者）复验官方 --offline 灾备口径")
+    stop_server("p0src")  # 幂等：已经停过也不报错
+    stopped_bundle = os.path.join(base, "bundle-stopped-drill")
+    rc, stdout, stderr = run_backup_all(
+        stopped_bundle, control_db, tenant_db, resource_dir, key_file, extra=["--offline"]
+    )
+    stopped_manifest = load_manifest(stopped_bundle)
+    stopped_consistency = stopped_manifest.get("consistency") or {}
+    suite.check("13 停机后 --offline 备份退出码 0（没有因为加了限制而破坏停机备份能力）",
+                rc == 0, f"rc={rc} {stderr[-500:]}")
+    suite.check("13 停机备份清单 consistency.status = stop-the-world-verified",
+                stopped_consistency.get("status") == "stop-the-world-verified",
+                f"status={stopped_consistency.get('status')}")
+    suite.check("13 停机备份未观察到写入且承诺同一恢复点",
+                (stopped_consistency.get("detection") or {}).get("observedWriteActivity") is False
+                and stopped_consistency.get("sameRestorePointGuaranteed") is True
+                and stopped_consistency.get("restorePointAccepted") is True,
+                str(stopped_consistency.get("detection", {}).get("evidence"))[:200])
+    stopped_target = os.path.join(base, "restore-stopped-drill")
+    rc, stdout, stderr = run_restore_bundle(stopped_bundle, stopped_target, key_file)
+    stopped_report = {}
+    stopped_report_path = os.path.join(stopped_target, "RESTORE-REPORT.json")
+    if os.path.isfile(stopped_report_path):
+        with open(stopped_report_path, "r", encoding="utf-8") as handle:
+            stopped_report = json.load(handle)
+    suite.check("13 停机备份可恢复（退出码 0 且 configRestored=true）",
+                rc == 0 and stopped_report.get("configRestored") is True,
+                f"rc={rc} status={stopped_report.get('status')} {stderr[-300:]}")
+    suite.check("13 恢复报告原样记录备份一致性口径（恢复不会谎称补回时间点）",
+                (stopped_report.get("bundleConsistency") or {}).get("status") == "stop-the-world-verified"
+                and (stopped_report.get("bundleConsistency") or {}).get("sameRestorePointGuaranteed") is True,
+                str(stopped_report.get("bundleConsistency"))[:200])
+
+    # ---------------- 14) 测试环境路径隔离 / 语法检查 / import 安全 ----------------
+    print("\n### P0-02 14) 测试环境路径隔离、node --check 语法验证与 import 安全")
+
+    def _blocked(sample, label):
+        try:
+            assert_isolated(sample, label)
+        except IsolationError:
+            return True
+        return False
+
+    suite.check("14 隔离守卫自检：仓库真实库/备份路径被拦住、临时根内放行",
+                _blocked(os.path.join(ROOT, "db", "shinian.sqlite"), "仓库业务库")
+                and _blocked(os.path.join(ROOT, "db", "control.sqlite"), "仓库控制库")
+                and _blocked(os.path.join(ROOT, "backups", "x.sqlite"), "仓库备份目录")
+                and assert_isolated(os.path.join(base, "selftest-ok.sqlite"), "临时根内") is not None)
+    suite.check("14 全部测试数据路径位于本次唯一临时根内",
+                all(assert_isolated(path, "临时根自检") is not None
+                    for path in (control_db, tenant_db, resource_dir, key_file, base)),
+                WORK_ROOT_REAL)
+    # 语法检查必须用 node --check（不能用 node -e "import(...)"：会让 main() 真跑起来）
+    for script in ("scripts/backup-all.mjs", "scripts/restore-backup.mjs"):
+        rc_check, out_check, err_check = node_check(script)
+        suite.check(f"14 node --check 语法通过：{script}", rc_check == 0,
+                    f"rc={rc_check} {(err_check or out_check)[-300:]}")
+    # 普通 import 只加载定义，不执行 main()：这正是 §7 真实库误触的根因
+    import_probe = os.path.join(base, "import-probe")
+    os.makedirs(import_probe, exist_ok=True)
+    probe_script = os.path.join(import_probe, "probe.mjs")
+    with open(probe_script, "w", encoding="utf-8") as handle:
+        handle.write(
+            "import { pathToFileURL } from 'node:url';\n"
+            "for (const spec of ['scripts/backup-all.mjs', 'scripts/restore-backup.mjs']) {\n"
+            "  const m = await import(pathToFileURL(spec).href);\n"
+            "  console.log(spec + ' isDirectRun=' + m.isDirectRun());\n"
+            "}\n"
+            "console.log('no-side-effects');\n"
+        )
+    probe_backup_dir = os.path.join(base, "backups-should-not-appear")
+    rc_imp, out_imp, err_imp = run_node([probe_script], timeout=120)
+    repo_backups_before = sorted(os.listdir(os.path.join(ROOT, "backups"))) if os.path.isdir(os.path.join(ROOT, "backups")) else []
+    suite.check("14 普通 import 不执行 main()（isDirectRun=false，无任何备份副作用）",
+                rc_imp == 0 and out_imp.count("isDirectRun=false") == 2
+                and "no-side-effects" in out_imp
+                and not os.path.exists(probe_backup_dir),
+                f"rc={rc_imp} out={out_imp[-200:]!r} err={err_imp[-300:]!r}")
+    suite.check("14 import 前后仓库 backups/ 目录条目未变（没有回退到默认备份目录）",
+                sorted(os.listdir(os.path.join(ROOT, "backups"))) == repo_backups_before if os.path.isdir(os.path.join(ROOT, "backups")) else True,
+                f"{repo_backups_before[-4:]}")
+
+    # 14a) 目标指向仓库 db/ → 必须在创建目录前立即失败（退出码 3），且真实目录不留痕迹
+    repo_db = os.path.join(ROOT, "db")
+    forbidden_out = os.path.join(repo_db, "p0-02-forbidden-bundle")
+    repo_db_before = sorted(os.listdir(repo_db))
+    rc_bad, out_bad, err_bad = run_node([
+        "scripts/backup-all.mjs", "--offline",
+        "--out", forbidden_out,
+        "--control", control_db,
+        "--tenant", tenant_db,
+        "--resource-dir", resource_dir,
+        "--key-file", key_file,
+    ], timeout=120)
+    suite.check("14a 目标指向仓库 db/ → 立即失败（退出码 3，非 0/非 2）",
+                rc_bad == 3, f"rc={rc_bad} {err_bad[-500:]}")
+    suite.check("14a 越界被拒绝且不写入：仓库 db/ 没有多出任何条目、stdout 为空",
+                out_bad.strip() == "" and sorted(os.listdir(repo_db)) == repo_db_before
+                and not os.path.exists(forbidden_out),
+                f"stdout={out_bad!r} created={os.path.exists(forbidden_out)} "
+                f"diff={sorted(set(os.listdir(repo_db)) - set(repo_db_before))}")
+    suite.check("14a 越界报错指出「实际位置」与「测试临时根」，并说明目录联接按 realpath 判定",
+                "越界" in err_bad and WORK_ROOT_REAL in err_bad
+                and ("目录联接" in err_bad or "符号链接" in err_bad),
+                err_bad[-600:])
+
+    # 14b) 目录联接（junction）指向仓库 db/ → 按解析后的实际位置拒绝
+    junction = os.path.join(base, "junction-to-repo-db")
+    made_junction = False
+    if os.name == "nt":
+        try:
+            subprocess.run(["cmd", "/c", "mklink", "/J", junction, repo_db],
+                           env=build_clean_os_env(),
+                           capture_output=True, text=True, timeout=30)
+            made_junction = os.path.isdir(junction)
+        except Exception:
+            made_junction = False
+    if made_junction:
+        rc_j, out_j, err_j = run_node([
+            "scripts/backup-all.mjs", "--offline",
+            "--out", os.path.join(junction, "junction-bundle"),
+            "--control", control_db,
+            "--tenant", tenant_db,
+            "--resource-dir", resource_dir,
+            "--key-file", key_file,
+        ], timeout=120)
+        real_out = real_location(os.path.join(junction, "junction-bundle"))
+        suite.check("14b 目录联接指向仓库 db/ → 按实际位置拒绝（退出码 3，未写入）",
+                    rc_j == 3 and "越界" in err_j
+                    and not os.path.exists(os.path.join(repo_db, "junction-bundle"))
+                    and real_location(repo_db) in real_out,
+                    f"rc={rc_j} real={real_out} err={err_j[-400:]}")
+        try:
+            subprocess.run(["cmd", "/c", "rmdir", junction], env=build_clean_os_env(), capture_output=True, text=True, timeout=30)
+        except Exception:
+            pass
+    else:
+        suite.check("14b 目录联接用例跳过（当前平台/权限不支持 mklink /J）", True)
+
+    # 14c) 测试模式参数缺失 → 立即失败，不回退到仓库默认路径
+    rc_miss, out_miss, err_miss = run_node(
+        ["scripts/backup-all.mjs", "--out", os.path.join(base, "backups-partial")], timeout=120
+    )
+    suite.check("14c 测试模式参数缺失 → 立即失败（退出码 3）且不创建目录",
+                rc_miss == 3 and out_miss.strip() == ""
+                and not os.path.exists(os.path.join(base, "backups-partial"))
+                and "--control" in err_miss,
+                f"rc={rc_miss} {err_miss[-400:]}")
+
+    # 14d) 恢复 CLI 同样受隔离约束：目标指向仓库 backups/ 立即失败
+    rc_res, out_res, err_res = run_node([
+        "scripts/restore-backup.mjs",
+        "--bundle", bundle_dir,
+        "--target", os.path.join(ROOT, "backups", "p0-02-forbidden-restore"),
+        "--master-key-file", key_file,
+    ], timeout=120)
+    suite.check("14d 恢复目标指向仓库 backups/ → 立即失败且不创建目录",
+                rc_res != 0 and out_res.strip() == ""
+                and not os.path.exists(os.path.join(ROOT, "backups", "p0-02-forbidden-restore"))
+                and "越界" in err_res,
+                f"rc={rc_res} {err_res[-400:]}")
+
+    ok = suite.report("P0-02 全量备份/完整恢复演练")
+    print(f"备份包: {bundle_dir}")
+    print(f"恢复目录: {restored_dir}")
+    return 0 if ok else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description="拾念备份/恢复演练")
+    parser.add_argument("--only", choices=["all", "legacy", "bundle"], default="all",
+                        help="all=旧单库套件 + P0-02 全量备份包套件（默认）")
+    args, _unknown = parser.parse_known_args()
+
+    # 先建立独占工作根并自检隔离守卫，再建子目录：任何越界都在创建/写入任何文件之前失败。
+    init_workdir()
+    assert_test_isolation_selftest()
+    print(f"测试临时根（唯一）: {WORK_ROOT_REAL}")
+    print(f"动态空闲端口: main={PORT_MAIN}, restored={PORT_RESTORED}, bundle_src={PORT_BUNDLE_SRC}, bundle_restored={PORT_BUNDLE_RESTORED}")
+    ensure_work_dirs()
+    results = {}
+    if args.only in ("all", "legacy"):
+        results["legacy"] = run_legacy_suite()
+    if args.only in ("all", "bundle"):
+        results["bundle"] = run_bundle_suite()
+    print(f"\n工作目录: {WORK_ROOT}")
+    for name, code in results.items():
+        print(f"  {name}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
+    return 0 if all(code == 0 for code in results.values()) else 1
 
 
 if __name__ == "__main__":
     exit_code = 1
     try:
         exit_code = main()
+    except IsolationError as exc:  # 路径越界：立即失败，不继续演练
+        print(f"FAIL  测试环境路径隔离失败（演练未开始/已中止）: {exc}", file=sys.stderr)
+        exit_code = 3
     except Exception as exc:  # 未预期异常也要保证服务停止
         print(f"FAIL  演练异常终止: {exc!r}")
         import traceback
@@ -1617,14 +3225,12 @@ if __name__ == "__main__":
                 stop_server(name)
             except Exception:
                 pass
-        if exit_code == 0 and not os.environ.get("SHINIAN_KEEP_TEST_ARTIFACTS"):
+        if exit_code == 0 and not os.environ.get("SHINIAN_KEEP_TEST_ARTIFACTS") and _TRUSTED_CTX is not None:
             try:
-                for path in TEST_DBS:
-                    remove_db(path)
-                shutil.rmtree(TEST_OUT, ignore_errors=True)
+                cleanup_trusted_context(_TRUSTED_CTX, repo_root=ROOT)
                 print("演练库与临时备份已清理（设置 SHINIAN_KEEP_TEST_ARTIFACTS=1 可保留）。")
             except Exception as err:
                 print(f"警告: 演练通过，但清理临时文件失败: {err!r}")
-        elif exit_code != 0:
+        elif exit_code != 0 and WORK_ROOT:
             print("演练失败，已保留临时库与备份以便排查。")
     sys.exit(exit_code)

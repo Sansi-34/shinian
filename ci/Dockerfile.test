@@ -1,0 +1,111 @@
+# syntax=docker/dockerfile:1.6
+# =============================================================================
+# 拾念 SHINIAN · INFRA-002-CI 测试镜像（CANDIDATE ONLY）
+#
+# 本文件是候选工件：未经产品负责人授权不得推送到任何仓库、不得启用远程运行。
+#
+# 设计要点（DESIGN-CONTRACT §9）：
+#   * 多阶段：builder 阶段可联网做 npm ci；test 阶段不联网、只消费 node_modules。
+#   * 测试阶段由 scripts/ci/run_remote_ci.py 以如下参数启动（缺一不可）：
+#       --network none            # 无外网、无宿主桥接，仅独立回环
+#       --user 10001:10001        # 非 root
+#       --cap-drop ALL            # 丢弃全部 capability
+#       --security-opt no-new-privileges
+#       --pids-limit 512 --memory 2g
+#       --read-only               # 根文件系统只读
+#       --tmpfs /tmp:rw,size=512m,exec
+#       --tmpfs /opt/shinian/tmp:rw,size=512m,exec   # 测试根与证据目录
+#       --env-file <仅合成值>
+#     运行期**不挂载任何宿主目录**、**不挂载 /var/run/docker.sock**、不加任何设备。
+#   * 构建上下文就是候选源码快照（由 make_source_snapshot.py 生成），
+#     因此本镜像只可能 COPY 到白名单源码，物理上不存在把宿主 db/、backups/、
+#     .env*、db/master.key 送进镜像的路径。
+#   * ENV 只含合成值；不设置任何真实密钥。
+# =============================================================================
+
+ARG NODE_IMAGE=node:22-bookworm-slim
+
+# -----------------------------------------------------------------------------
+# 阶段一：builder —— 允许联网，只按 package-lock.json 安装依赖
+# -----------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS builder
+
+WORKDIR /opt/shinian
+
+ENV npm_config_update_notifier=false \
+    npm_config_fund=false \
+    npm_config_audit=false \
+    CI=true
+
+# 只复制依赖清单：npm ci 严格遵守 package-lock.json，不做任何版本漂移
+COPY package.json package-lock.json ./
+
+# better-sqlite3 若在目标 Node ABI 上没有可用预编译二进制，会回退到 node-gyp 现场编译。
+# 构建阶段允许联网，故在此装好编译工具链；测试阶段无网络，不能在那里才失败。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm ci --no-audit --no-fund
+
+# 再复制其余候选源码（构建上下文里没有 db/、backups/、.env*、node_modules/）
+COPY . .
+
+# -----------------------------------------------------------------------------
+# 阶段二：test —— 不联网、非 root、只读根文件系统
+# -----------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS test
+
+SHELL ["/bin/sh", "-c"]
+
+# python3（Debian bookworm = 3.11.x）供 scripts/run_tests.py 与 scripts/ci/*.py 使用
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+
+# 非 root 用户：uid=gid=10001
+RUN groupadd --gid 10001 shinian \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin shinian
+
+WORKDIR /opt/shinian
+
+# 依赖来自 builder 阶段（不在测试阶段联网）
+COPY --from=builder --chown=10001:10001 /opt/shinian/node_modules ./node_modules
+# 候选源码来自快照构建上下文
+COPY --chown=10001:10001 . /opt/shinian
+
+# 运行时只用 tmpfs 提供的可写区（测试根 + 证据目录）
+RUN mkdir -p /opt/shinian/tmp/evidence \
+ && chown -R 10001:10001 /opt/shinian/tmp \
+ && chmod 0555 /opt/shinian/ci/container/entrypoint.sh
+
+# 仅合成值；不存在任何真实密钥/凭据
+#
+# INFRA-002 修订 R2（务必保留）：
+#   - 不得在此注入 SHINIAN_TEST_ROOT：顶层启动器默认拒绝任何继承的测试根，
+#     测试根必须由 run_tests.py 自己在批准锚点内独占创建，否则 --preflight-only 直接失败。
+#   - TMPDIR/HOME 必须指向 POSIX 批准临时锚点 /tmp（契约 §2 修订后的批准锚点集合）。
+ENV NODE_ENV=test \
+    SHINIAN_TEST_MODE=1 \
+    SHINIAN_TEST_PORT=45912 \
+    SHINIAN_FAKE_GITHUB_PORT=45913 \
+    SHINIAN_TEST_INSTANCE_ID=synthetic-infra-002-container \
+    SHINIAN_EVIDENCE_DIR=/opt/shinian/tmp/evidence \
+    SHINIAN_TARGET_ROOT=/tmp/shinian-container-synthetic-target \
+    SHINIAN_HOST_DOUBLE_PATH=/opt/shinian/host-double-not-mounted \
+    OPENAI_API_KEY=sk-synthetic-container-only-not-a-real-key \
+    DEEPSEEK_API_KEY=sk-synthetic-container-only-not-a-real-key \
+    GITHUB_TOKEN=synthetic-container-token-not-a-real-credential \
+    TMPDIR=/tmp \
+    TMP=/tmp \
+    TEMP=/tmp \
+    HOME=/tmp \
+    npm_config_cache=/tmp/.npm \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+USER 10001:10001
+
+# 容器内测试阶段唯一入口
+ENTRYPOINT ["/bin/sh","/opt/shinian/ci/container/entrypoint.sh"]

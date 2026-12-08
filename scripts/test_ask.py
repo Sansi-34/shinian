@@ -41,16 +41,31 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client
+from common import Checker, Client, TEST_OWNER_ENV
+from test_isolation import (
+    TestIsolationError,
+    allocate_free_port,
+    build_helper_service_env,
+    build_isolated_env,
+    cleanup_trusted_context,
+    create_trusted_test_context,
+    generate_instance_id,
+    is_port_in_use,
+    require_inherited_isolated_context,
+    resolve_requested_port,
+    terminate_owned_process_tree,
+    verify_helper_service_ready,
+    verify_test_server_ready,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node") or "node"
 TSX = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
 BASE = os.environ.get("SHINIAN_BASE", "").rstrip("/")
-FAKE_PORT = int(os.environ.get("SHINIAN_FAKE_PORT", "3501"))
-FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
+FAKE_PORT = 0
+FAKE_BASE = ""
 SECRET_KEY = "test-secret-key"
-TEST_DB = os.environ.get("SHINIAN_TEST_DB", os.path.join(ROOT, "db", "test.sqlite"))
+TEST_DB = ""
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted"}
 
 c = Checker()
@@ -59,6 +74,8 @@ uid = uuid.uuid4().hex[:8]
 fake_proc = None
 app_proc = None
 app_log = None
+_OWNED_CTX = None
+_ACTIVE_CTX = None
 
 
 def ms_now() -> int:
@@ -67,100 +84,89 @@ def ms_now() -> int:
 
 # ---------------------------------------------------------------- 被测服务（默认自启动隔离实例）
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    return allocate_free_port("127.0.0.1")
 
 
 def start_test_server():
-    """没有 SHINIAN_BASE 时自启动隔离服务，避免误连主库。"""
-    global BASE, TEST_DB, app_proc, app_log
+    """复用托管隔离服务或新建独占系统临时根启动隔离服务，绝不回退仓库 db/，绝不凭 401 判就绪。"""
+    global BASE, TEST_DB, app_proc, app_log, _OWNED_CTX, _ACTIVE_CTX
     if BASE:
+        ctx = require_inherited_isolated_context(repo_root=ROOT)
+        _ACTIVE_CTX = ctx
+        TEST_DB = ctx.tenant_db
         print(f"复用外部测试服务: {BASE}（DB: {TEST_DB}）")
         return
-    TEST_DB = os.environ.get("SHINIAN_TEST_DB") or os.path.join(ROOT, "db", "test-ask.sqlite")
-    # 只清理明确的测试库，绝不碰 db/shinian.sqlite
-    if "test" not in os.path.basename(TEST_DB).lower():
-        raise RuntimeError(f"拒绝自动删除非测试数据库：{TEST_DB}")
-    master_key = os.path.join(ROOT, "db", "test-ask-master.key")
-    log_path = os.path.join(ROOT, "db", "test-ask-server.log")
-    for path in (TEST_DB, TEST_DB + "-wal", TEST_DB + "-shm", master_key, log_path):
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-    port = int(os.environ.get("SHINIAN_ASK_TEST_PORT") or free_port())
-    env = dict(os.environ)
-    env["PORT"] = str(port)
-    env["DATABASE_URL"] = TEST_DB
-    env["SHINIAN_MASTER_KEY_FILE"] = master_key
-    env["SHINIAN_AI_TIMEOUT_MS"] = os.environ.get("SHINIAN_AI_TIMEOUT_MS", "1200")
-    env["SHINIAN_AI_TEST_TIMEOUT_MS"] = os.environ.get("SHINIAN_AI_TEST_TIMEOUT_MS", "800")
-    app_log = open(log_path, "ab")
-    app_proc = subprocess.Popen(
-        [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
-        cwd=ROOT,
-        env=env,
-        stdout=app_log,
-        stderr=subprocess.STDOUT,
+    port = resolve_requested_port("SHINIAN_ASK_TEST_PORT", host="127.0.0.1")
+    ctx = create_trusted_test_context(
+        prefix="shinian-ask-",
+        reject_inherited_test_root=True,
+        repo_root=ROOT,
     )
-    BASE = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        try:
-            urllib.request.urlopen(BASE + "/api/session/check", timeout=1)
-        except urllib.error.HTTPError:
-            print(f"已启动隔离测试服务: {BASE}（DB: {TEST_DB}）")
-            return
-        except Exception:
-            if app_proc.poll() is not None:
-                raise RuntimeError(f"测试服务进程退出，日志见 {log_path}")
-            time.sleep(0.2)
-    raise RuntimeError(f"测试服务未能启动，日志见 {log_path}")
+    _OWNED_CTX = ctx
+    _ACTIVE_CTX = ctx
+    TEST_DB = ctx.tenant_db
+    instance_id = generate_instance_id()
+    env = build_isolated_env(
+        ctx,
+        extra={
+            **TEST_OWNER_ENV,
+            "PORT": str(port),
+            "HOST": "127.0.0.1",
+            "SHINIAN_TEST_INSTANCE_ID": instance_id,
+            "SHINIAN_AI_TIMEOUT_MS": os.environ.get("SHINIAN_AI_TIMEOUT_MS", "1200"),
+            "SHINIAN_AI_TEST_TIMEOUT_MS": os.environ.get("SHINIAN_AI_TEST_TIMEOUT_MS", "800"),
+        },
+        repo_root=ROOT,
+    )
+    log_path = ctx.server_log
+    app_log = open(log_path, "ab")
+    try:
+        app_proc = subprocess.Popen(
+            [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
+            cwd=ROOT,
+            env=env,
+            stdout=app_log,
+            stderr=subprocess.STDOUT,
+        )
+        BASE = f"http://127.0.0.1:{port}"
+        verify_test_server_ready(
+            app_proc,
+            host="127.0.0.1",
+            port=port,
+            expected_instance_id=instance_id,
+            expected_test_root=ctx.root,
+            timeout=30.0,
+        )
+        print(f"已启动隔离测试服务: {BASE}（DB: {TEST_DB}）")
+    except Exception:
+        stop_test_server()
+        raise
 
 
 def stop_test_server():
-    global app_proc, app_log
-    if app_proc is None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(app_proc.pid), "/T", "/F"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    else:
-        app_proc.terminate()
-    try:
-        app_proc.wait(timeout=8)
-    except subprocess.TimeoutExpired:
-        app_proc.kill()
-        app_proc.wait(timeout=5)
-    app_proc = None
+    global app_proc, app_log, _OWNED_CTX
+    if app_proc is not None:
+        terminate_owned_process_tree(app_proc, timeout=8.0)
+        app_proc = None
     if app_log is not None:
-        app_log.close()
+        try:
+            app_log.close()
+        except OSError:
+            pass
         app_log = None
+    if _OWNED_CTX is not None:
+        cleanup_trusted_context(_OWNED_CTX, repo_root=ROOT)
+        _OWNED_CTX = None
 
 
 # ---------------------------------------------------------------- 假模型服务
 def port_open(host, port):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.4)
-        return sock.connect_ex((host, port)) == 0
-
-
-def wait_port(host, port, timeout=20.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if port_open(host, port):
-            return True
-        time.sleep(0.15)
-    return False
+    return is_port_in_use(host, port)
 
 
 def fake_get(path):
-    with urllib.request.urlopen(FAKE_BASE + path, timeout=5) as res:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(FAKE_BASE + path, timeout=5) as res:
         return json.loads(res.read().decode("utf-8"))
 
 
@@ -184,24 +190,37 @@ def fake_user_prompt():
 
 
 def start_fake_server():
-    global fake_proc
-    if port_open("127.0.0.1", FAKE_PORT):
-        try:
-            health = fake_get("/__health")
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"端口 {FAKE_PORT} 被占用且不是 fake model server：{exc}")
-        if health.get("service") == "shinian-fake-model":
-            print(f"复用已在运行的 fake model server: {FAKE_BASE}")
-            return
-        raise RuntimeError(f"端口 {FAKE_PORT} 被其他进程占用")
+    global fake_proc, FAKE_PORT, FAKE_BASE
+    ctx = _ACTIVE_CTX or require_inherited_isolated_context(repo_root=ROOT)
+    FAKE_PORT = resolve_requested_port("SHINIAN_FAKE_PORT", host="127.0.0.1")
+    FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
+    instance_id = generate_instance_id()
+    env = build_helper_service_env(
+        ctx,
+        port=FAKE_PORT,
+        instance_id=instance_id,
+        state_subdir="fake-model",
+        repo_root=ROOT,
+    )
     fake_proc = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, "scripts", "fake_model_server.py")],
         cwd=ROOT,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    if not wait_port("127.0.0.1", FAKE_PORT):
-        raise RuntimeError("fake model server 未能启动")
+    try:
+        verify_helper_service_ready(
+            fake_proc,
+            host="127.0.0.1",
+            port=FAKE_PORT,
+            expected_service="shinian-fake-model",
+            expected_instance_id=instance_id,
+            timeout=20.0,
+        )
+    except Exception:
+        stop_fake_server()
+        raise
     print(f"已启动 fake model server: {FAKE_BASE}")
 
 
@@ -209,12 +228,7 @@ def stop_fake_server():
     global fake_proc
     if fake_proc is None:
         return
-    fake_proc.terminate()
-    try:
-        fake_proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        fake_proc.kill()
-        fake_proc.wait(timeout=5)
+    terminate_owned_process_tree(fake_proc, timeout=8.0)
     fake_proc = None
 
 

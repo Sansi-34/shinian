@@ -1,13 +1,27 @@
-"""拾念 SHINIAN v0.1 - 测试编排
+"""拾念 SHINIAN - 可信测试启动器与回归编排（TASK-009C-01D-A2）
 
-- 使用独立测试数据库 db/test.sqlite，与用户数据分离
-- 在 3100 端口启动独立测试服务
-- 依次运行 test_api.py / test_search.py / test_consistency.py /
-  test_ai.py / test_experience.py / test_review.py / test_next_action.py /
-  test_schedule.py / test_activity.py / test_research.py / test_ask.py /
-  test_experience_note.py / test_keyword_expansion.py
-- 重启服务后验证数据持久化（记录、引用、日程安排、下一步行动、pending 生成被标记为 interrupted）
+安全隔离契约：
+  1. 导入本模块严格零副作用（不建目录、不改环境变量、不删文件、不写日志）。
+  2. 每次顶层运行在系统临时目录下创建全新、独占的可信临时根，包含：
+     - 独立控制库（control/control.sqlite）
+     - 独立业务库（tenant/tenant.sqlite，同时绑定 SHINIAN_TENANT_DB 与 DATABASE_URL）
+     - 独立主密钥（keys/master.key）
+     - 独立资源目录（resources/）
+     - 独立备份目录（backups/）
+     - 独立恢复目录（restore/）
+     - 独立日志目录（logs/server.log）
+  3. 默认拒绝外部环境变量 SHINIAN_TEST_ROOT 覆盖或指向任意已有目录/目录联接。
+  4. 不在源码目录下创建 db/，不按未知路径删除已有数据库/密钥/日志。
+  5. Node 服务子进程与所有业务测试子进程基于最小 OS 白名单构建纯净环境，
+     接收完全一致的已校验隔离配置，不继承真实模型密钥或生产部署变量。
+  6. 结束后的清理严格限制在本次由启动器亲手创建的独占临时目录内。
+  7. 入口处先执行 scripts/test_whitelist.json 的运行时门禁（SHINIAN-INFRA-002-CI 契约 §5）：
+     仅已批准的隔离诊断（--preflight-only）可通过；主回归编排器在独立验收 PASS 前锁定，
+     未获批准的命令一律以退出码 4 拒绝并输出结构化 test_command_not_approved，且零副作用。
 """
+from __future__ import annotations
+
+import argparse
 import http.cookiejar
 import json
 import os
@@ -18,102 +32,182 @@ import time
 import urllib.error
 import urllib.request
 
-from common import TEST_OWNER_ENV
+# 统一 UTF-8 输出（与 scripts/test_ai.py 等套件一致），保证结构化门禁错误在 Windows 控制台/管道中可读。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEST_DB = os.path.join(ROOT, "db", "test.sqlite")
-TEST_MASTER_KEY = os.path.join(ROOT, "db", "test-master.key")
-TEST_LOG = os.path.join(ROOT, "db", "test-server.log")
-PORT = os.environ.get("SHINIAN_TEST_PORT", "3100")
-BASE = f"http://127.0.0.1:{PORT}"
-# 只跑手动闭环（跳过后续迭代的 AI 套件），供本阶段回归使用
-MANUAL_ONLY = os.environ.get("SHINIAN_TEST_MANUAL_ONLY") == "1"
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from common import TEST_OWNER_ENV
+from test_command_gate import (
+    KIND_APPROVED,
+    enforce_entry_gate,
+)
+from test_isolation import (
+    ALL_ISOLATION_ENV_KEYS,
+    REPO_ROOT,
+    TestIsolationError,
+    TrustedTestContext,
+    assert_no_inherited_production_env,
+    build_isolated_env,
+    cleanup_trusted_context,
+    create_trusted_test_context,
+    evaluate_temp_base_candidates,
+    generate_instance_id,
+    is_port_in_use,
+    last_temp_base_decision,
+    resolve_requested_port,
+    terminate_owned_process_tree,
+    validate_isolated_env,
+    verify_test_server_ready,
+)
+
+ROOT = REPO_ROOT
+
+# 本入口在白名单中的规范化标识（契约 §5.3 / scripts/test_whitelist.json）
+ENTRY_FILE = "scripts/run_tests.py"
 
 proc = None
 log_handle = None
 
 
-def start_server():
+def _resolve_server_port() -> int:
+    """未指定 SHINIAN_TEST_PORT 时由系统分配空闲端口；显式指定且被占用时立即安全失败。"""
+    return resolve_requested_port("SHINIAN_TEST_PORT", host="127.0.0.1")
+
+
+def _resolve_github_fake_port(server_port: int) -> int:
+    return resolve_requested_port(
+        "SHINIAN_FAKE_GITHUB_PORT",
+        host="127.0.0.1",
+        forbidden_ports={server_port},
+    )
+
+
+def _read_positive_int(name: str, default: str) -> str:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    if raw.isdigit() and int(raw) > 0:
+        return raw
+    return default
+
+
+def _shared_test_runtime_vars(github_port: int) -> dict[str, str]:
+    """仅透传明确白名单内的测试超时与本地桩配置，不继承任何真实模型密钥或私有部署配置。"""
+    return {
+        "SHINIAN_AI_TEST_TIMEOUT_MS": _read_positive_int("SHINIAN_AI_TEST_TIMEOUT_MS", "800"),
+        "SHINIAN_AI_TIMEOUT_MS": _read_positive_int("SHINIAN_AI_TIMEOUT_MS", "1200"),
+        "SHINIAN_GITHUB_API_BASE": f"http://127.0.0.1:{github_port}",
+        "SHINIAN_FAKE_GITHUB_PORT": str(github_port),
+        "SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS": _read_positive_int("SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS", "600"),
+        "SHINIAN_RESEARCH_MODEL_TIMEOUT_MS": _read_positive_int("SHINIAN_RESEARCH_MODEL_TIMEOUT_MS", "1200"),
+    }
+
+
+def bootstrap_context() -> TrustedTestContext:
+    """在任何文件写入、日志打开或进程启动之前建立并验证本次独占可信测试根。"""
+    return create_trusted_test_context(
+        prefix="shinian-runtests-",
+        reject_inherited_test_root=True,
+        repo_root=ROOT,
+    )
+
+
+def build_server_env(
+    ctx: TrustedTestContext,
+    port: int,
+    instance_id: str,
+    github_port: int,
+) -> dict[str, str]:
+    extra = {
+        **TEST_OWNER_ENV,
+        **_shared_test_runtime_vars(github_port),
+        "PORT": str(port),
+        "HOST": "127.0.0.1",
+        "SHINIAN_TEST_INSTANCE_ID": instance_id,
+    }
+    return build_isolated_env(ctx, extra=extra, repo_root=ROOT)
+
+
+def build_suite_env(ctx: TrustedTestContext, base_url: str, github_port: int) -> dict[str, str]:
+    extra = {
+        **TEST_OWNER_ENV,
+        **_shared_test_runtime_vars(github_port),
+        "SHINIAN_BASE": base_url,
+    }
+    return build_isolated_env(ctx, extra=extra, repo_root=ROOT)
+
+
+def start_server(
+    ctx: TrustedTestContext,
+    port: int,
+    github_port: int,
+) -> tuple[dict[str, str], dict]:
     global proc, log_handle
-    env = {**os.environ, **TEST_OWNER_ENV}
-    env["PORT"] = PORT
-    env["DATABASE_URL"] = TEST_DB
-    env["SHINIAN_MASTER_KEY_FILE"] = TEST_MASTER_KEY
-    # 契约 §9：测试服务使用较短的模型超时，fake-timeout 的 5s 延迟才能变成可断言的 timeout
-    env["SHINIAN_AI_TEST_TIMEOUT_MS"] = env.get("SHINIAN_AI_TEST_TIMEOUT_MS", "800")
-    env["SHINIAN_AI_TIMEOUT_MS"] = env.get("SHINIAN_AI_TIMEOUT_MS", "1200")
-    env["SHINIAN_GITHUB_API_BASE"] = env.get("SHINIAN_GITHUB_API_BASE", "http://127.0.0.1:3510")
-    env["SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS"] = env.get("SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS", "600")
-    env["SHINIAN_RESEARCH_MODEL_TIMEOUT_MS"] = env.get("SHINIAN_RESEARCH_MODEL_TIMEOUT_MS", "1200")
+    if is_port_in_use("127.0.0.1", port):
+        raise TestIsolationError(
+            f"[test-isolation] 拒绝启动：目标端口 {port} 已被占用，禁止连接、复用或终止未知监听进程。"
+        )
+    instance_id = generate_instance_id()
+    env = build_server_env(ctx, port, instance_id, github_port)
+    # 在打开日志文件与启动 Node 之前做最终隔离复核
+    validate_isolated_env(env, expected_root=ctx.root, repo_root=ROOT)
+
     node = "node"
     tsx = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
-    log_handle = open(TEST_LOG, "ab")
-    proc = subprocess.Popen(
-        [node, tsx, os.path.join(ROOT, "src", "server", "index.ts")],
-        cwd=ROOT,
-        env=env,
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-    )
-    for _ in range(80):
-        try:
-            urllib.request.urlopen(BASE + "/api/session/check", timeout=1)
-        except urllib.error.HTTPError:
-            return
-        except Exception:
-            if proc.poll() is not None:
-                raise RuntimeError(f"测试服务进程已退出，日志见 {TEST_LOG}")
-            time.sleep(0.25)
-    raise RuntimeError(f"测试服务未能启动，日志见 {TEST_LOG}")
+    log_handle = open(ctx.server_log, "ab")
+    try:
+        proc = subprocess.Popen(
+            [node, tsx, os.path.join(ROOT, "src", "server", "index.ts")],
+            cwd=ROOT,
+            env=env,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        identity = verify_test_server_ready(
+            proc,
+            host="127.0.0.1",
+            port=port,
+            expected_instance_id=instance_id,
+            expected_test_root=ctx.root,
+            timeout=30.0,
+        )
+        return env, identity
+    except Exception:
+        stop_server()
+        raise
 
 
-def stop_server():
+def stop_server() -> None:
     global proc, log_handle
-    if proc:
-        if os.name == "nt":
-            # tsx 在 Windows 上会派生子 node 进程，按进程树结束以释放端口与数据库句柄
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+    if proc is not None:
+        terminate_owned_process_tree(proc, timeout=8.0)
         proc = None
     if log_handle is not None:
-        log_handle.close()
+        try:
+            log_handle.close()
+        except OSError:
+            pass
         log_handle = None
 
 
-def run(script):
-    env = {**os.environ, **TEST_OWNER_ENV}
-    env["SHINIAN_BASE"] = BASE
-    env["SHINIAN_TEST_DB"] = TEST_DB
-    env["SHINIAN_TEST_LOG"] = TEST_LOG
-    env["SHINIAN_MASTER_KEY_FILE"] = TEST_MASTER_KEY
-    env["SHINIAN_AI_TEST_TIMEOUT_MS"] = env.get("SHINIAN_AI_TEST_TIMEOUT_MS", "800")
-    env["SHINIAN_AI_TIMEOUT_MS"] = env.get("SHINIAN_AI_TIMEOUT_MS", "1200")
-    env["SHINIAN_GITHUB_API_BASE"] = env.get("SHINIAN_GITHUB_API_BASE", "http://127.0.0.1:3510")
-    env["SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS"] = env.get("SHINIAN_RESEARCH_GITHUB_TIMEOUT_MS", "600")
-    env["SHINIAN_RESEARCH_MODEL_TIMEOUT_MS"] = env.get("SHINIAN_RESEARCH_MODEL_TIMEOUT_MS", "1200")
-    env["PYTHONIOENCODING"] = "utf-8"
+def run(script: str, ctx: TrustedTestContext, base_url: str, github_port: int) -> bool:
+    env = build_suite_env(ctx, base_url, github_port)
+    validate_isolated_env(env, expected_root=ctx.root, repo_root=ROOT)
     print(f"\n### 运行 {script}")
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", script)], cwd=ROOT, env=env)
     return r.returncode == 0
 
 
-def insert_pending_generation():
-    """在重启前直接插入一条 pending 生成，用于验证启动时中断恢复。
-
-    返回 generation id；失败返回 None（由 persistence_check 报 FAIL）。
-    """
+def insert_pending_generation(ctx: TrustedTestContext):
+    """在重启前直接插入一条 pending 生成，用于验证启动时中断恢复。"""
     try:
-        with sqlite3.connect(TEST_DB, timeout=15) as conn:
+        with sqlite3.connect(ctx.tenant_db, timeout=15) as conn:
             row = conn.execute(
                 "SELECT id, revision, raw_text FROM captures ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
@@ -147,10 +241,10 @@ def insert_pending_generation():
         return None
 
 
-def insert_pending_research():
+def insert_pending_research(ctx: TrustedTestContext):
     """重启前插入一条 generating 研究，重启后应变为 interrupted。"""
     try:
-        with sqlite3.connect(TEST_DB, timeout=15) as conn:
+        with sqlite3.connect(ctx.tenant_db, timeout=15) as conn:
             row = conn.execute(
                 "SELECT id, revision, raw_text FROM captures ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
@@ -187,18 +281,18 @@ def insert_pending_research():
         return None
 
 
-def insert_restart_schedule():
-    """重启前通过 API 建一条唯一日程，重启后核对仍在（日程表持久化）。
-
-    返回 {attemptId, scheduleId, startsAt, endsAt, note}；失败返回 None。
-    """
+def insert_restart_schedule(base_url: str):
+    """重启前通过 API 建一条唯一日程，重启后核对仍在（日程表持久化）。"""
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(jar),
+    )
 
     def req(method, path, data=None):
         body = json.dumps(data).encode() if data is not None else None
         r = urllib.request.Request(
-            BASE + path,
+            base_url + path,
             data=body,
             method=method,
             headers={"Content-Type": "application/json"},
@@ -207,7 +301,14 @@ def insert_restart_schedule():
             return json.loads(res.read().decode())
 
     try:
-        req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
+        req(
+            "POST",
+            "/api/session/create",
+            {
+                "username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"],
+                "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"],
+            },
+        )
         caps = req("GET", "/api/captures")["captures"]
         attempt_id = None
         for cap in caps:
@@ -255,20 +356,18 @@ def insert_restart_schedule():
         return None
 
 
-def find_restart_next_action():
-    """重启前定位一条带来源引用 + active 日程的下一步行动，重启后核对。
-
-    返回 {actionId,title,sourceReviewId,sourceAttemptId,scheduleId,startsAt,endsAt}。
-    完整套件中 test_next_action.py 已留下这些数据；若没有，则在完整模式下
-    从已保存回顾直接创建一条（不依赖模型），保证持久化检查可执行。
-    """
+def find_restart_next_action(base_url: str, manual_only: bool):
+    """重启前定位一条带来源引用 + active 日程的下一步行动，重启后核对。"""
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(jar),
+    )
 
     def req(method, path, data=None):
         body = json.dumps(data).encode() if data is not None else None
         r = urllib.request.Request(
-            BASE + path,
+            base_url + path,
             data=body,
             method=method,
             headers={"Content-Type": "application/json"},
@@ -277,7 +376,14 @@ def find_restart_next_action():
             return json.loads(res.read().decode())
 
     try:
-        req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
+        req(
+            "POST",
+            "/api/session/create",
+            {
+                "username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"],
+                "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"],
+            },
+        )
         reviews = (req("GET", "/api/reviews?limit=50") or {}).get("reviews") or []
         for review in reviews:
             review_id = review.get("id")
@@ -304,7 +410,7 @@ def find_restart_next_action():
                         "startsAt": active[0].get("startsAt"),
                         "endsAt": active[0].get("endsAt"),
                     }
-        if MANUAL_ONLY:
+        if manual_only:
             return None
         print("WARN 未找到可复用的下一步行动，尝试从已保存回顾创建一条")
         for review in reviews:
@@ -361,15 +467,25 @@ def find_restart_next_action():
         return None
 
 
-def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_action=None, pending_research_id=None):
+def persistence_check(
+    base_url: str,
+    manual_only: bool,
+    pending_gen_id=None,
+    restart_schedule=None,
+    restart_next_action=None,
+    pending_research_id=None,
+):
     """重启后核对：登录、列表、引用关系仍在；如提供 pending 生成，再核对中断恢复。"""
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(jar),
+    )
 
     def req(method, path, data=None):
         body = json.dumps(data).encode() if data is not None else None
         r = urllib.request.Request(
-            BASE + path,
+            base_url + path,
             data=body,
             method=method,
             headers={"Content-Type": "application/json"},
@@ -377,7 +493,14 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
         with opener.open(r, timeout=10) as res:
             return json.loads(res.read().decode())
 
-    req("POST", "/api/session/create", {"username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"], "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"]})
+    req(
+        "POST",
+        "/api/session/create",
+        {
+            "username": TEST_OWNER_ENV["SHINIAN_OWNER_USERNAME"],
+            "password": TEST_OWNER_ENV["SHINIAN_OWNER_PASSWORD"],
+        },
+    )
     caps = req("GET", "/api/captures")
     ok = len(caps["captures"]) >= 20
     found_ref = False
@@ -433,13 +556,9 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
                 and action.get("sourceAttemptId") == restart_next_action["sourceAttemptId"]
             )
             refs = (req("GET", f"/api/attempts/{action_id}/references") or {}).get("fromRefs") or []
-            ref_ok = any(
-                x.get("toAttemptId") == restart_next_action["sourceAttemptId"] for x in refs
-            )
+            ref_ok = any(x.get("toAttemptId") == restart_next_action["sourceAttemptId"] for x in refs)
             schedules = (req("GET", f"/api/attempts/{action_id}/schedules") or {}).get("schedules") or []
-            schedule = next(
-                (x for x in schedules if x.get("id") == restart_next_action["scheduleId"]), None
-            )
+            schedule = next((x for x in schedules if x.get("id") == restart_next_action["scheduleId"]), None)
             schedule_ok_next = (
                 schedule is not None
                 and schedule.get("startsAt") == restart_next_action["startsAt"]
@@ -458,7 +577,7 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
             if next_action_ok
             else f"FAIL  重启后下一步行动/引用/日程缺失或不一致（{detail}）"
         )
-    elif MANUAL_ONLY:
+    elif manual_only:
         print("SKIP  手动模式未验证下一步行动持久化")
     else:
         print("FAIL  重启前未准备下一步行动，无法验证其持久化")
@@ -481,12 +600,12 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
             if research_ok
             else f"FAIL  重启后研究未正确中断（{detail}）"
         )
-    elif MANUAL_ONLY:
+    elif manual_only:
         print("SKIP  手动模式未验证研究中断恢复")
     else:
         print("FAIL  重启前未插入 pending 研究，无法验证中断恢复")
 
-    if MANUAL_ONLY:
+    if manual_only:
         return ok and found_ref and schedule_ok
 
     interrupted_ok = False
@@ -513,58 +632,161 @@ def persistence_check(pending_gen_id=None, restart_schedule=None, restart_next_a
     return ok and found_ref and schedule_ok and next_action_ok and interrupted_ok and research_ok
 
 
-if __name__ == "__main__":
-    os.makedirs(os.path.join(ROOT, "db"), exist_ok=True)
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-    for suffix in ("-wal", "-shm"):
-        p = TEST_DB + suffix
-        if os.path.exists(p):
-            os.remove(p)
-    if os.path.exists(TEST_MASTER_KEY):
-        os.remove(TEST_MASTER_KEY)
-    if os.path.exists(TEST_LOG):
-        os.remove(TEST_LOG)
+def parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="拾念 SHINIAN 可信测试启动器与回归编排")
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="只执行可信根建立、隔离环境校验与服务最小启动，不运行任何业务测试套件",
+    )
+    parser.add_argument(
+        "--keep-artifacts",
+        action="store_true",
+        help="测试结束后保留本次临时目录供检查",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_cli(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # ---------------------------------------------------------------- 测试命令白名单运行时门禁（契约 §5.3）
+    # 必须早于 bootstrap_context / 端口分配 / 目录创建：不通过时立刻以退出码 4 拒绝，且零副作用。
+    gate_result = enforce_entry_gate(raw_argv, entryFile=ENTRY_FILE)
+    command_gate = gate_result["verdict"]
+    if gate_result["exitCode"] != 0:
+        return gate_result["exitCode"]
+    if command_gate["kind"] != KIND_APPROVED:  # 防御：门禁实现异常时仍然 fail closed
+        print(
+            "[test-command-gate] test_command_not_approved " + json.dumps(command_gate, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        return 4
+    try:
+        port = _resolve_server_port()
+        github_port = _resolve_github_fake_port(port)
+        base_url = f"http://127.0.0.1:{port}"
+        manual_only = os.environ.get("SHINIAN_TEST_MANUAL_ONLY") == "1"
+        keep_artifacts = args.keep_artifacts or os.environ.get("SHINIAN_KEEP_TEST_ARTIFACTS") == "1"
+        ctx = bootstrap_context()
+    except TestIsolationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
 
     all_ok = True
+    completed_ok = False
     try:
-        print(f"启动测试服务 {BASE}（数据库 {TEST_DB}）")
-        print(f"测试主密钥：{TEST_MASTER_KEY}")
-        print(f"测试服务日志：{TEST_LOG}")
-        start_server()
-        all_ok &= run("test_api.py")
-        all_ok &= run("test_search.py")
-        all_ok &= run("test_consistency.py")
-        if MANUAL_ONLY:
+        print(f"可信测试根（独占）：{ctx.root}")
+        print(f"启动测试服务 {base_url}（业务库 {ctx.tenant_db}）")
+        print(f"测试控制库：{ctx.control_db}")
+        print(f"测试主密钥：{ctx.master_key}")
+        print(f"测试资源目录：{ctx.resource_dir}")
+        print(f"测试备份目录：{ctx.backup_dir}")
+        print(f"测试恢复目录：{ctx.restore_dir}")
+        print(f"测试服务日志：{ctx.server_log}")
+
+        server_env, server_identity = start_server(ctx, port, github_port)
+        suite_env = build_suite_env(ctx, base_url, github_port)
+
+        if args.preflight_only:
+            temp_decision = last_temp_base_decision() or evaluate_temp_base_candidates(repo_root=ROOT)
+            summary = {
+                "mode": "preflight-only",
+                "port": port,
+                "githubFakePort": github_port,
+                "serverIdentity": server_identity,
+                "testRoot": ctx.root,
+                "controlDb": ctx.control_db,
+                "tenantDb": ctx.tenant_db,
+                "masterKeyFile": ctx.master_key,
+                "resourceDir": ctx.resource_dir,
+                "backupDir": ctx.backup_dir,
+                "restoreDir": ctx.restore_dir,
+                "logDir": ctx.log_dir,
+                "serverLog": ctx.server_log,
+                "serverEnvIsolationKeys": {k: server_env[k] for k in ALL_ISOLATION_ENV_KEYS},
+                "suiteEnvIsolationKeys": {k: suite_env[k] for k in ALL_ISOLATION_ENV_KEYS},
+                # SHINIAN-INFRA-002-CI 新增证据（D1/D2/§3/§5/§7）
+                "approvedTempBase": temp_decision.get("base"),
+                "tempCandidates": temp_decision.get("candidates", []),
+                "tempAnchors": temp_decision.get("approvedAnchors", []),
+                "childTempDir": ctx.tmp_dir,
+                "childTempEnvKeys": {
+                    key: suite_env.get(key) for key in ("TEMP", "TMP", "TMPDIR")
+                },
+                "envIsolationReport": assert_no_inherited_production_env(
+                    os.environ,
+                    child_env=suite_env,
+                    test_root=ctx.root,
+                ),
+                "commandGate": {
+                    "kind": command_gate.get("kind"),
+                    "entryId": command_gate.get("entryId"),
+                    "reason": command_gate.get("reason"),
+                },
+            }
+            print("PREFLIGHT_OK " + json.dumps(summary, ensure_ascii=False))
+            completed_ok = True
+            return 0
+
+        all_ok &= run("test_api.py", ctx, base_url, github_port)
+        all_ok &= run("test_search.py", ctx, base_url, github_port)
+        all_ok &= run("test_consistency.py", ctx, base_url, github_port)
+        if manual_only:
             print("\n### 跳过后续迭代的 AI 套件（SHINIAN_TEST_MANUAL_ONLY=1）")
         else:
-            all_ok &= run("test_ai.py")
-            all_ok &= run("test_experience.py")
-            all_ok &= run("test_review.py")
-        all_ok &= run("test_next_action.py")
-        all_ok &= run("test_schedule.py")
-        all_ok &= run("test_activity.py")
-        all_ok &= run("test_research.py")
-        all_ok &= run("test_ask.py")
-        all_ok &= run("test_experience_note.py")
-        all_ok &= run("test_keyword_expansion.py")
+            all_ok &= run("test_ai.py", ctx, base_url, github_port)
+            all_ok &= run("test_experience.py", ctx, base_url, github_port)
+            all_ok &= run("test_review.py", ctx, base_url, github_port)
+        all_ok &= run("test_next_action.py", ctx, base_url, github_port)
+        all_ok &= run("test_schedule.py", ctx, base_url, github_port)
+        all_ok &= run("test_activity.py", ctx, base_url, github_port)
+        all_ok &= run("test_research.py", ctx, base_url, github_port)
+        all_ok &= run("test_ask.py", ctx, base_url, github_port)
+        all_ok &= run("test_experience_note.py", ctx, base_url, github_port)
+        all_ok &= run("test_keyword_expansion.py", ctx, base_url, github_port)
 
         print("\n### 重启服务，验证持久化")
-        pending_gen_id = None if MANUAL_ONLY else insert_pending_generation()
-        restart_schedule = insert_restart_schedule()
-        restart_next_action = find_restart_next_action()
-        pending_research_id = insert_pending_research()
+        pending_gen_id = None if manual_only else insert_pending_generation(ctx)
+        restart_schedule = insert_restart_schedule(base_url)
+        restart_next_action = find_restart_next_action(base_url, manual_only)
+        pending_research_id = insert_pending_research(ctx)
         stop_server()
-        time.sleep(1)
-        start_server()
+        for _ in range(50):
+            if not is_port_in_use("127.0.0.1", port):
+                break
+            time.sleep(0.1)
+        start_server(ctx, port, github_port)
         all_ok &= persistence_check(
-            pending_gen_id, restart_schedule, restart_next_action, pending_research_id
+            base_url,
+            manual_only,
+            pending_gen_id,
+            restart_schedule,
+            restart_next_action,
+            pending_research_id,
         )
+        completed_ok = bool(all_ok)
+    except TestIsolationError as exc:
+        completed_ok = False
+        print(str(exc), file=sys.stderr)
+        return 3
+    except Exception as exc:  # noqa: BLE001 - 启动失败或异常必须标记失败并保留本次日志
+        completed_ok = False
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
     finally:
         stop_server()
+        if completed_ok and not keep_artifacts:
+            cleanup_trusted_context(ctx, repo_root=ROOT)
+            print(f"\n已安全清理本次独占测试目录：{ctx.root}")
+        else:
+            print(f"\n测试服务日志保留于：{ctx.server_log}")
 
-    print(f"\n测试服务日志保留于：{TEST_LOG}")
     print("\n" + "=" * 60)
-    print("全部测试通过 (OK)" if all_ok else "存在失败项 (FAILED)")
+    print("全部测试通过 (OK)" if completed_ok else "存在失败项 (FAILED)")
     print("=" * 60)
-    sys.exit(0 if all_ok else 1)
+    return 0 if completed_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

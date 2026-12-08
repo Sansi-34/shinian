@@ -179,7 +179,12 @@ def serve(work):
            # TASK-009C-01 / P0-03：第三方 MCP 执行默认关闭。
            # 本套件验证的是协议本身能否往返，因此显式打开「受控测试模式」开关；
            # 关闭状态下的零接收断言见 scripts/test_tool_authorization.py。
-           "SHINIAN_ALLOW_MCP_EXECUTION": "1"}
+           "SHINIAN_ALLOW_MCP_EXECUTION": "1",
+           # 第三方工具无法核验其只读性，因此服务端一律按「未核验写操作」对待，
+           # 需要第二道独立闸门。这里连接的是**本仓库自建的本地测试 Server**
+           # （echo / poisoned，无真实副作用），属于受控测试模式，故两道闸门同开。
+           # 生产默认两闸门都不设置，外部工具调用会被拒绝。
+           "SHINIAN_ALLOW_MCP_WRITE_EXECUTION": "1"}
     env.pop("SHINIAN_RESET_OWNER_PASSWORD", None)
     log = (Path(work) / "app.log").open("w+", encoding="utf-8")
     proc = subprocess.Popen(["node", "--import", "tsx", "src/server/index.ts"], cwd=ROOT,

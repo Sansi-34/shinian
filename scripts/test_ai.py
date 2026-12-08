@@ -34,13 +34,35 @@ if hasattr(sys.stderr, "reconfigure"):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import Checker, Client, TEST_OWNER_ENV
+from test_isolation import (
+    TestIsolationError,
+    allocate_free_port,
+    build_helper_service_env,
+    build_isolated_env,
+    cleanup_trusted_context,
+    create_trusted_test_context,
+    generate_instance_id,
+    is_port_in_use,
+    require_inherited_isolated_context,
+    resolve_requested_port,
+    terminate_owned_process_tree,
+    verify_helper_service_ready,
+    verify_test_server_ready,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(3)
+
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3100").rstrip("/")
-FAKE_PORT = int(os.environ.get("SHINIAN_FAKE_PORT", "3501"))
-FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
-TEST_DB = os.environ.get("SHINIAN_TEST_DB") or os.path.join(ROOT, "db", "test.sqlite")
-SERVER_LOG = os.environ.get("SHINIAN_TEST_LOG") or os.path.join(ROOT, "db", "test-server.log")
+FAKE_PORT = 0
+FAKE_BASE = ""
+TEST_DB = _ISO_CTX.tenant_db
+SERVER_LOG = _ISO_CTX.server_log
+MASTER_KEY_FILE = _ISO_CTX.master_key
 SCENARIOS_PATH = os.path.join(ROOT, "scripts", "ai_scenarios.json")
 NODE = shutil.which("node") or "node"
 TSX = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
@@ -78,22 +100,12 @@ fake_owned = False
 
 # ---------------------------------------------------------------- 基础工具
 def port_open(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.4)
-        return sock.connect_ex((host, port)) == 0
-
-
-def wait_port(host: str, port: int, timeout: float = 15.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if port_open(host, port):
-            return True
-        time.sleep(0.15)
-    return False
+    return is_port_in_use(host, port)
 
 
 def fake_get(path: str):
-    with urllib.request.urlopen(FAKE_BASE + path, timeout=5) as res:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(FAKE_BASE + path, timeout=5) as res:
         return json.loads(res.read().decode("utf-8"))
 
 
@@ -103,25 +115,37 @@ def fake_last():
 
 
 def start_fake_server():
-    """启动假模型服务。若 3501 已有同款服务则复用（不杀不是自己启动的进程）。"""
-    global fake_proc, fake_owned
-    if port_open("127.0.0.1", FAKE_PORT):
-        try:
-            health = fake_get("/__health")
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"端口 {FAKE_PORT} 已被占用且不是 fake model server：{exc}")
-        if health.get("service") == "shinian-fake-model":
-            print(f"复用已在运行的 fake model server: {FAKE_BASE}")
-            return
-        raise RuntimeError(f"端口 {FAKE_PORT} 已被其他进程占用")
+    """在空闲端口启动本次专属假模型服务，注入纯净最小环境并校验 /__health 实例身份。"""
+    global fake_proc, fake_owned, FAKE_PORT, FAKE_BASE
+    FAKE_PORT = resolve_requested_port("SHINIAN_FAKE_PORT", host="127.0.0.1")
+    FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
+    instance_id = generate_instance_id()
+    env = build_helper_service_env(
+        _ISO_CTX,
+        port=FAKE_PORT,
+        instance_id=instance_id,
+        state_subdir="fake-model",
+        repo_root=ROOT,
+    )
     fake_proc = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, "scripts", "fake_model_server.py")],
         cwd=ROOT,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    if not wait_port("127.0.0.1", FAKE_PORT, 20):
-        raise RuntimeError("fake model server 未能启动")
+    try:
+        verify_helper_service_ready(
+            fake_proc,
+            host="127.0.0.1",
+            port=FAKE_PORT,
+            expected_service="shinian-fake-model",
+            expected_instance_id=instance_id,
+            timeout=20.0,
+        )
+    except Exception:
+        stop_fake_server()
+        raise
     fake_owned = True
     print(f"已启动 fake model server: {FAKE_BASE}")
 
@@ -130,12 +154,7 @@ def stop_fake_server():
     global fake_proc
     if fake_proc is None:
         return
-    fake_proc.terminate()
-    try:
-        fake_proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        fake_proc.kill()
-        fake_proc.wait(timeout=5)
+    terminate_owned_process_tree(fake_proc, timeout=8.0)
     fake_proc = None
 
 
@@ -163,13 +182,7 @@ def db_file_bytes() -> bytes:
 
 
 def master_key_file() -> str:
-    env_path = os.environ.get("SHINIAN_MASTER_KEY_FILE")
-    if env_path:
-        return env_path if os.path.isabs(env_path) else os.path.join(ROOT, env_path)
-    test_default = os.path.join(ROOT, "db", "test-master.key")
-    if os.path.exists(test_default):
-        return test_default
-    return os.path.join(ROOT, "db", "master.key")
+    return MASTER_KEY_FILE
 
 
 def save_settings(model="fake-success", api_key=None, base_url=None, allow_local=True, name="测试模型"):
@@ -262,30 +275,29 @@ def check_generation_shape(label: str, gen: dict):
 
 # ---------------------------------------------------------------- 独立日志检查（无 SHINIAN_TEST_LOG 时）
 def independent_log_check() -> str:
-    """启动一个独立 3199 实例，制造配置/测试/生成请求，返回其日志文本。"""
-    port = 3199
-    if port_open("127.0.0.1", port):
+    """在全新独占临时目录与系统空闲端口启动独立实例，制造配置/测试/生成请求，返回其日志文本。"""
+    port = allocate_free_port("127.0.0.1")
+    if is_port_in_use("127.0.0.1", port):
         raise RuntimeError(f"独立日志检查端口 {port} 被占用")
-    db_path = os.path.join(ROOT, "db", "ai-logcheck.sqlite")
-    key_path = os.path.join(ROOT, "db", "ai-logcheck-master.key")
-    log_path = os.path.join(ROOT, "db", "ai-logcheck-server.log")
-    for path in (db_path, db_path + "-wal", db_path + "-shm", key_path, log_path):
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-
-    env = {**os.environ, **TEST_OWNER_ENV}
-    env.update(
-        {
+    sub_ctx = create_trusted_test_context(
+        prefix="shinian-ai-logcheck-",
+        reject_inherited_test_root=False,
+        repo_root=ROOT,
+    )
+    instance_id = generate_instance_id()
+    env = build_isolated_env(
+        sub_ctx,
+        extra={
+            **TEST_OWNER_ENV,
             "PORT": str(port),
-            "DATABASE_URL": db_path,
-            "SHINIAN_MASTER_KEY_FILE": key_path,
+            "HOST": "127.0.0.1",
+            "SHINIAN_TEST_INSTANCE_ID": instance_id,
             "SHINIAN_AI_TEST_TIMEOUT_MS": "800",
             "SHINIAN_AI_TIMEOUT_MS": "1200",
-        }
+        },
+        repo_root=ROOT,
     )
-    log_handle = open(log_path, "wb")
+    log_handle = open(sub_ctx.server_log, "wb")
     proc = subprocess.Popen(
         [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
         cwd=ROOT,
@@ -294,21 +306,14 @@ def independent_log_check() -> str:
         stderr=subprocess.STDOUT,
     )
     try:
-        ready = False
-        for _ in range(100):
-            if proc.poll() is not None:
-                break
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/session/check", timeout=1)
-                ready = True
-                break
-            except urllib.error.HTTPError:
-                ready = True
-                break
-            except Exception:
-                time.sleep(0.2)
-        if not ready:
-            raise RuntimeError("独立日志检查服务未能启动")
+        verify_test_server_ready(
+            proc,
+            host="127.0.0.1",
+            port=port,
+            expected_instance_id=instance_id,
+            expected_test_root=sub_ctx.root,
+            timeout=30.0,
+        )
         cl = Client(base=f"http://127.0.0.1:{port}")
         cl.login("日志检查用户")
         st, res = cl.request(
@@ -333,29 +338,15 @@ def independent_log_check() -> str:
         )
         time.sleep(0.5)
     finally:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+        terminate_owned_process_tree(proc, timeout=8.0)
         log_handle.close()
         time.sleep(0.2)
 
-    with open(log_path, "rb") as fh:
-        text = fh.read().decode("utf-8", "replace")
-    for path in (db_path, db_path + "-wal", db_path + "-shm", key_path):
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+    try:
+        with open(sub_ctx.server_log, "rb") as fh:
+            text = fh.read().decode("utf-8", "replace")
+    finally:
+        cleanup_trusted_context(sub_ctx, repo_root=ROOT)
     return text
 
 
@@ -492,8 +483,8 @@ def main() -> int:
         c.check(f"Base URL 规范化：{label}", st == 200 and got == expected, f"{raw_url} -> {got} ({st} {res})")
 
     invalid_cases = [
-        ("ftp://127.0.0.1:3501/v1", True, "非法协议"),
-        ("http://user:pass@127.0.0.1:3501/v1", True, "URL 带凭据"),
+        (f"ftp://127.0.0.1:{FAKE_PORT}/v1", True, "非法协议"),
+        (f"http://user:pass@127.0.0.1:{FAKE_PORT}/v1", True, "URL 带凭据"),
         (f"{FAKE_BASE}/v1?x=1", True, "URL 带 query"),
         (f"{FAKE_BASE}/v1#frag", True, "URL 带 fragment"),
     ]
@@ -510,10 +501,10 @@ def main() -> int:
     st, res = save_settings(base_url=f"{FAKE_BASE}/v1", allow_local=True)
     c.check("拒绝后已有配置未被破坏", st == 200 and (res.get("config") or {}).get("baseUrl") == f"{FAKE_BASE}/v1", str(res))
 
-    st, res = save_settings(base_url="http://localhost:3501/v1", allow_local=True)
+    st, res = save_settings(base_url=f"http://localhost:{FAKE_PORT}/v1", allow_local=True)
     c.check(
         "允许本机后 localhost 通过",
-        st == 200 and (res.get("config") or {}).get("baseUrl") == "http://localhost:3501/v1",
+        st == 200 and (res.get("config") or {}).get("baseUrl") == f"http://localhost:{FAKE_PORT}/v1",
         f"{st} {res}",
     )
     save_settings(base_url=f"{FAKE_BASE}/v1", allow_local=True)

@@ -25,11 +25,42 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  TestIsolationError,
+  assertNoSymlinkOrJunctionInChain,
+  isDirectRun as isDirectRunModule,
+  isTestMode,
+  mkdirChainSafe,
+  resolveTestRootStrict,
+  resolveVerifiedChildPath,
+  validatePathForIsolation,
+} from './lib/testIsolation.mjs';
+import { enforceEntryGate } from './lib/testCommandGate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TARGET_DIR = path.join(ROOT, 'db');
 const MIGRATIONS_DIR = path.join(ROOT, 'drizzle', 'migrations');
 const CORE_TABLES = ['captures', 'attempts', 'attempt_references', 'accounts', 'mutation_receipts'];
+
+function isDirectRun() {
+  return isDirectRunModule(import.meta.url);
+}
+
+/**
+ * 契约 §5.3 强制接入点：运行时测试命令门禁。
+ * 仅在测试模式（NODE_ENV=test / SHINIAN_TEST_MODE=1）执行；生产模式完全不执行（本 CLI 也是正式工具）。
+ * 未命中 test_whitelist.json 的已批准条目 → 结构化 stderr + 退出码 4，零副作用。
+ */
+function enforceTestCommandGate() {
+  if (!isTestMode(process.env)) return null;
+  const result = enforceEntryGate({ argv: process.argv.slice(2), entryFile: 'scripts/restore.mjs', emit: false });
+  if (result.exitCode !== 0) {
+    console.error(`[restore] 拒绝(test_command_not_approved): ${result.verdict.reason}`);
+    console.error(`[test-command-gate] test_command_not_approved ${JSON.stringify(result.record)}`);
+    process.exit(result.exitCode);
+  }
+  return result.verdict;
+}
 /**
  * 后续迭代新增的表：备份中存在时校验并纳入恢复前后计数比对；
  * 旧备份缺失时不判损坏，恢复后由启动迁移补建。
@@ -199,20 +230,56 @@ function inspectDatabase(filePath, requireMigrations) {
 }
 
 async function main() {
+  // ---- -1. 运行时门禁（仅测试模式）：未命中已批准条目 → stderr + 退出码 4，零副作用 ----
+  enforceTestCommandGate();
+
+  // ---- 0. 测试隔离校验：必须早于任何文件读取、SQLite 打开、目录创建、占位写入或删除 ----
+  // 测试模式（NODE_ENV=test / SHINIAN_TEST_MODE=1）下缺少合法 SHINIAN_TEST_ROOT 时，
+  // resolveTestRootStrict 直接抛错（fail closed），这里先于任何参数副作用执行。
+  const testRoot = resolveTestRootStrict(ROOT);
+
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     usage();
     return;
   }
-  if (!opts.backup) {
+
+  if (testRoot) {
+    const missing = [];
+    if (!opts.backup) missing.push('--backup');
+    if (!opts.target) missing.push('--target');
+    if (missing.length > 0) {
+      throw new TestIsolationError(
+        `测试模式（SHINIAN_TEST_ROOT 已设置）必须显式指定合法备份源与恢复目标，缺少：${missing.join('、')}`,
+        [
+          '测试模式下绝不回退仓库默认 db/restored-*.sqlite。',
+          '参数缺失立即拒绝，未读取任何备份、未打开 SQLite、未创建任何目录或文件。',
+        ],
+      );
+    }
+  } else if (!opts.backup) {
     usage();
     throw new Error('--backup 必填');
   }
 
-  const backupPath = path.resolve(opts.backup);
-  const targetPath = opts.target
-    ? path.resolve(opts.target)
-    : path.join(DEFAULT_TARGET_DIR, `restored-${timestamp()}.sqlite`);
+  // 规范化一次、校验一次、后续全部消费同一个已验证的确定绝对路径。
+  const backupPath = validatePathForIsolation('--backup 备份文件', opts.backup, {
+    testRoot,
+    repoRoot: ROOT,
+    kind: 'file',
+    mustBeStrictChild: true,
+  });
+  const targetRaw = opts.target ?? path.join(DEFAULT_TARGET_DIR, `restored-${timestamp()}.sqlite`);
+  let targetPath = validatePathForIsolation('--target 恢复目标', targetRaw, {
+    testRoot,
+    repoRoot: ROOT,
+    kind: 'file',
+    mustBeStrictChild: true,
+  });
+  targetPath = assertNoSymlinkOrJunctionInChain('--target 恢复目标', targetRaw, {
+    testRoot,
+    repoRoot: ROOT,
+  });
 
   let backupStat;
   try {
@@ -222,14 +289,21 @@ async function main() {
   }
   if (!backupStat.isFile()) throw new Error(`备份路径不是文件: ${backupPath}`);
 
-  // 目标已存在：明确拒绝，不覆盖、不修改。先于任何写入检查。
-  if (fs.existsSync(targetPath)) {
+  // 目标已存在（含悬空链接）：明确拒绝，不覆盖、不修改。先于任何写入检查。
+  let targetAlreadyExists = false;
+  try {
+    fs.lstatSync(targetPath);
+    targetAlreadyExists = true;
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (targetAlreadyExists) {
     throw new Error(
       `目标文件已存在，拒绝覆盖: ${targetPath}\n` +
         '请换一个新路径，或先移动/删除已有文件后重试。'
     );
   }
-  if (path.resolve(targetPath) === backupPath) {
+  if (path.resolve(targetPath) === path.resolve(backupPath)) {
     throw new Error('目标路径不能与备份文件相同，请换一个新路径');
   }
 
@@ -243,7 +317,16 @@ async function main() {
       `, reviews=${check.counts.stage_reviews ?? '旧备份无此表'}）`
   );
 
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const verifiedTargetParent = mkdirChainSafe('--target 父目录', path.dirname(targetPath), {
+    testRoot,
+    repoRoot: ROOT,
+  });
+  targetPath = resolveVerifiedChildPath('--target 恢复目标', verifiedTargetParent, path.basename(targetPath), {
+    testRoot,
+    repoRoot: ROOT,
+    kind: 'file',
+    mustExist: false,
+  });
 
   // 用 O_EXCL 原子占位，确保即使并发也不会覆盖他人刚创建的文件。
   let fd;
@@ -331,7 +414,21 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`[restore] 错误: ${err && err.message ? err.message : String(err)}`);
-  process.exitCode = 1;
-});
+if (isDirectRun()) {
+  main().catch((err) => {
+    if (err instanceof TestIsolationError) {
+      console.error(`[restore] 拒绝(test_isolation): ${err.message}`);
+      if (Array.isArray(err.detail)) {
+        for (const line of err.detail) console.error(`  - ${line}`);
+      } else if (err.detail) {
+        console.error(`  ${err.detail}`);
+      }
+      process.exitCode = 1;
+      return;
+    }
+    console.error(`[restore] 错误: ${err && err.message ? err.message : String(err)}`);
+    process.exitCode = 1;
+  });
+}
+
+export { main, isDirectRun };

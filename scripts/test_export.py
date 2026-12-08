@@ -1,9 +1,12 @@
 """拾念 SHINIAN v0.1 - JSON 导出功能测试
 
 自包含：
-- 使用独立测试库（默认 db/export-test.sqlite，绝不使用 db/shinian.sqlite）
-- 在独立端口（默认 3400）自行启动/停止 Fastify 服务
-- 支持 SHINIAN_BASE 覆盖 base（端口从 base 推导），SHINIAN_EXPORT_TEST_DB 覆盖数据库路径
+- 使用**本次唯一临时根目录**下的独立测试库（控制库 / 业务库 / 资料目录 / 测试主密钥全部显式指定），
+  绝不回退到仓库默认 db/shinian.sqlite、db/control.sqlite、db/resources、db/master.key、backups/
+  （REAUDIT-009C-01 §12：测试进程必须显式配置全部数据路径，越界立即失败）
+- 在系统分配的空闲本机端口自行启动/停止 Fastify 服务，并通过 /__test/instance 校验全部服务身份条件
+- 禁止通过 SHINIAN_EXPORT_TEST_ROOT / SHINIAN_EXPORT_TEST_DB / SHINIAN_TEST_ROOT 外部覆盖测试根；
+  支持显式 SHINIAN_BASE 指定未占用的本机端口（端口被占用或属于受保护端口时立即安全失败）
 
 覆盖：
 - 未登录导出 401
@@ -22,6 +25,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.error
@@ -32,7 +36,20 @@ from contextlib import closing
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import Checker, Client, TEST_OWNER_ENV
+from common import Checker, Client, TEST_OWNER_ENV, session_credentials
+from test_isolation import (
+    TestIsolationError,
+    TrustedTestContext,
+    allocate_free_port,
+    build_isolated_env,
+    cleanup_trusted_context,
+    create_trusted_test_context,
+    generate_instance_id,
+    is_port_in_use,
+    terminate_owned_process_tree,
+    validate_test_path_strict,
+    verify_test_server_ready,
+)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,18 +57,98 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_PORT = 3400
-BASE = os.environ.get("SHINIAN_BASE", f"http://127.0.0.1:{DEFAULT_PORT}").rstrip("/")
-PARSED = urllib.parse.urlparse(BASE)
-HOST = PARSED.hostname or "127.0.0.1"
-PORT = PARSED.port or (443 if PARSED.scheme == "https" else 80)
-TEST_DB = os.environ.get(
-    "SHINIAN_EXPORT_TEST_DB", os.path.join(ROOT, "db", "export-test.sqlite")
-)
-SERVER_LOG = os.path.join(ROOT, "db", "export-test-server.log")
 NODE = os.environ.get("NODE", "node")
 TSX = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
 FORBIDDEN_PORTS = {3000, 3100, 3200}
+
+# ---------------------------------------------------------------------------
+# 测试环境路径隔离（TASK-INFRA-001）
+# 模块导入阶段严格零副作用（不创建任何目录/文件）；
+# 拒绝 SHINIAN_EXPORT_TEST_ROOT / SHINIAN_EXPORT_TEST_DB / SHINIAN_TEST_ROOT 等外部覆盖，
+# 统一在 main()/init_test_context() 通过 create_trusted_test_context() 创建独占测试根。
+# ---------------------------------------------------------------------------
+class IsolationError(TestIsolationError):
+    """测试数据路径或端口隔离校验失败：立即失败，不启动服务、不写任何文件。"""
+
+
+_TRUSTED_CTX: TrustedTestContext | None = None
+BASE = ""
+HOST = "127.0.0.1"
+PORT = 0
+TEST_ROOT = ""
+TEST_DB = ""
+TEST_CONTROL_DB = ""
+TEST_RESOURCE_DIR = ""
+TEST_MASTER_KEY = ""
+TEST_BACKUP_DIR = ""
+SERVER_LOG = ""
+
+
+def _resolve_export_endpoint() -> tuple[str, str, int]:
+    raw_base = os.environ.get("SHINIAN_BASE", "").strip()
+    if raw_base:
+        parsed = urllib.parse.urlparse(raw_base.rstrip("/"))
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if parsed.scheme != "http" or host not in ("127.0.0.1", "localhost"):
+            raise IsolationError(f"[test-isolation] 拒绝启动：仅支持本机 http base，当前 SHINIAN_BASE={raw_base!r}")
+        if port in FORBIDDEN_PORTS:
+            raise IsolationError(f"[test-isolation] 拒绝启动：端口 {port} 属于受保护端口，导出测试拒绝使用")
+        if is_port_in_use(host, port):
+            raise IsolationError(f"[test-isolation] 拒绝启动：显式指定的端口 {host}:{port} 已被占用，禁止连接或复用未知进程")
+        return f"http://{host}:{port}", host, port
+
+    for _ in range(32):
+        port = allocate_free_port("127.0.0.1")
+        if port >= 1024 and port not in FORBIDDEN_PORTS and not is_port_in_use("127.0.0.1", port):
+            return f"http://127.0.0.1:{port}", "127.0.0.1", port
+    raise IsolationError("[test-isolation] 无法分配可用的导出测试空闲端口")
+
+
+def init_test_context() -> TrustedTestContext:
+    """在任何文件创建或服务启动之前建立独占可信测试根与空闲端口。"""
+    global _TRUSTED_CTX, BASE, HOST, PORT
+    global TEST_ROOT, TEST_DB, TEST_CONTROL_DB, TEST_RESOURCE_DIR, TEST_MASTER_KEY, TEST_BACKUP_DIR, SERVER_LOG
+
+    for forbidden_env in ("SHINIAN_EXPORT_TEST_ROOT", "SHINIAN_EXPORT_TEST_DB", "SHINIAN_TEST_ROOT"):
+        if forbidden_env in os.environ:
+            raise IsolationError(
+                f"[test-isolation] 拒绝启动：导出测试不允许外部环境变量 {forbidden_env} 覆盖测试路径"
+                f"（收到 {os.environ.get(forbidden_env)!r}）。本次未创建任何目录、未启动任何服务。"
+            )
+
+    base_url, host, port = _resolve_export_endpoint()
+    try:
+        ctx = create_trusted_test_context(
+            prefix="shinian-export-test-",
+            reject_inherited_test_root=True,
+            repo_root=ROOT,
+        )
+    except TestIsolationError as exc:
+        raise IsolationError(str(exc)) from exc
+
+    _TRUSTED_CTX = ctx
+    BASE = base_url
+    HOST = host
+    PORT = port
+    TEST_ROOT = ctx.root
+    TEST_DB = ctx.tenant_db
+    TEST_CONTROL_DB = ctx.control_db
+    TEST_RESOURCE_DIR = ctx.resource_dir
+    TEST_MASTER_KEY = ctx.master_key
+    TEST_BACKUP_DIR = ctx.backup_dir
+    SERVER_LOG = ctx.server_log
+    return ctx
+
+
+def assert_isolated(path: str, label: str) -> str:
+    """测试路径必须落在本次临时根内（统一走严格路径隔离契约）。"""
+    if _TRUSTED_CTX is None:
+        raise IsolationError("[test-isolation] 导出测试隔离上下文尚未初始化")
+    try:
+        return validate_test_path_strict(label, path, _TRUSTED_CTX.root, repo_root=ROOT)
+    except TestIsolationError as exc:
+        raise IsolationError(str(exc)) from exc
 
 CAPTURE_KEYS = {"id", "rawText", "revision", "createdAt", "updatedAt", "archivedAt", "kind"}
 ATTEMPT_KEYS = {
@@ -139,9 +236,7 @@ log_handle = None
 
 
 def port_is_open(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.5)
-        return sock.connect_ex((host, port)) == 0
+    return is_port_in_use(host, port)
 
 
 def remove_db_files(retries: int = 30) -> None:
@@ -160,59 +255,62 @@ def remove_db_files(retries: int = 30) -> None:
                 time.sleep(0.1)
 
 
-def start_server() -> None:
+def start_server() -> dict:
     global proc, log_handle
-    env = {**os.environ, **TEST_OWNER_ENV}
-    env["PORT"] = str(PORT)
-    env["HOST"] = HOST
-    env["DATABASE_URL"] = TEST_DB
-    env["SESSION_SECRET"] = f"export-test-secret-{uuid.uuid4().hex[:10]}"
-    log_handle = open(SERVER_LOG, "wb")
-    proc = subprocess.Popen(
-        [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
-        cwd=ROOT,
-        env=env,
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
+    if _TRUSTED_CTX is None:
+        init_test_context()
+    assert _TRUSTED_CTX is not None
+    if is_port_in_use(HOST, PORT):
+        raise IsolationError(f"[test-isolation] 拒绝启动：端口 {HOST}:{PORT} 已被占用，禁止连接或复用未知进程")
+    instance_id = generate_instance_id()
+    env = build_isolated_env(
+        _TRUSTED_CTX,
+        extra={
+            **TEST_OWNER_ENV,
+            "PORT": str(PORT),
+            "HOST": HOST,
+            "SESSION_SECRET": f"export-test-secret-{uuid.uuid4().hex[:10]}",
+            "SHINIAN_TEST_INSTANCE_ID": instance_id,
+        },
+        repo_root=ROOT,
     )
-    for _ in range(100):
-        if proc.poll() is not None:
-            raise RuntimeError(
-                f"测试服务进程提前退出（code={proc.returncode}），日志见 {SERVER_LOG}"
-            )
-        try:
-            urllib.request.urlopen(BASE + "/api/session/check", timeout=1)
-        except urllib.error.HTTPError:
-            return  # 401 说明服务已就绪
-        except Exception:
-            time.sleep(0.2)
-    raise RuntimeError(f"测试服务未能启动，日志见 {SERVER_LOG}")
+    log_handle = open(SERVER_LOG, "wb")
+    try:
+        proc = subprocess.Popen(
+            [NODE, TSX, os.path.join(ROOT, "src", "server", "index.ts")],
+            cwd=ROOT,
+            env=env,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        return verify_test_server_ready(
+            proc,
+            host=HOST,
+            port=PORT,
+            expected_instance_id=instance_id,
+            expected_test_root=_TRUSTED_CTX.root,
+            timeout=30.0,
+        )
+    except Exception:
+        stop_server()
+        raise
 
 
 def stop_server() -> None:
     global proc, log_handle
     if proc is not None:
-        # tsx CLI 在 Windows 上会派生子 node 进程，按进程树结束，确保端口与数据库句柄释放
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+        terminate_owned_process_tree(proc, timeout=8.0)
         proc = None
-    for _ in range(50):
-        if not port_is_open(HOST, PORT):
-            break
-        time.sleep(0.1)
+    if PORT:
+        for _ in range(50):
+            if not is_port_in_use(HOST, PORT):
+                break
+            time.sleep(0.1)
     if log_handle is not None:
-        log_handle.close()
+        try:
+            log_handle.close()
+        except OSError:
+            pass
         log_handle = None
 
 
@@ -357,22 +455,23 @@ def insert_stage_review_fixtures(capture: dict, attempt: dict):
 
 
 def main() -> int:
-    if PARSED.scheme != "http" or HOST not in ("127.0.0.1", "localhost"):
-        print(f"仅支持本机 http base，当前 SHINIAN_BASE={BASE}")
-        return 2
-    if PORT in FORBIDDEN_PORTS:
-        print(f"端口 {PORT} 属于主服务/既有测试服务，导出测试拒绝使用")
-        return 2
     if not os.path.exists(TSX):
         print(f"找不到 tsx：{TSX}")
         return 2
-    if port_is_open(HOST, PORT):
-        print(f"端口 {PORT} 已被占用，请先停止占用进程（测试不会触碰 3000/3100/3200）")
-        return 2
+    try:
+        init_test_context()
+    except TestIsolationError as exc:
+        print(f"FAIL  测试环境路径隔离失败（未启动任何服务、未写入任何文件）: {exc}", file=sys.stderr)
+        return 3
 
     db_dir = os.path.dirname(TEST_DB)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
+    os.makedirs(TEST_RESOURCE_DIR, exist_ok=True)
+    # 测试主密钥：本次临时根内现生成一把（64 位 hex），与生产 db/master.key 无关。
+    if not os.path.isfile(TEST_MASTER_KEY):
+        with open(TEST_MASTER_KEY, "w", encoding="utf-8") as handle:
+            handle.write(uuid.uuid4().hex + uuid.uuid4().hex)
     remove_db_files()
     if os.path.exists(SERVER_LOG):
         os.remove(SERVER_LOG)
@@ -386,7 +485,7 @@ def main() -> int:
     op_reference = f"op-export-ref-{uid}"
 
     try:
-        print(f"启动测试服务 {BASE}（数据库 {TEST_DB}）")
+        print(f"启动测试服务 {BASE}（数据库 {TEST_DB}；测试临时根 {TEST_ROOT}）")
         start_server()
 
         # ---------- 未登录导出 401 ----------
@@ -997,12 +1096,34 @@ def main() -> int:
 
         # ---------- 内部数据排除 ----------
         cookie_value = next((ck.value for ck in client.jar if ck.name == "shinian_sid"), "")
-        secret_tokens = {
-            "账号用户名": username,
+        # P2-06 夹具修复：原来此处引用了未定义的 username，NameError 让本段之后的断言一条都没执行。
+        # 隔离账号名以「服务端登录响应里的 owner 账号名」为准（/api/session/create 返回 username），
+        # 并与 common.py 的隔离夹具 session_credentials() 交叉核对，避免夹具与约定漂移。
+        login_username = login_body.get("username") or ""
+        fixture_username = session_credentials()["username"]
+        checker.check(
+            "隔离账号夹具可用（服务端账号名非空且与 common 夹具一致）",
+            isinstance(login_username, str)
+            and bool(login_username)
+            and login_username == fixture_username,
+            f"login={login_username!r} common={fixture_username!r}",
+        )
+        # 这些是「必须出现在导出外」的真实运行期值；空值会被下面的 `if token and ...` 静默跳过，
+        # 断言就会变成空转，因此单独做一次夹具非空自检。
+        leak_fixture = {
+            "账号用户名": login_username,
             "创建尝试 B 操作 ID": op_attempt_b,
             "创建尝试 A 操作 ID": op_attempt_a,
             "创建引用操作 ID": op_reference,
             "会话 Cookie 值": cookie_value,
+        }
+        checker.check(
+            "敏感值排除夹具已就绪（账号名/操作回执/Cookie 均非空）",
+            all(isinstance(v, str) and v for v in leak_fixture.values()),
+            str({k: (v[:6] + "…" if isinstance(v, str) and len(v) > 6 else v) for k, v in leak_fixture.items()}),
+        )
+        secret_tokens = {
+            **leak_fixture,
             "会话 Cookie 名": "shinian_sid",
             "账号字段": "username",
             "回执字段": "operationKey",
@@ -1011,6 +1132,19 @@ def main() -> int:
         }
         leaks = [label for label, token in secret_tokens.items() if token and token in text]
         checker.check("导出内容不含账号/操作回执/Cookie 等内部数据", not leaks, str(leaks))
+
+        # 账号身份与凭证材料一律不该出现在导出里（结构名与值都查，单账号工作区下这是
+        # 「不含别的账号数据」唯一可执行的形式；真正的多账号隔离见报告中的 NOT VERIFIED）。
+        credential_tokens = [
+            "apiKey", "apiKeyCiphertext", "ciphertext", "passwordHash", "masterKey",
+            "accountId", "operationKey", "requestFingerprint", "responseJson", "sk-",
+        ]
+        leaked_credentials = [token for token in credential_tokens if token in text]
+        checker.check(
+            "导出内容不含 AI 密钥/密文/账号身份等凭证字段",
+            not leaked_credentials,
+            str(leaked_credentials),
+        )
 
         internal_tables = ["accounts", "mutation_receipts", "source_links", "_migrations"]
         leaked_tables = [name for name in internal_tables if name in text]
@@ -1053,18 +1187,21 @@ def main() -> int:
         success = False
     finally:
         stop_server()
-        if success:
+        keep_artifacts = os.environ.get("SHINIAN_KEEP_TEST_ARTIFACTS") == "1"
+        if success and not keep_artifacts and _TRUSTED_CTX is not None:
             try:
-                remove_db_files()
-                if os.path.exists(SERVER_LOG):
-                    os.remove(SERVER_LOG)
+                cleanup_trusted_context(_TRUSTED_CTX, repo_root=ROOT)
             except PermissionError as exc:
                 print(f"WARN 测试通过，但临时文件清理失败（可手动删除）：{exc}")
-        else:
+        elif not success:
             print(f"测试数据库与日志保留用于排查：{TEST_DB} / {SERVER_LOG}")
 
     return 0 if success else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except IsolationError as exc:  # 路径越界：立即失败，绝不启动服务
+        print(f"FAIL  测试环境路径隔离失败（未启动任何服务）: {exc}")
+        sys.exit(1)

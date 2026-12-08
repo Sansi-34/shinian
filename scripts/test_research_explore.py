@@ -159,8 +159,10 @@ def run(client, model_base):
 
     # ---------- 6. 可以关闭个性化 ----------
     print("       providers:", [(p["provider"], p["ok"], p.get("errorCode")) for p in first["providers"]])
-    # mode=personalized 会强制启用个人上下文；关闭个性化要用非 personalized 模式
-    assert first["usePersonalContext"] is True
+    # P0-01C（REAUDIT §3.3-3）：**用户显式关闭的权限优先于模式默认值**。
+    # 修复前是 OR 逻辑（personalized 覆盖显式 false），属已确认缺陷；
+    # first 显式传了 usePersonalContext=False，即使 mode=personalized 也必须为 False。
+    assert first["usePersonalContext"] is False, first["usePersonalContext"]
     plain = ok(client, "POST", "/api/research/explore", {
         "question": "低功耗模式有哪些", "mode": "general",
         "usePersonalContext": False, "operationId": "ex-plain",

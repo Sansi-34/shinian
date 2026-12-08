@@ -25,6 +25,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -32,6 +33,15 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("SHINIAN_FAKE_GITHUB_PORT", "3510"))
 SERVICE = "shinian-fake-github"
 SLOW_SECONDS = float(os.environ.get("SHINIAN_FAKE_GITHUB_SLOW", "1.2"))
+
+
+def _init_instance_id() -> str:
+    raw = (os.environ.get("SHINIAN_FAKE_INSTANCE_ID") or "").strip()
+    return raw if raw else f"fake-github-{uuid.uuid4().hex}"
+
+
+_INSTANCE_ID = _init_instance_id()
+_ACTUAL_PORT = PORT
 
 _lock = threading.Lock()
 _requests = []
@@ -197,13 +207,28 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             _requests.append(record)
 
+    def _actual_port(self) -> int:
+        try:
+            return int(self.server.server_address[1])
+        except Exception:
+            return _ACTUAL_PORT
+
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query).get("q", [""])[0]
 
         if path == "/__health":
-            self._send(200, {"ok": True, "service": SERVICE, "port": PORT})
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "service": SERVICE,
+                    "port": self._actual_port(),
+                    "instanceId": _INSTANCE_ID,
+                    "pid": os.getpid(),
+                },
+            )
             return
         if path == "/__requests":
             with _lock:
@@ -343,16 +368,23 @@ class Handler(BaseHTTPRequestHandler):
 
 class FakeGithubServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Windows 下 SO_REUSEADDR 允许与现有监听进程重复绑定同一端口，必须关闭以确保冲突时安全失败
+    allow_reuse_address = os.name != "nt"
 
 
 def main() -> int:
+    global _ACTUAL_PORT
     try:
         server = FakeGithubServer((HOST, PORT), Handler)
     except OSError as exc:
         print(f"fake github server 无法监听 {HOST}:{PORT}: {exc}", file=sys.stderr)
         return 2
-    print(f"fake github server listening on http://{HOST}:{PORT}")
+    _ACTUAL_PORT = int(server.server_address[1])
+    print(
+        f"fake github server listening on http://{HOST}:{_ACTUAL_PORT} "
+        f"(instanceId={_INSTANCE_ID}, pid={os.getpid()})",
+        flush=True,
+    )
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

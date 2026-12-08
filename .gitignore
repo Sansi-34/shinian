@@ -3,6 +3,11 @@ node_modules/
 dist/
 build/
 
+# Electron 桌面侧构建产物与打包产物（DESKTOP-001A · SHELL 工作流）
+desktop/dist/
+release/
+*.tsbuildinfo
+
 # 本地环境配置与密钥：绝不提交
 .env
 .env.local
@@ -49,5 +54,6 @@ render_tarot_holographic.py
 拾念_SHINIAN_快速试用教程.docx
 拾念_SHINIAN_快速试用教程.pdf
 
-# Qoder 站点发布描述（本地编辑器发布状态，含站点/部署 ID）
+# Qoder 站点发布描述与比赛静态提交产物（本地资产，不入源码主干）
 .拾念 SHINIAN.qoder.site
+output/qoder-submission/

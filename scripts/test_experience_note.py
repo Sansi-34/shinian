@@ -25,10 +25,17 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import Checker, Client, session_credentials  # noqa: E402
+from test_isolation import TestIsolationError, require_inherited_isolated_context  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(3)
+
 BASE = os.environ.get('SHINIAN_BASE', 'http://127.0.0.1:3110').rstrip('/')
-TEST_DB = os.environ.get('SHINIAN_TEST_DB') or os.path.join(ROOT, 'db', 'verify-experience-note.sqlite')
+TEST_DB = _ISO_CTX.tenant_db
 UID = uuid.uuid4().hex[:8]
 USERNAME = f'经验验收-{UID}'
 

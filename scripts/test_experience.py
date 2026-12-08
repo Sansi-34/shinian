@@ -30,13 +30,29 @@ if hasattr(sys.stderr, "reconfigure"):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import Checker, Client
+from test_isolation import (
+    TestIsolationError,
+    build_helper_service_env,
+    generate_instance_id,
+    is_port_in_use,
+    require_inherited_isolated_context,
+    resolve_requested_port,
+    terminate_owned_process_tree,
+    verify_helper_service_ready,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(3)
+
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3100").rstrip("/")
-FAKE_PORT = int(os.environ.get("SHINIAN_FAKE_PORT", "3501"))
-FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
-TEST_DB = os.environ.get("SHINIAN_TEST_DB") or os.path.join(ROOT, "db", "test.sqlite")
-SERVER_LOG = os.environ.get("SHINIAN_TEST_LOG") or os.path.join(ROOT, "db", "test-server.log")
+FAKE_PORT = 0
+FAKE_BASE = ""
+TEST_DB = _ISO_CTX.tenant_db
+SERVER_LOG = _ISO_CTX.server_log
 
 SECRET_KEY = "test-secret-key"
 WRONG_KEY = "wrong-key-for-auth-test"
@@ -66,22 +82,12 @@ fake_proc = None
 
 # ---------------------------------------------------------------- 基础工具
 def port_open(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.4)
-        return sock.connect_ex((host, port)) == 0
-
-
-def wait_port(host: str, port: int, timeout: float = 15.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if port_open(host, port):
-            return True
-        time.sleep(0.15)
-    return False
+    return is_port_in_use(host, port)
 
 
 def fake_get(path: str):
-    with urllib.request.urlopen(FAKE_BASE + path, timeout=5) as res:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(FAKE_BASE + path, timeout=5) as res:
         return json.loads(res.read().decode("utf-8"))
 
 
@@ -90,24 +96,36 @@ def fake_last():
 
 
 def start_fake_server():
-    global fake_proc
-    if port_open("127.0.0.1", FAKE_PORT):
-        try:
-            health = fake_get("/__health")
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"端口 {FAKE_PORT} 被占用且不是 fake model server：{exc}")
-        if health.get("service") == "shinian-fake-model":
-            print(f"复用已在运行的 fake model server: {FAKE_BASE}")
-            return
-        raise RuntimeError(f"端口 {FAKE_PORT} 被其他进程占用")
+    global fake_proc, FAKE_PORT, FAKE_BASE
+    FAKE_PORT = resolve_requested_port("SHINIAN_FAKE_PORT", host="127.0.0.1")
+    FAKE_BASE = f"http://127.0.0.1:{FAKE_PORT}"
+    instance_id = generate_instance_id()
+    env = build_helper_service_env(
+        _ISO_CTX,
+        port=FAKE_PORT,
+        instance_id=instance_id,
+        state_subdir="fake-model",
+        repo_root=ROOT,
+    )
     fake_proc = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, "scripts", "fake_model_server.py")],
         cwd=ROOT,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    if not wait_port("127.0.0.1", FAKE_PORT, 20):
-        raise RuntimeError("fake model server 未能启动")
+    try:
+        verify_helper_service_ready(
+            fake_proc,
+            host="127.0.0.1",
+            port=FAKE_PORT,
+            expected_service="shinian-fake-model",
+            expected_instance_id=instance_id,
+            timeout=20.0,
+        )
+    except Exception:
+        stop_fake_server()
+        raise
     print(f"已启动 fake model server: {FAKE_BASE}")
 
 
@@ -115,12 +133,7 @@ def stop_fake_server():
     global fake_proc
     if fake_proc is None:
         return
-    fake_proc.terminate()
-    try:
-        fake_proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        fake_proc.kill()
-        fake_proc.wait(timeout=5)
+    terminate_owned_process_tree(fake_proc, timeout=8.0)
     fake_proc = None
 
 

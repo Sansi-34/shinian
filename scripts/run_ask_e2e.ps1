@@ -1,4 +1,4 @@
-# 拾念 SHINIAN · 「问我的记录」一键隔离验收
+﻿# 拾念 SHINIAN · 「问我的记录」一键隔离验收
 # 启动独立服务（默认 3201 / db/ask-e2e.sqlite / db/ask-e2e-master.key）与假模型（默认 3501），
 # 运行 scripts/e2e_ask_acceptance.mjs，结束后只清理本脚本启动的进程；绝不触碰 3000 端口的主服务。
 #

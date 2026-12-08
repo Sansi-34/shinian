@@ -41,10 +41,19 @@ if hasattr(sys.stderr, "reconfigure"):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import Checker, Client  # noqa: E402
+from test_isolation import TestIsolationError, require_inherited_isolated_context  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 入口守卫：任何网络连接与任何数据库打开之前先要求合法的继承隔离上下文（仅允许由 run_tests.py 托管调用）。
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(4)
+
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3100").rstrip("/")
-TEST_DB = os.environ.get("SHINIAN_TEST_DB") or os.path.join(ROOT, "db", "test.sqlite")
+# 严禁回退打开 <repo>/db/test.sqlite：测试库只能来自已校验的继承隔离上下文。
+TEST_DB = os.environ.get("SHINIAN_TEST_DB") or _ISO_CTX.tenant_db
 UID = uuid.uuid4().hex[:8]
 USERNAME = f"下一步行动验收-{UID}"
 TZ = "Asia/Shanghai"

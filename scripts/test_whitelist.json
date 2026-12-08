@@ -1,0 +1,310 @@
+{
+  "$schema": "shinian-test-whitelist/v1",
+  "version": "1.0.0",
+  "taskId": "SHINIAN-TASK-INFRA-001",
+  "updatedAt": "2026-11-30",
+  "policy": {
+    "defaultDeny": true,
+    "rules": [
+      "凡未显式列入 approved_isolation_diagnostics 或在独立验收 PASS 后解除门禁的 approved_after_reaudit_gate 入口，一律禁止直接运行。",
+      "严禁在未隔离的原生产工作区直接启动测试服务或运行任何未迁移旧测试脚本及其 npm 别名。",
+      "run_tests.py 静态与运行期调用链严禁自动调用任何 unmigrated_prohibited 脚本。",
+      "托管子套件（run_tests.py 调用的 13 个脚本）不得脱离 run_tests.py 独立直接运行，尤其禁止直接调用无入口守卫的 6 个子脚本及其 npm 别名。"
+    ]
+  },
+  "approved_isolation_diagnostics": {
+    "description": "当前阶段（独立验收前）允许在纯源码副本 + 独占系统临时目录 + 合成替身下执行的最小隔离预检与灾备 CLI 诊断命令；绝不触发全量业务回归，绝不触碰真实 db/、backups/、.env*、主密钥或私人附件。",
+    "executionPrerequisites": [
+      "在 %TEMP% 纯源码副本中执行，副本不含真实 db/、backups/、.env*、主密钥或私人附件。",
+      "由可信启动器新建独占系统临时根，严禁通过外部 SHINIAN_TEST_ROOT 或已存在非空目录/目录联接指向任意外部路径。",
+      "使用系统动态分配的空闲回环端口（127.0.0.1），端口冲突时立即安全失败。"
+    ],
+    "commands": [
+      {
+        "id": "diag-preflight",
+        "command": "python -B scripts/run_tests.py --preflight-only",
+        "optionalFlags": ["--keep-artifacts"],
+        "entryFile": "scripts/run_tests.py",
+        "scope": "仅建立独占可信测试根、校验 11 项隔离变量、验证 Node 测试服务 /__test/instance 身份并安全退出，不运行任何业务测试套件（--base-dir 已移除）。"
+      },
+      {
+        "id": "diag-probe-a6",
+        "command": "python -B scripts/_probe_a6.py",
+        "entryFile": "scripts/_probe_a6.py",
+        "scope": "隔离预检专项诊断探针（仅基于 --preflight-only 与合成替身验证环境变量剥离、拒绝继承测试根与防链接逃逸）。"
+      },
+      {
+        "id": "diag-single-db-backup",
+        "command": "node scripts/backup.mjs --db <synthetic-db-inside-test-root> --out <exclusive-dir-inside-test-root>",
+        "entryFile": "scripts/backup.mjs",
+        "requiredEnv": ["NODE_ENV=test", "SHINIAN_TEST_ROOT=<exclusive-temp-root>"],
+        "scope": "单库隔离备份诊断（显式根内合成库与独占输出目录，受 scripts/lib/testIsolation.mjs 守卫）。"
+      },
+      {
+        "id": "diag-single-db-restore",
+        "command": "node scripts/restore.mjs --backup <synthetic-backup-inside-test-root> --target <new-db-inside-test-root>",
+        "entryFile": "scripts/restore.mjs",
+        "requiredEnv": ["NODE_ENV=test", "SHINIAN_TEST_ROOT=<exclusive-temp-root>"],
+        "scope": "单库隔离恢复诊断（显式根内合成备份与全新目标路径，受 scripts/lib/testIsolation.mjs 守卫）。"
+      },
+      {
+        "id": "diag-full-disaster-backup",
+        "command": "node scripts/backup-all.mjs --offline --control <synthetic-control-db> --tenant <synthetic-tenant-db> --resource-dir <synthetic-resources> --key-file <synthetic-key> --out <exclusive-new-out-dir>",
+        "entryFile": "scripts/backup-all.mjs",
+        "requiredEnv": ["NODE_ENV=test", "SHINIAN_TEST_ROOT=<exclusive-temp-root>"],
+        "scope": "完整停机灾备隔离诊断（独占新输出目录 + 全量派生路径与内部 junction/symlink 防逃逸校验）。"
+      },
+      {
+        "id": "diag-full-disaster-restore-verify",
+        "command": "node scripts/restore-backup.mjs --bundle <synthetic-bundle-dir> --target <new-target-dir-inside-test-root> --verify-only",
+        "entryFile": "scripts/restore-backup.mjs",
+        "requiredEnv": ["NODE_ENV=test", "SHINIAN_TEST_ROOT=<exclusive-temp-root>"],
+        "scope": "完整灾备包离线只读校验诊断（全量清单与派生路径防链接逃逸校验）。"
+      },
+      {
+        "id": "diag-full-disaster-restore",
+        "command": "node scripts/restore-backup.mjs --bundle <synthetic-bundle-dir> --target <new-target-dir-inside-test-root>",
+        "entryFile": "scripts/restore-backup.mjs",
+        "requiredEnv": ["NODE_ENV=test", "SHINIAN_TEST_ROOT=<exclusive-temp-root>"],
+        "scope": "完整灾备隔离恢复诊断（独立 mkdtemp 暂存目录 + 派生路径防链接逃逸校验）。"
+      },
+      {
+        "id": "diag-typecheck",
+        "command": "npm run typecheck",
+        "npmScript": "typecheck",
+        "scope": "纯静态 TypeScript 类型检查（tsc --noEmit），无运行时服务或数据库副作用。"
+      }
+    ]
+  },
+  "approved_after_reaudit_gate": {
+    "description": "需在独立验收（Re-Audit）明确判定 PASS 并解除门禁后，才允许在隔离环境/纯源码副本中执行的完整隔离测试入口；当前门禁未解除前禁止运行。",
+    "gateStatus": "LOCKED_PENDING_INDEPENDENT_REAUDIT_PASS",
+    "topLevelEntries": [
+      {
+        "id": "suite-main-orchestrator",
+        "command": "python -B scripts/run_tests.py",
+        "npmAlias": "test:all",
+        "entryFile": "scripts/run_tests.py",
+        "scope": "完整可信隔离主回归编排器（自动建独占根、校验 /__test/instance 身份、按序托管运行 13 个子套件并验证重启持久化）。"
+      },
+      {
+        "id": "suite-backup-restore",
+        "command": "python -B scripts/test_backup_restore.py",
+        "npmAlias": "test:backup",
+        "entryFile": "scripts/test_backup_restore.py",
+        "scope": "完整灾备与单库备份/恢复隔离回归套件（动态空闲端口 + 统一隔离环境 + 进程树定向清理）。"
+      },
+      {
+        "id": "suite-export",
+        "command": "python -B scripts/test_export.py",
+        "npmAlias": "test:export",
+        "entryFile": "scripts/test_export.py",
+        "scope": "数据导出隔离回归套件（独占测试根 + 动态空闲端口 + 服务实例身份校验）。"
+      }
+    ],
+    "managedSubSuitesOnlyViaRunTests": {
+      "description": "以下 13 个业务测试脚本仅允许在门禁解除后由 scripts/run_tests.py 托管调用，禁止脱离主编排器直接单独运行。",
+      "withInheritedIsolationGuard": [
+        "scripts/test_ai.py",
+        "scripts/test_experience.py",
+        "scripts/test_review.py",
+        "scripts/test_research.py",
+        "scripts/test_ask.py",
+        "scripts/test_experience_note.py",
+        "scripts/test_keyword_expansion.py"
+      ],
+      "withoutStandaloneIsolationGuard": [
+        {
+          "file": "scripts/test_api.py",
+          "standaloneRisk": "无 require_inherited_isolated_context() 守卫，独立执行默认连接 http://127.0.0.1:3000。"
+        },
+        {
+          "file": "scripts/test_search.py",
+          "standaloneRisk": "无 require_inherited_isolated_context() 守卫，独立执行默认连接 http://127.0.0.1:3000。"
+        },
+        {
+          "file": "scripts/test_consistency.py",
+          "standaloneRisk": "无 require_inherited_isolated_context() 守卫，独立执行默认连接 http://127.0.0.1:3000。"
+        },
+        {
+          "file": "scripts/test_next_action.py",
+          "standaloneRisk": "无入口隔离守卫；L47 独立无参执行时回退打开 ROOT/db/test.sqlite，严禁直接单独运行。"
+        },
+        {
+          "file": "scripts/test_schedule.py",
+          "standaloneRisk": "无 require_inherited_isolated_context() 守卫，独立执行默认连接 http://127.0.0.1:3100。"
+        },
+        {
+          "file": "scripts/test_activity.py",
+          "standaloneRisk": "无 require_inherited_isolated_context() 守卫，独立执行默认连接 http://127.0.0.1:3100。"
+        }
+      ]
+    },
+    "prohibitedDirectSubSuiteNpmAliases": [
+      { "npmScript": "test:api", "target": "scripts/test_api.py", "reason": "仅限经 run_tests.py 托管调用，严禁直接运行" },
+      { "npmScript": "test:search", "target": "scripts/test_search.py", "reason": "仅限经 run_tests.py 托管调用，严禁直接运行" },
+      { "npmScript": "test:consistency", "target": "scripts/test_consistency.py", "reason": "仅限经 run_tests.py 托管调用，严禁直接运行" },
+      { "npmScript": "test:activity", "target": "scripts/test_activity.py", "reason": "仅限经 run_tests.py 托管调用，严禁直接运行" },
+      { "npmScript": "test:ai", "target": "scripts/test_ai.py", "reason": "仅限经 run_tests.py 托管调用，独立调用将被隔离守卫拒绝" },
+      { "npmScript": "test:experience", "target": "scripts/test_experience.py", "reason": "仅限经 run_tests.py 托管调用，独立调用将被隔离守卫拒绝" },
+      { "npmScript": "test:review", "target": "scripts/test_review.py", "reason": "仅限经 run_tests.py 托管调用，独立调用将被隔离守卫拒绝" },
+      { "npmScript": "test:ask", "target": "scripts/test_ask.py", "reason": "仅限经 run_tests.py 托管调用，严禁直接运行" }
+    ]
+  },
+  "unmigrated_prohibited": {
+    "description": "尚未迁移至统一隔离底座或未经独立隔离验收的旧测试脚本、E2E 脚本、实时探测脚本、造数脚本及其 npm 别名；明确禁止直接运行，禁止被 run_tests.py 直接或间接自动调用（本轮不要求逐个重写）。",
+    "prohibitedFromDirectRun": true,
+    "prohibitedFromRunTestsAutoCall": true,
+    "unmigratedTestScripts": [
+      "scripts/test_assist_authorization.py",
+      "scripts/test_auto_history.py",
+      "scripts/test_companion.py",
+      "scripts/test_context_engine.py",
+      "scripts/test_context_fusion.py",
+      "scripts/test_dynamic_revocation.py",
+      "scripts/test_graph_experience.py",
+      "scripts/test_history_provenance.py",
+      "scripts/test_links.py",
+      "scripts/test_memory.py",
+      "scripts/test_outbound_authorization.py",
+      "scripts/test_p0_01_wiring.py",
+      "scripts/test_planning.py",
+      "scripts/test_practice_experience.py",
+      "scripts/test_research_explore.py",
+      "scripts/test_resources.py",
+      "scripts/test_schedule_general.py",
+      "scripts/test_security.py",
+      "scripts/test_tool_authorization.py",
+      "scripts/test_tool_data_boundary.py",
+      "scripts/test_tools_mcp.py",
+      "scripts/test_topic_export.py",
+      "scripts/test_topics.py",
+      "scripts/test_topics_export.py",
+      "scripts/test_v06_reliability.py",
+      "scripts/test_workspace.py"
+    ],
+    "unmigratedAuxiliaryAndE2eScripts": [
+      "scripts/audit_flow.mjs",
+      "scripts/audit_flow2.mjs",
+      "scripts/browser-test-owner.mjs",
+      "scripts/check_v2_shell.mjs",
+      "scripts/clone_sqlite.mjs",
+      "scripts/e2e_ai.mjs",
+      "scripts/e2e_ask.mjs",
+      "scripts/e2e_ask_acceptance.mjs",
+      "scripts/e2e_browser.mjs",
+      "scripts/e2e_experience_note.mjs",
+      "scripts/e2e_frontend_006_memory.mjs",
+      "scripts/e2e_frontend_008a_resources.mjs",
+      "scripts/e2e_frontend_008b_explore.mjs",
+      "scripts/e2e_frontend_009a_companion.mjs",
+      "scripts/e2e_frontend_009c_01.mjs",
+      "scripts/e2e_frontend_009c_01b.mjs",
+      "scripts/e2e_frontend_009c_01c.mjs",
+      "scripts/e2e_graph.mjs",
+      "scripts/e2e_home_v2.mjs",
+      "scripts/e2e_keyword_expansion.mjs",
+      "scripts/e2e_next_action.mjs",
+      "scripts/e2e_research.mjs",
+      "scripts/e2e_review.mjs",
+      "scripts/e2e_schedule.mjs",
+      "scripts/e2e_topic_export.mjs",
+      "scripts/e2e_topics.mjs",
+      "scripts/e2e_v06_paths.mjs",
+      "scripts/e2e_v2_flows.mjs",
+      "scripts/eval_keyword_expansion.py",
+      "scripts/live_ask_check.py",
+      "scripts/live_ask_quality_check.py",
+      "scripts/live_github_check.ts",
+      "scripts/live_research_check.py",
+      "scripts/run_ask_e2e.ps1",
+      "scripts/run_ask_e2e_acceptance.ps1",
+      "scripts/run_e2e_ask.ps1",
+      "scripts/run_e2e_review.ps1",
+      "scripts/run_e2e_topics.ps1",
+      "scripts/run_manual_tests.py",
+      "scripts/seed_acceptance.py",
+      "scripts/seed_preview.py",
+      "scripts/sqlite_info.cjs",
+      "scripts/verify_main.py"
+    ],
+    "prohibitedNpmAliases": [
+      { "npmScript": "test:workspace", "command": "python scripts/test_workspace.py" },
+      { "npmScript": "test:security", "command": "python scripts/test_security.py" },
+      { "npmScript": "test:planning", "command": "python scripts/test_planning.py" },
+      { "npmScript": "test:schedule:general", "command": "python scripts/test_schedule_general.py" },
+      { "npmScript": "test:practice", "command": "python scripts/test_practice_experience.py" },
+      { "npmScript": "test:memory", "command": "python scripts/test_memory.py" },
+      { "npmScript": "test:context", "command": "python scripts/test_context_engine.py" },
+      { "npmScript": "test:context:fusion", "command": "python scripts/test_context_fusion.py" },
+      { "npmScript": "test:resources", "command": "python scripts/test_resources.py" },
+      { "npmScript": "test:research:explore", "command": "python scripts/test_research_explore.py" },
+      { "npmScript": "test:tools", "command": "python scripts/test_tools_mcp.py" },
+      { "npmScript": "test:companion", "command": "python scripts/test_companion.py" },
+      { "npmScript": "test:links", "command": "python scripts/test_links.py" },
+      { "npmScript": "test:topics", "command": "python scripts/test_topics.py" },
+      { "npmScript": "test:e2e:topics", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run_e2e_topics.ps1" },
+      { "npmScript": "test:manual", "command": "python scripts/run_manual_tests.py" },
+      { "npmScript": "test:e2e", "command": "node scripts/e2e_browser.mjs" },
+      { "npmScript": "test:e2e:ai", "command": "node scripts/e2e_ai.mjs" },
+      { "npmScript": "test:e2e:review", "command": "node scripts/e2e_review.mjs" },
+      { "npmScript": "test:e2e:ask", "command": "node scripts/e2e_ask_acceptance.mjs" },
+      { "npmScript": "test:e2e:graph", "command": "node scripts/e2e_graph.mjs" },
+      { "npmScript": "test:e2e:v2", "command": "node scripts/e2e_v2_flows.mjs" },
+      { "npmScript": "test:export:topic", "command": "python scripts/test_topic_export.py" },
+      { "npmScript": "test:e2e:topic", "command": "node scripts/e2e_topic_export.mjs" },
+      { "npmScript": "verify", "command": "python scripts/verify_main.py" },
+      { "npmScript": "check:v2", "command": "node scripts/check_v2_shell.mjs" },
+      { "npmScript": "seed", "command": "python scripts/seed_acceptance.py" },
+      { "npmScript": "audit:flow", "command": "node scripts/audit_flow.mjs" },
+      { "npmScript": "audit:flow2", "command": "node scripts/audit_flow2.mjs" }
+    ]
+  },
+  "supporting_infrastructure_and_non_test_scripts": {
+    "description": "非独立测试入口的底层隔离模块、受控桩服务、只读数据文件以及非测试用途的构建/运行 npm 脚本。",
+    "supportingFiles": [
+      {
+        "file": "scripts/test_isolation.py",
+        "role": "Python 统一隔离底座模块（导入零副作用，非测试入口）"
+      },
+      {
+        "file": "scripts/lib/testIsolation.mjs",
+        "role": "Node 统一隔离底座模块（供灾备 CLI 使用，非测试入口）"
+      },
+      {
+        "file": "scripts/common.py",
+        "role": "主回归套件公共 HTTP/断言模块（非测试入口）"
+      },
+      {
+        "file": "scripts/fake_model_server.py",
+        "role": "本地受控假模型桩服务（由隔离套件按需拉起；未配置隔离目录时仅内存，绝不写源码目录）"
+      },
+      {
+        "file": "scripts/fake_github_server.py",
+        "role": "本地受控假 GitHub API 桩服务（由隔离套件按需拉起；零磁盘写入）"
+      },
+      {
+        "file": "scripts/ai_scenarios.json",
+        "role": "假模型只读测试场景定义数据"
+      },
+      {
+        "file": "scripts/keyword_expansion_eval_cases.json",
+        "role": "关键词扩展评估只读数据集"
+      },
+      {
+        "file": "scripts/test_whitelist.json",
+        "role": "正式测试命令白名单配置文件（本文件）"
+      }
+    ],
+    "nonTestOrProductionNpmScripts": [
+      { "npmScript": "dev", "command": "vite", "note": "前端开发服务器，非测试入口" },
+      { "npmScript": "build", "command": "vite build", "note": "前端构建，非测试入口" },
+      { "npmScript": "build:site", "command": "vite build --mode standalone", "note": "独立站点构建，非测试入口" },
+      { "npmScript": "serve", "command": "tsx src/server/index.ts", "note": "正式服务启动入口，严禁无隔离用于测试" },
+      { "npmScript": "start", "command": "npm run build && npm run serve", "note": "正式构建并启动，严禁无隔离用于测试" },
+      { "npmScript": "backup", "command": "node scripts/backup.mjs", "note": "生产单库备份 CLI 别名；测试诊断必须显式传隔离参数并设置 NODE_ENV=test + SHINIAN_TEST_ROOT" },
+      { "npmScript": "backup:all", "command": "node scripts/backup-all.mjs", "note": "生产完整灾备 CLI 别名；测试诊断必须显式传隔离参数并设置 NODE_ENV=test + SHINIAN_TEST_ROOT" },
+      { "npmScript": "restore", "command": "node scripts/restore.mjs", "note": "生产单库恢复 CLI 别名；测试诊断必须显式传隔离参数并设置 NODE_ENV=test + SHINIAN_TEST_ROOT" }
+    ]
+  }
+}

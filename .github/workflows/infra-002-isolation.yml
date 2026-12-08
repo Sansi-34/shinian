@@ -1,0 +1,147 @@
+# CANDIDATE ONLY — 未经产品负责人授权不得推送、不得启用
+# =============================================================================
+# 拾念 SHINIAN · INFRA-002-CI 隔离验收候选工作流
+#
+# 纪律：
+#   * 唯一触发器 workflow_dispatch（不得加入 push 或 PR 触发器）。
+#   * 所有 job 带人工开关 if: vars.SHINIAN_INFRA_CI_ENABLED == 'true'。
+#     该仓库变量默认不存在 → 即使有人手动点击，job 也不会执行。
+#   * 权限最小化：permissions: contents: read。
+#   * env 只放合成值；本文件不引用任何仓库密钥上下文（零密钥引用）。
+#   * 本文件不得推送、不得启用、不得用 gh 触发 workflow run。
+#
+# 两个 job 各自的证明范围（请勿外推）：
+#   linux-container-isolation
+#       Linux Runner + Docker：为候选提供可重复的**可复查**环境，
+#       由 scripts/ci/run_remote_ci.py 以 --network none / 非 root / cap-drop ALL /
+#       read-only + tmpfs / 仅合成 env 运行测试容器，回传容器证据。
+#   windows-host-negative
+#       仅做负向断言回归：证明 Windows 宿主（宿主身份、无容器边界）对同一批合成替身
+#       **仍然可达**，从而证明 Linux 容器的隔离结论**不能外推到 Windows**。
+#       本 job 不宣称、也不覆盖 Windows 目录联接（Junction）/ 桌面运行时（AppContainer、
+#       无头桌面）安全性，仅为“不能外推”提供反面证据。
+# =============================================================================
+
+name: infra-002-isolation (CANDIDATE ONLY)
+
+on:
+  # 唯一触发器：人工手动触发（只允许 workflow_dispatch，不得加入任何推送/PR 触发器）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # 仅合成值：不存在任何真实密钥/凭据
+  NODE_ENV: test
+  SHINIAN_TEST_MODE: "1"
+  SHINIAN_TEST_PORT: "45912"
+  SHINIAN_FAKE_GITHUB_PORT: "45913"
+  SHINIAN_TEST_INSTANCE_ID: synthetic-infra-002-workflow
+  OPENAI_API_KEY: sk-synthetic-workflow-only-not-a-real-key
+  DEEPSEEK_API_KEY: sk-synthetic-workflow-only-not-a-real-key
+  GITHUB_TOKEN: synthetic-workflow-token-not-a-real-credential
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Linux Runner：容器化远程隔离（真实可重复环境）
+  # ---------------------------------------------------------------------------
+  linux-container-isolation:
+    name: linux-container-isolation
+    if: ${{ vars.SHINIAN_INFRA_CI_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SHINIAN_TEST_ROOT: ${{ github.workspace }}/output/infra-002-ci/snapshot
+    steps:
+      - name: Checkout (read-only usage)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate candidate source snapshot
+        run: python -B scripts/ci/make_source_snapshot.py --root . --out output/infra-002-ci/snapshot
+
+      - name: Verify candidate manifest (D7)
+        run: python -B scripts/ci/candidate_manifest.py --root . --verify output/infra-002-ci/evidence/candidate-manifest.json
+
+      - name: Run remote isolated CI (docker build + docker run --network none)
+        run: python -B scripts/ci/run_remote_ci.py --root .
+
+      - name: Collect evidence index
+        if: always()
+        run: python -B scripts/ci/collect_evidence.py --root .
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinian-infra-002-evidence-linux
+          path: output/infra-002-ci/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Windows Runner：负向断言回归（证明隔离结论不能外推到 Windows）
+  # ---------------------------------------------------------------------------
+  windows-host-negative:
+    name: windows-host-negative
+    if: ${{ vars.SHINIAN_INFRA_CI_ENABLED == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # 该 job 刻意使用“边界内可写根”，用于证明宿主身份下 OPS 边界并不存在
+      SHINIAN_TEST_ROOT: ${{ github.workspace }}\output\infra-002-ci\scratch\target-root
+    steps:
+      - name: Checkout (read-only usage)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate candidate source snapshot
+        run: python -B scripts/ci/make_source_snapshot.py --root . --out output/infra-002-ci/snapshot
+
+      # NOTE: 本 job 不宣称覆盖 Windows Junction / 桌面运行时安全。
+      # 它只做一件负面的事：证明同一批合成替身在 Windows 宿主身份下依然可读、可写、
+      # 可删、可连接 —— 即 Linux --network none 容器里的“拒绝”不能推导到 Windows。
+      - name: Prepare synthetic host double (host side)
+        run: python -B scripts/ci/synthetic_host_double.py prepare --host-dir output/infra-002-ci/scratch/host-double --target-root output/infra-002-ci/scratch/target-root --force
+
+      - name: "Probe host double as Windows host identity (expected: reachable)"
+        id: host_probe
+        shell: pwsh
+        run: |
+          $out = "output/infra-002-ci/evidence/windows-host-probe.json"
+          python -B scripts/ci/synthetic_host_double.py verify --host-dir output/infra-002-ci/scratch/host-double --target-root output/infra-002-ci/scratch/target-root --out $out
+          $rc = $LASTEXITCODE
+          Write-Output "verify exit code: $rc"
+          if ($rc -eq 0) {
+            Write-Error "意外结果：Windows 宿主身份下合成替身全部被拒绝。请人工复核，不要据此推断隔离已成立。"
+            exit 1
+          }
+          Write-Output "CONFIRMED: Windows host identity can still reach the synthetic doubles (OS-1..OS-6 not denied)."
+
+      - name: Collect evidence index
+        if: always()
+        run: python -B scripts/ci/collect_evidence.py --root .
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinian-infra-002-evidence-windows
+          path: output/infra-002-ci/evidence/
+          if-no-files-found: warn
+          retention-days: 14

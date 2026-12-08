@@ -21,6 +21,7 @@ import sys
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -31,14 +32,30 @@ if hasattr(sys.stderr, "reconfigure"):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import Checker, Client
+from test_isolation import (
+    TestIsolationError,
+    build_helper_service_env,
+    generate_instance_id,
+    is_port_in_use,
+    require_inherited_isolated_context,
+    resolve_requested_port,
+    terminate_owned_process_tree,
+    verify_helper_service_ready,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    _ISO_CTX = require_inherited_isolated_context(repo_root=ROOT)
+except TestIsolationError as _iso_err:
+    print(str(_iso_err), file=sys.stderr)
+    raise SystemExit(3)
+
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3100").rstrip("/")
-GH_PORT = int(os.environ.get("SHINIAN_FAKE_GITHUB_PORT", "3510"))
-GH_BASE = f"http://127.0.0.1:{GH_PORT}"
-MODEL_PORT = int(os.environ.get("SHINIAN_FAKE_PORT", "3501"))
-MODEL_BASE = f"http://127.0.0.1:{MODEL_PORT}"
-TEST_DB = os.environ.get("SHINIAN_TEST_DB") or os.path.join(ROOT, "db", "test.sqlite")
+GH_PORT = 0
+GH_BASE = ""
+MODEL_PORT = 0
+MODEL_BASE = ""
+TEST_DB = _ISO_CTX.tenant_db
 
 client = Client(base=BASE)
 c = Checker()
@@ -49,63 +66,105 @@ model_proc = None
 
 # ---------------------------------------------------------------- 进程与工具
 def port_open(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.3)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+    return is_port_in_use("127.0.0.1", port)
 
 
-def wait_health(base: str, service: str, timeout: float = 5.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(f"{base}/__health", timeout=1) as res:
-                data = json.loads(res.read().decode())
-                if data.get("service") == service:
-                    return True
-        except Exception:
-            time.sleep(0.2)
-    return False
+def _resolve_gh_port() -> int:
+    if os.environ.get("SHINIAN_FAKE_GITHUB_PORT"):
+        return resolve_requested_port("SHINIAN_FAKE_GITHUB_PORT", host="127.0.0.1")
+    api_base = os.environ.get("SHINIAN_GITHUB_API_BASE", "").strip()
+    if api_base:
+        parsed = urllib.parse.urlparse(api_base)
+        if parsed.port:
+            return resolve_requested_port(
+                "SHINIAN_FAKE_GITHUB_PORT",
+                host="127.0.0.1",
+                source_env={"SHINIAN_FAKE_GITHUB_PORT": str(parsed.port)},
+            )
+    return resolve_requested_port("SHINIAN_FAKE_GITHUB_PORT", host="127.0.0.1")
 
 
 def start_servers():
-    global gh_proc, model_proc
-    if not port_open(GH_PORT):
+    global gh_proc, model_proc, GH_PORT, GH_BASE, MODEL_PORT, MODEL_BASE
+    GH_PORT = _resolve_gh_port()
+    GH_BASE = f"http://127.0.0.1:{GH_PORT}"
+    MODEL_PORT = resolve_requested_port(
+        "SHINIAN_FAKE_PORT",
+        host="127.0.0.1",
+        forbidden_ports={GH_PORT},
+    )
+    MODEL_BASE = f"http://127.0.0.1:{MODEL_PORT}"
+
+    gh_instance_id = generate_instance_id()
+    model_instance_id = generate_instance_id()
+    gh_env = build_helper_service_env(
+        _ISO_CTX,
+        port=GH_PORT,
+        instance_id=gh_instance_id,
+        state_subdir="fake-github",
+        repo_root=ROOT,
+    )
+    model_env = build_helper_service_env(
+        _ISO_CTX,
+        port=MODEL_PORT,
+        instance_id=model_instance_id,
+        state_subdir="fake-model",
+        repo_root=ROOT,
+    )
+    try:
         gh_proc = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "scripts", "fake_github_server.py")],
             cwd=ROOT,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env=gh_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    if not port_open(MODEL_PORT):
         model_proc = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "scripts", "fake_model_server.py")],
             cwd=ROOT,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env=model_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    assert wait_health(GH_BASE, "shinian-fake-github"), "fake github 未启动"
-    assert wait_health(MODEL_BASE, "shinian-fake-model"), "fake model 未启动"
+        verify_helper_service_ready(
+            gh_proc,
+            host="127.0.0.1",
+            port=GH_PORT,
+            expected_service="shinian-fake-github",
+            expected_instance_id=gh_instance_id,
+            timeout=15.0,
+        )
+        verify_helper_service_ready(
+            model_proc,
+            host="127.0.0.1",
+            port=MODEL_PORT,
+            expected_service="shinian-fake-model",
+            expected_instance_id=model_instance_id,
+            timeout=15.0,
+        )
+    except Exception:
+        stop_servers()
+        raise
 
 
 def stop_servers():
+    global gh_proc, model_proc
     for proc in (gh_proc, model_proc):
-        if proc:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        if proc is not None:
+            terminate_owned_process_tree(proc, timeout=8.0)
+    gh_proc = None
+    model_proc = None
 
 
 def gh_requests():
-    with urllib.request.urlopen(f"{GH_BASE}/__requests", timeout=5) as res:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"{GH_BASE}/__requests", timeout=5) as res:
         return json.loads(res.read().decode())["requests"]
 
 
 def model_last():
-    with urllib.request.urlopen(f"{MODEL_BASE}/__last", timeout=5) as res:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"{MODEL_BASE}/__last", timeout=5) as res:
         return json.loads(res.read().decode())["request"]
 
 

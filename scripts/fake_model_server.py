@@ -1,18 +1,21 @@
 """拾念 SHINIAN · 本地假模型服务（仅测试用）
 
-标准库实现，监听 127.0.0.1:3501：
+标准库实现，默认监听 127.0.0.1:3501（支持 SHINIAN_FAKE_PORT=0 由系统分配空闲端口）：
 - POST /v1/chat/completions  按请求 JSON 的 model 字段返回不同场景
-- GET  /__health             健康检查
+- GET  /__health             健康检查（含 service/port/instanceId/pid）
 - GET  /__last               读取最后一次请求（method/path/headers/body）
+- GET  /__last-suggestion    读取最后一次关键词建议请求（仅内存，或写入经校验的隔离状态目录）
 
-约定见 docs/ai-api-contract.md §9。不得打印请求正文或任何密钥。
+约定见 docs/ai-api-contract.md §9。不得打印请求正文或任何密钥，绝不向源码目录写入文件。
 """
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
@@ -21,13 +24,206 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCENARIOS_PATH = os.path.join(ROOT, "scripts", "ai_scenarios.json")
 SERVICE = "shinian-fake-model"
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_WIN_DRIVE_REL_RE = re.compile(r"^[A-Za-z]:(?![\\/])")
+
+
+def _init_instance_id() -> str:
+    raw = (os.environ.get("SHINIAN_FAKE_INSTANCE_ID") or "").strip()
+    return raw if raw else f"fake-model-{uuid.uuid4().hex}"
+
+
 _lock = threading.Lock()
 _last_request = None
 _suggest_request_count = 0
 _last_suggestion = None
-# 用于区分多个假模型进程写同一个落盘文件；测试不能假设 count 跨进程连续。
-_SERVER_ID = f"fake-{os.getpid()}-{time.time_ns()}"
-SUGGEST_LAST_PATH = os.path.join(ROOT, "output", "fake-suggest-last.json")
+# 实例身份标识：优先读取 SHINIAN_FAKE_INSTANCE_ID，否则生成随机 UUID；_SERVER_ID 与 _INSTANCE_ID 保持一致。
+_INSTANCE_ID = _init_instance_id()
+_SERVER_ID = _INSTANCE_ID
+_ACTUAL_PORT = PORT
+_SUGGEST_LAST_PATH = None
+
+
+def _strip_win_long_prefix(target: str) -> str:
+    if os.name == "nt" and target.startswith("\\\\?\\") and not target.startswith("\\\\?\\UNC\\"):
+        return target[4:]
+    return target
+
+
+def _normalize_for_compare(target: str) -> str:
+    resolved = _strip_win_long_prefix(os.path.abspath(target))
+    drive, tail = os.path.splitdrive(resolved)
+    root = drive + os.sep if os.name == "nt" else os.sep
+    trimmed = resolved if resolved == root or tail in ("", os.sep, "/") else resolved.rstrip("\\/")
+    return trimmed.lower() if os.name == "nt" else trimmed
+
+
+def _is_inside_path(parent: str, child: str) -> bool:
+    p = _normalize_for_compare(parent)
+    c = _normalize_for_compare(child)
+    if c == p:
+        return True
+    try:
+        rel = os.path.relpath(c, p)
+    except ValueError:
+        return False
+    return rel not in ("", "..") and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
+
+
+def _is_symlink_or_junction(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        if getattr(st, "st_reparse_tag", 0):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _assert_unambiguous_raw_path(label: str, raw: str) -> str:
+    if not isinstance(raw, str) or len(raw) == 0:
+        raise ValueError(f"[fake-model] 拒绝：{label} 缺失或为空。")
+    if _CONTROL_CHAR_RE.search(raw):
+        raise ValueError(f"[fake-model] 拒绝：{label} 包含非法控制字符。")
+    if raw != raw.strip():
+        raise ValueError(f"[fake-model] 拒绝：{label} 包含前后空白（{raw!r}）。")
+    lower = raw.lower()
+    if lower == ":memory:" or lower.startswith("file:"):
+        raise ValueError(f"[fake-model] 拒绝：{label} 不允许使用特殊伪路径（{raw!r}）。")
+    if os.name == "nt":
+        if _WIN_DRIVE_REL_RE.match(raw):
+            raise ValueError(f"[fake-model] 拒绝：{label} 包含驱动器相对路径（{raw!r}）。")
+        if raw.startswith("\\\\.\\") or raw.startswith("\\\\?\\"):
+            raise ValueError(f"[fake-model] 拒绝：{label} 不允许使用 Windows 设备前缀路径（{raw!r}）。")
+    for seg in re.split(r"[\\/]", raw):
+        if seg and seg != seg.strip():
+            raise ValueError(f"[fake-model] 拒绝：{label} 的路径段包含前后空白（{raw!r}）。")
+    return raw
+
+
+def _assert_no_link_in_existing_chain(label: str, target_path: str) -> None:
+    cur = os.path.abspath(target_path)
+    while True:
+        try:
+            os.lstat(cur)
+        except FileNotFoundError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+            continue
+        except OSError as exc:
+            raise ValueError(f"[fake-model] 拒绝：{label} 无法检查路径状态（{cur}，错误：{exc}）。") from exc
+        if _is_symlink_or_junction(cur):
+            raise ValueError(f"[fake-model] 拒绝：{label} 路径或祖先包含符号链接/目录联接（{cur}）。")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
+def _resolve_canonical_strict(label: str, raw_path: str) -> str:
+    checked = _assert_unambiguous_raw_path(label, raw_path)
+    absolute = os.path.abspath(checked)
+    _assert_no_link_in_existing_chain(label, absolute)
+    current = absolute
+    tail = []
+    while True:
+        try:
+            os.lstat(current)
+        except FileNotFoundError:
+            parent = os.path.dirname(current)
+            if parent == current:
+                raise ValueError(f"[fake-model] 拒绝：{label} 根目录或盘符不存在（{absolute}）。")
+            tail.insert(0, os.path.basename(current))
+            current = parent
+            continue
+        except OSError as exc:
+            raise ValueError(f"[fake-model] 拒绝：{label} 无法检查路径（{current}，错误：{exc}）。") from exc
+        try:
+            real_base = _strip_win_long_prefix(os.path.realpath(current, strict=True))
+            os.stat(real_base)
+        except OSError as exc:
+            raise ValueError(f"[fake-model] 拒绝：{label} 无法解析 realpath（{current}，错误：{exc}）。") from exc
+        if tail:
+            if not os.path.isdir(real_base):
+                raise ValueError(f"[fake-model] 拒绝：{label} 的已存在祖先不是目录（{real_base}）。")
+            canonical = os.path.normpath(os.path.join(real_base, *tail))
+        else:
+            canonical = os.path.normpath(real_base)
+        return _strip_win_long_prefix(os.path.abspath(canonical))
+
+
+def _repo_root_real() -> str:
+    try:
+        return _strip_win_long_prefix(os.path.realpath(ROOT, strict=True))
+    except OSError:
+        return _strip_win_long_prefix(os.path.abspath(ROOT))
+
+
+def _resolve_suggest_last_path(env=None) -> str | None:
+    """解析并严格校验 fake-suggest-last.json 的落盘位置；未配置隔离目录时返回 None（仅内存）。"""
+    src = os.environ if env is None else env
+    raw_state_dir = src.get("SHINIAN_FAKE_STATE_DIR")
+    raw_test_root = src.get("SHINIAN_TEST_ROOT")
+    if (raw_state_dir is None or raw_state_dir == "") and (raw_test_root is None or raw_test_root == ""):
+        return None
+
+    repo_real = _repo_root_real()
+    verified_test_root = None
+    if raw_test_root is not None and raw_test_root != "":
+        verified_test_root = _resolve_canonical_strict("SHINIAN_TEST_ROOT", raw_test_root)
+        if not os.path.isdir(verified_test_root):
+            raise ValueError(f"[fake-model] 拒绝：SHINIAN_TEST_ROOT 必须是已存在的目录（{verified_test_root}）。")
+        if os.path.dirname(verified_test_root) == verified_test_root:
+            raise ValueError(f"[fake-model] 拒绝：SHINIAN_TEST_ROOT 不能是文件系统根目录（{verified_test_root}）。")
+        if _is_inside_path(repo_real, verified_test_root):
+            raise ValueError(f"[fake-model] 拒绝：SHINIAN_TEST_ROOT 不得落在源码目录内（{verified_test_root}）。")
+
+    if raw_state_dir is not None and raw_state_dir != "":
+        state_dir = _resolve_canonical_strict("SHINIAN_FAKE_STATE_DIR", raw_state_dir)
+    else:
+        assert verified_test_root is not None
+        state_dir = _resolve_canonical_strict(
+            "SHINIAN_FAKE_STATE_DIR",
+            os.path.join(verified_test_root, "logs", "fake-model"),
+        )
+
+    if os.path.dirname(state_dir) == state_dir:
+        raise ValueError(f"[fake-model] 拒绝：SHINIAN_FAKE_STATE_DIR 不能是文件系统根目录（{state_dir}）。")
+    if _is_inside_path(repo_real, state_dir):
+        raise ValueError(f"[fake-model] 拒绝：SHINIAN_FAKE_STATE_DIR 不得落在源码目录内（{state_dir}）。")
+    if verified_test_root is not None and not _is_inside_path(verified_test_root, state_dir):
+        raise ValueError(
+            f"[fake-model] 拒绝：SHINIAN_FAKE_STATE_DIR（{state_dir}）必须落在 SHINIAN_TEST_ROOT（{verified_test_root}）内。"
+        )
+    if os.path.exists(state_dir) and not os.path.isdir(state_dir):
+        raise ValueError(f"[fake-model] 拒绝：SHINIAN_FAKE_STATE_DIR 指向非目录文件（{state_dir}）。")
+
+    target_file = _resolve_canonical_strict(
+        "fake-suggest-last.json",
+        os.path.join(state_dir, "fake-suggest-last.json"),
+    )
+    if _is_inside_path(repo_real, target_file):
+        raise ValueError(f"[fake-model] 拒绝：状态文件路径不得落在源码目录内（{target_file}）。")
+    if not _is_inside_path(state_dir, target_file):
+        raise ValueError(f"[fake-model] 拒绝：状态文件路径越出 SHINIAN_FAKE_STATE_DIR（{target_file}）。")
+    if verified_test_root is not None and not _is_inside_path(verified_test_root, target_file):
+        raise ValueError(f"[fake-model] 拒绝：状态文件路径越出 SHINIAN_TEST_ROOT（{target_file}）。")
+    if os.path.exists(target_file) and os.path.isdir(target_file):
+        raise ValueError(f"[fake-model] 拒绝：状态文件路径指向目录（{target_file}）。")
+    return target_file
 
 
 def _now_ms() -> int:
@@ -569,6 +765,7 @@ def _write_suggest_last(record: dict, model: str) -> None:
         snapshot = {
             "count": _suggest_request_count,
             "serverId": _SERVER_ID,
+            "instanceId": _INSTANCE_ID,
             "model": model,
             "receivedAt": record.get("receivedAt"),
             "request": {
@@ -579,11 +776,23 @@ def _write_suggest_last(record: dict, model: str) -> None:
         }
         _last_suggestion = snapshot
     try:
-        os.makedirs(os.path.dirname(SUGGEST_LAST_PATH), exist_ok=True)
-        with open(SUGGEST_LAST_PATH, "w", encoding="utf-8") as fh:
+        target_path = _resolve_suggest_last_path()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return
+    if not target_path:
+        # 未配置隔离状态目录与测试根：仅保留在内存（经 GET /__last-suggestion 提供），绝不写源码目录
+        return
+    try:
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        # 建目录后二次复核，避免运行期替换为符号链接或目录联接
+        verified_path = _resolve_suggest_last_path()
+        if not verified_path:
+            return
+        with open(verified_path, "w", encoding="utf-8") as fh:
             json.dump(snapshot, fh, ensure_ascii=False)
-    except OSError:
-        # 输出目录不可写不影响模型响应；测试可通过 /__last 读取最后一次请求。
+    except (OSError, ValueError):
+        # 状态目录不可写不影响模型响应；测试可通过 /__last-suggestion 或 /__last 读取。
         pass
 
 
@@ -699,9 +908,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _actual_port(self) -> int:
+        try:
+            return int(self.server.server_address[1])
+        except Exception:
+            return _ACTUAL_PORT
+
     def do_GET(self):  # noqa: N802 - 标准库接口
         if self.path == "/__health":
-            self._send_json(200, {"ok": True, "service": SERVICE, "port": PORT})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": SERVICE,
+                    "port": self._actual_port(),
+                    "instanceId": _INSTANCE_ID,
+                    "pid": os.getpid(),
+                },
+            )
             return
         if self.path == "/__last-suggestion":
             with _lock:
@@ -750,7 +974,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if model == "fake-redirect":
             self.send_response(302)
-            self.send_header("Location", f"http://127.0.0.1:{PORT + 1}/v1/chat/completions")
+            self.send_header("Location", f"http://127.0.0.1:{self._actual_port() + 1}/v1/chat/completions")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -818,16 +1042,29 @@ class Handler(BaseHTTPRequestHandler):
 
 class FakeModelServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Windows 下 SO_REUSEADDR 允许与现有监听进程重复绑定同一端口，必须关闭以确保冲突时安全失败
+    allow_reuse_address = os.name != "nt"
 
 
 def main() -> int:
+    global _ACTUAL_PORT, _SUGGEST_LAST_PATH
+    try:
+        _SUGGEST_LAST_PATH = _resolve_suggest_last_path()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     try:
         server = FakeModelServer((HOST, PORT), Handler)
     except OSError as exc:
         print(f"fake model server 无法监听 {HOST}:{PORT}: {exc}", file=sys.stderr)
         return 2
-    print(f"fake model server listening on http://{HOST}:{PORT} (scenarios: {SCENARIOS_PATH})")
+    _ACTUAL_PORT = int(server.server_address[1])
+    state_desc = _SUGGEST_LAST_PATH if _SUGGEST_LAST_PATH else "<memory-only>"
+    print(
+        f"fake model server listening on http://{HOST}:{_ACTUAL_PORT} "
+        f"(instanceId={_INSTANCE_ID}, pid={os.getpid()}, state={state_desc}, scenarios={SCENARIOS_PATH})",
+        flush=True,
+    )
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
