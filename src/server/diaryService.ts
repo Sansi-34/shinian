@@ -325,6 +325,7 @@ function parseTimezoneOrThrow(raw: string | undefined): string {
  * 绝不信赖缓存文本；原记录删除后立即判定 exists = false。
  */
 export function inspectLiveSource(sourceRef: string): LiveSourceInfo {
+  if (typeof sourceRef !== 'string') return { exists: false };
   const colon = sourceRef.indexOf(':');
   if (colon <= 0) return { exists: false };
   const kind = sourceRef.slice(0, colon);
@@ -349,18 +350,18 @@ export function inspectLiveSource(sourceRef: string): LiveSourceInfo {
       const row = sqlite
         .prepare(`
           SELECT c.id, c.raw_text AS rawText, c.revision AS capRevision,
-                 e.title AS expTitle, e.revision AS expRevision
+                 e.title AS expTitle
           FROM captures c
           LEFT JOIN experience_notes e ON e.capture_id = c.id
           WHERE c.id = ?
         `)
         .get(id) as
-        | { id: string; rawText: string; capRevision: number; expTitle: string | null; expRevision: number | null }
+        | { id: string; rawText: string; capRevision: number; expTitle: string | null }
         | undefined;
       if (!row) return { exists: false };
       return {
         exists: true,
-        revision: row.expRevision ?? row.capRevision ?? null,
+        revision: row.capRevision ?? null,
         title: row.expTitle?.trim() || firstLine(row.rawText, '经验笔记'),
         excerpt: trimExcerpt(row.rawText),
         href: `/experience/${row.id}`,
@@ -579,9 +580,17 @@ function scrubAndHydrateDiary(row: DiaryRow, liveCache = new Map<string, LiveSou
   const revisions: DailyDiaryRevisionSnapshot[] = [];
   const revisionUpdates: Array<{ id: string; sourcesJson: string }> = [];
   for (const rr of revisionRows) {
-    const rawSources = parseJsonSafe<DiarySourceRef[]>(rr.sources_json, []);
+    const rawSources = parseJsonSafe<unknown[]>(rr.sources_json, []);
     let revChanged = false;
-    const nextRevSources = rawSources.map((s) => {
+    const validSources: DiarySourceRef[] = [];
+    for (const item of rawSources) {
+      if (!item || typeof item !== 'object' || typeof (item as { sourceRef?: unknown }).sourceRef !== 'string') {
+        revChanged = true;
+        continue;
+      }
+      validSources.push(item as DiarySourceRef);
+    }
+    const nextRevSources = validSources.map((s) => {
       const { next, changed } = reconcileSourceRefServer(s, liveCache);
       if (changed) revChanged = true;
       return next;

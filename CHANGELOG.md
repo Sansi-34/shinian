@@ -11,7 +11,7 @@
 - **成长日记完整数据库闭环（`GROWTH-DIARY-001`）**
   - 新增租户库迁移 `drizzle/migrations/0028_growth_diaries.sql`，落地日记主表、不可变修订快照表、来源关联表及 8 个 `AFTER DELETE` 删除清洗触发器（原记录硬删除后即时置空所有历史与草稿摘录，防止隐私复活）。
   - 新增 `src/server/diaryService.ts` 与 10 条 `/api/diaries/*` 接口，支持行乐观锁、幂等重放、老 `localStorage` 日记无感幂等迁入、全量导出对接，以及带显式 P0-01 授权的每日 AI 草稿通道（绝不覆写正式正文）。
-  - 新增专项测试 `tests/diary001/diaryService.test.ts`（9/9 通过）。
+  - 新增专项测试 `tests/diary001/diaryService.test.ts`（10/10 通过，覆盖全部 9 类业务来源实时核验）。
 - **打包态内置停机灾备与一键恢复引擎（`desktop/offlineBackup.ts`）**
   - 开发态与打包版共用内置纯 Node 停机灾备引擎，彻底移除打包态 `packaged-unavailable` 能力缺口。
   - 主进程新增 `withStoppedCoreForMaintenance()` 编排：串行互斥 → 保持 Vault 排他锁不释放 → 停止 Core 并核验可信退出回执 → 检查无非空 WAL → 流式备份 `vault.json`、`control.sqlite`、`tenant.sqlite` 与全量 `.shinian/attachments/**` 并生成逐文件 SHA-256 与聚合摘要清单 → 重启 Core 并自动重连窗口。
@@ -51,6 +51,6 @@
   - 将桌面图标迁入受 Git 跟踪的 `build-resources/icon.ico` 与 `build-resources/icon.png`；打包配置剔除开发期 `tsx`/`esbuild` 依赖减小包体。
   - 在生产构建中用 `import.meta.env.DEV` 隔离内部组件预览路由 `/kit` 与 `/prototype/co-planning`。
   - 更新 `ci/source-snapshot-whitelist.json` 与 `scripts/ci/candidate_manifest.py`，纳入 `desktop/**`、`tests/**`、`build-resources/**`、`tsconfig.core.json`、`electron-builder.yml`、`CHANGELOG.md`、`LICENSE`，并严格排除 `desktop/dist/**` 与 `release/**`。
-  - 补齐根目录标准 MIT `LICENSE` 与 GitHub Actions 自动质量门禁工作流 `.github/workflows/ci.yml`（Linux + Windows 双平台自动执行 `typecheck:all`、340 项 `test:unit`、`build:release-candidate` 与白名单自检），并新增 `package.json` 统一脚本 `npm run test:unit`。
+  - 补齐根目录标准 MIT `LICENSE` 与 GitHub Actions 自动质量门禁工作流 `.github/workflows/ci.yml`（Linux + Windows 双平台自动执行 `typecheck:all`、341 项 `test:unit`、`build:release-candidate` 与白名单自检），并新增 `package.json` 统一脚本 `npm run test:unit`。
   - 修复 `package.json` 历史描述乱码，并为含中文的 PowerShell 验收脚本补齐 UTF-8 BOM，全仓文本文件编码复扫 0 乱码。
   - 同步对齐 `docs/DESKTOP-003-CONTRACT.md`、`src/core/runtimeConfig.ts`、`src/core/networkPolicy.ts`、`desktop/coreRunner.ts`、`docs/RELEASE-SMOKE-CHECKLIST.md` 与 `README.md` 中的安全、导出与联网口径。

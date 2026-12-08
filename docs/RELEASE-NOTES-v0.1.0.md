@@ -13,8 +13,8 @@
 
 | 安装包 | 适用场景 | 大小 | SHA-256 |
 | :--- | :--- | :---: | :--- |
-| **`Shinian-0.1.0-win-x64-setup.exe`** | 推荐：NSIS 向导安装，支持自选目录，数据默认随安装目录收纳（`<安装目录>\data` 与 `app-data`），免 Node.js 环境 | 137.11 MB | `17401d8d460b90d962416664691bd15e32907a63b11c8ec6966c3d808ea076fd` |
-| **`Shinian-0.1.0-win-x64-portable.exe`** | 免安装便携版，数据自动写入程序同级目录，即用即走 | 124.59 MB | `1d6cca254655804c9d4aa6efd82ed71b730209e6a3be4fd0c5aadce4ed5bb63a` |
+| **`Shinian-0.1.0-win-x64-setup.exe`** | 推荐：NSIS 向导安装，支持自选目录，数据默认随安装目录收纳（`<安装目录>\data` 与 `app-data`），免 Node.js 环境 | 137.11 MB | `04f5a1e65d58925bccb505832558b4379bab1442c9b91521faf549c6edffa862` |
+| **`Shinian-0.1.0-win-x64-portable.exe`** | 免安装便携版，数据自动写入程序同级目录，即用即走 | 124.59 MB | `687d1dc08fc970a6c6900d93a3c32327c61a1d9fa569cc91199ba0caad0a315a` |
 | **`SHA256SUMS.txt`** | 完整 SHA-256 校验文件 | — | 下载后可用 `Get-FileHash -Algorithm SHA256 <文件>` 比对 |
 
 > **⚠️ 首次运行提示（如实披露）**：当前 `v0.1.0` 为社区开源预览构建，尚未采购商业代码签名证书。Windows SmartScreen 首次启动可能弹出「未知发布者」提示；核对上述 SHA-256 一致后，点击「更多信息 → 仍要运行」即可。
@@ -75,7 +75,7 @@
 ## ✅ 自动化验收基线 / Verification
 
 - `npm run typecheck:all` (Client + Desktop + Core): **0 errors**
-- `npm run test:unit`: **340 / 340 passed** (`memory001` 192 + `boot003d` 132 + `diary001` 9 + `stage4` 7)
+- `npm run test:unit`: **341 / 341 passed** (`memory001` 192 + `boot003d` 132 + `diary001` 10 + `stage4` 7)
 - `npm run build:release-candidate` + `verifyCoreBuild`: **83 Core ESM modules verified (`badSpecifiers: 0`)**
 - 真机安装验收清单请参考：[docs/RELEASE-SMOKE-CHECKLIST.md](https://github.com/Sansi-34/shinian/blob/v0.1.0/docs/RELEASE-SMOKE-CHECKLIST.md)
 - 完整变更历史请参考：[CHANGELOG.md](https://github.com/Sansi-34/shinian/blob/v0.1.0/CHANGELOG.md)

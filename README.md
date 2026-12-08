@@ -133,13 +133,13 @@ LICENSE           MIT 开源许可证
 # 三端严格类型检查
 npm run typecheck:all
 
-# 一键运行全部 340 项单元与安全门禁测试（含以下 4 套）
+# 一键运行全部 341 项单元与安全门禁测试（含以下 4 套）
 npm run test:unit
 
 # 或分套件运行：
 npm run test:memory001  # P0-01 出站安全、调用点零豁免覆盖与记忆生命周期（192 项）
 npm run test:boot003d   # 桌面核心生命周期、锁所有权、受控迁移、停机灾备与恢复密钥（132 项）
-npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器与 AI 草稿门禁（9 项）
+npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器、全 9 类来源核验与 AI 草稿门禁（10 项）
 npm run test:stage4     # 全库 Markdown Vault 导出、防泄露/防复活与可清除体验样本（7 项）
 
 # 候选源码全量构建与 Core ESM/指纹自检

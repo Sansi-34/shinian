@@ -391,6 +391,28 @@ export function installSampleSeed(rawTimezone?: string): SampleSeedInstallResult
             threeHoursAgo,
             threeHoursAgo,
           );
+          const sampleRevisionSources = [
+            {
+              sourceRef: 'attempt:sample_v1_att_1',
+              sourceRevision: 1,
+              epistemicKind: 'fact',
+              excerptSnapshot: '25 分钟内跑通了第一版骨架，且之后自然续写了 40 分钟。',
+              sourceStatus: 'active',
+              title: '【示例实践】计时 25 分钟只写最小可运行草稿',
+              href: '/attempt/sample_v1_att_1',
+              currentRevision: 1,
+            },
+            {
+              sourceRef: 'experience:sample_v1_cap_exp_1',
+              sourceRevision: 1,
+              epistemicKind: 'fact',
+              excerptSnapshot: '当面临高启动阻力任务时，把首个 25 分钟目标降级为只写最小草稿。',
+              sourceStatus: 'active',
+              title: '用“25 分钟最小草稿”绕开启动拖延',
+              href: '/experience/sample_v1_cap_exp_1',
+              currentRevision: 1,
+            },
+          ];
           sqlite.prepare(
             `INSERT OR IGNORE INTO growth_diary_revisions (
               id, diary_id, revision, origin, body_markdown, user_reflection,
@@ -401,7 +423,7 @@ export function installSampleSeed(rawTimezone?: string): SampleSeedInstallResult
             'sample_v1_diary_1',
             diaryBody,
             reflection,
-            JSON.stringify(['attempt:sample_v1_att_1', 'experience:sample_v1_cap_exp_1']),
+            JSON.stringify(sampleRevisionSources),
             '体验样本初始确认版本',
             threeHoursAgo,
           );

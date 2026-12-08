@@ -538,3 +538,53 @@ test('D09 列表分页与全量文本导出包含成长日记且绝不泄露已�
     assert.equal(s.excerptSnapshot, null);
   }
 }));
+
+test('D10 全 9 类来源实时核验回归（防止 experience 等表列名漂移导致 /api/diaries 500）', () => withDb(() => {
+  const now = Date.now();
+  sqlite.prepare(`INSERT INTO captures (id, kind, raw_text, revision, created_at, updated_at) VALUES (?, 'thought', ?, 1, ?, ?)`).run('cap-d10', '全源回归念头', now, now);
+  sqlite.prepare(`INSERT INTO captures (id, kind, raw_text, revision, created_at, updated_at) VALUES (?, 'experience', ?, 2, ?, ?)`).run('exp-d10', '全源回归经验正文', now, now);
+  sqlite.prepare(`INSERT INTO experience_notes (capture_id, title, origin_kind, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?)`).run('exp-d10', '全源回归经验标题', now, now);
+  sqlite.prepare(`INSERT INTO attempts (id, capture_id, step, state, result_text, revision, created_at, updated_at) VALUES (?, ?, ?, 'done', ?, 1, ?, ?)`).run('att-d10', 'cap-d10', '全源回归实践', '实践观察', now, now);
+  sqlite.prepare(`INSERT INTO topics (id, title, exploring_question, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)`).run('top-d10', '全源回归主题', '验证什么问题？', now, now);
+  sqlite.prepare(`INSERT INTO plans (id, topic_id, revision, status, created_at, updated_at) VALUES (?, ?, 1, 'active', ?, ?)`).run('plan-d10', 'top-d10', now, now);
+  sqlite.prepare(`INSERT INTO plan_versions (plan_id, revision, content_json, status, topic_id, created_at) VALUES (?, 1, ?, 'active', ?, ?)`).run('plan-d10', JSON.stringify({ title: '全源回归计划', goal: '计划目标', steps: [] }), 'top-d10', now);
+  sqlite.prepare(`INSERT INTO resources (id, title, description, resource_type, extraction_status, revision, created_at, updated_at) VALUES (?, ?, ?, 'text', 'completed', 1, ?, ?)`).run('res-d10', '全源回归资料', '资料摘要', now, now);
+  sqlite.prepare(`INSERT INTO memories (id, kind, title, content, status, scope, verification_status, source_type, source_ref, enabled, revision, created_at, updated_at) VALUES (?, 'preference', ?, ?, 'active', 'global', 'user_confirmed', 'user', 'capture:cap-d10', 1, 1, ?, ?)`).run('mem-d10', '偏好', '全源回归记忆', now, now);
+  sqlite.prepare(`INSERT INTO schedule_blocks (id, attempt_id, title, starts_at, ends_at, timezone, note, status, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Asia/Shanghai', ?, 'active', 1, ?, ?)`).run('sch-d10', 'att-d10', '全源回归日程', now, now + 1800_000, '日程备注', now, now);
+  sqlite.prepare(`INSERT INTO stage_reviews (id, status, range_from, range_to, timezone, range_preset, created_at, updated_at) VALUES (?, 'done', ?, ?, 'Asia/Shanghai', '7d', ?, ?)`).run('rev-d10', now - 86400_000, now, now, now);
+
+  const refs = [
+    'capture:cap-d10',
+    'experience:exp-d10',
+    'attempt:att-d10',
+    'topic:top-d10',
+    'plan:plan-d10',
+    'resource:res-d10',
+    'memory:mem-d10',
+    'schedule:sch-d10',
+    'review:rev-d10',
+  ];
+
+  for (const ref of refs) {
+    const live = diaryMod.inspectLiveSource(ref);
+    assert.equal(live.exists, true, `inspectLiveSource(${ref}) 应命中真实记录`);
+    assert.ok(live.title.length > 0, `inspectLiveSource(${ref}) 应返回非空标题`);
+  }
+
+  const confirmed = confirmDailyDiary('2026-12-09', {
+    bodyMarkdown: '绑定全部 9 类业务来源的成长日记。',
+    timezone: 'Asia/Shanghai',
+    sources: refs.map((sourceRef) => ({ sourceRef, epistemicKind: 'fact' as const })),
+  });
+  assert.equal(confirmed.sources.length, 9);
+  for (const s of confirmed.sources) {
+    assert.equal(s.sourceStatus, 'active', `来源 ${s.sourceRef} 应为 active`);
+  }
+
+  // 模拟 /api/diaries 与 /api/diaries/:dateKey 完整水合路径
+  const fetched = getDailyDiary('2026-12-09');
+  assert.ok(fetched);
+  assert.equal(fetched.sources.length, 9);
+  const listed = listDiaries({ scopeType: 'daily', limit: 50 });
+  assert.ok(listed.items.some((d) => d.dateKey === '2026-12-09'));
+}));

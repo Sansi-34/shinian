@@ -117,6 +117,15 @@ test('S02 installSampleSeed 幂等写入完整链路样本，且长期记忆样�
     assert.equal(mem.enabled, 0);
     assert.equal(mem.verification_status, 'unverified');
 
+    // 核实安装样本后成长日记 API 列表与详情可正常水合（含 experience: 来源，零 500）
+    const listedDiaries = diaryMod.listDiaries({ scopeType: 'daily', limit: 100 });
+    assert.ok(listedDiaries.items.length >= 1, '应通过 listDiaries 正常读取样本成长日记');
+    const sampleDiary = listedDiaries.items.find((d) => d.id === 'sample_v1_diary_1');
+    assert.ok(sampleDiary, '样本成长日记必须出现在 listDiaries 结果中');
+    assert.ok(sampleDiary.sources.some((s) => s.sourceRef === 'experience:sample_v1_cap_exp_1' && s.sourceStatus === 'active'));
+    const fetchedSampleDiary = diaryMod.getDailyDiary(sampleDiary.dateKey);
+    assert.ok(fetchedSampleDiary && fetchedSampleDiary.id === 'sample_v1_diary_1');
+
     // 再次调用必须完全幂等
     const second = installSampleSeed('Asia/Shanghai');
     assert.equal(second.alreadyInstalled, true);
