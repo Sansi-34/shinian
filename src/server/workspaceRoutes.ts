@@ -17,6 +17,7 @@ import * as workspaceSettings from './workspaceSettings';
 import * as conversations from './conversationService';
 import * as conversationTurn from './conversationTurn';
 import * as diaries from './diaryService';
+import * as sampleSeed from './sampleSeedService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -1096,6 +1097,49 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       ? diaries.diaryDeleteInput.parse(req.body)
       : undefined,
   ));
+
+  // ---------- 新手体验样本（可一键加载、可一键精确清除，绝不碰用户真实记录） ----------
+  const sampleSeedStatusSchema = z.object({
+    version: z.literal('v1'),
+    installed: z.boolean(),
+    counts: z.object({
+      topics: z.number().int().min(0),
+      thoughts: z.number().int().min(0),
+      experiences: z.number().int().min(0),
+      attempts: z.number().int().min(0),
+      diaries: z.number().int().min(0),
+      memories: z.number().int().min(0),
+      plans: z.number().int().min(0),
+      schedules: z.number().int().min(0),
+    }),
+    totalRecords: z.number().int().min(0),
+  });
+
+  bind('GET', '/api/workspace/sample-seed', 'Inspect whether onboarding sample records are installed', {
+    result: sampleSeedStatusSchema,
+  }, () => sampleSeed.getSampleSeedStatus());
+
+  bind('POST', '/api/workspace/sample-seed', 'Install idempotent onboarding sample records', {
+    body: sampleSeed.sampleSeedInstallBody,
+    result: z.object({
+      alreadyInstalled: z.boolean(),
+      insertedCount: z.number().int().min(0),
+      status: sampleSeedStatusSchema,
+    }),
+  }, (req) => {
+    const parsed = req.body && typeof req.body === 'object' && Object.keys(req.body as Record<string, unknown>).length > 0
+      ? sampleSeed.sampleSeedInstallBody.parse(req.body)
+      : undefined;
+    return sampleSeed.installSampleSeed(parsed?.timezone);
+  });
+
+  bind('DELETE', '/api/workspace/sample-seed', 'Permanently delete only onboarding sample records without touching user data', {
+    result: z.object({
+      cleared: z.literal(true),
+      deletedCount: z.number().int().min(0),
+      status: sampleSeedStatusSchema,
+    }),
+  }, () => sampleSeed.clearSampleSeed());
 
   const sessionSuccess = z.object({ ok: z.literal(true), accountId: z.string(), username: z.string() });
   const json = (type: z.ZodType) => ({ 'application/json': { schema: jsonSchema(type) } });

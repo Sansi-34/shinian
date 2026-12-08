@@ -70,7 +70,8 @@
     "clean:outputs": "node desktop/tools/cleanCoreOut.mjs --all",
     "build:release-candidate": "npm run clean:outputs && npm run build:core && npm run build && tsc -p desktop/tsconfig.json && node desktop/tools/verifyCoreBuild.mjs --out dist/core",
     "test:boot003d": "node --import tsx --experimental-test-module-mocks --test tests/boot003d/*.test.ts",
-    "test:diary": "node --import tsx --test tests/diary001/*.test.ts"
+    "test:diary": "node --import tsx --test tests/diary001/*.test.ts",
+    "test:stage4": "node --import tsx --test tests/stage4/*.test.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.90",

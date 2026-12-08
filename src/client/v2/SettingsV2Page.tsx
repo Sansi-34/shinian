@@ -272,8 +272,27 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
 
   // 全量文本导出 & 原生 PDF 选择探测
   const [exportingJson, setExportingJson] = useState(false);
+  const [exportingMarkdown, setExportingMarkdown] = useState(false);
   const [pickedPdf, setPickedPdf] = useState<PdfFilePick | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const [sampleStatus, setSampleStatus] = useState<Awaited<ReturnType<typeof api.getSampleSeedStatus>> | null>(null);
+  const [sampleBusy, setSampleBusy] = useState<'install' | 'clear' | null>(null);
+
+  useEffect(() => {
+    if (activeSection !== 'workspace') return;
+    let alive = true;
+    void api
+      .getSampleSeedStatus()
+      .then((res) => {
+        if (alive) setSampleStatus(res);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeSection]);
 
   useEffect(() => {
     if (activeSection !== 'ai') return;
@@ -513,6 +532,32 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
     }
   }
 
+  async function handleExportMarkdownVault() {
+    if (exportingMarkdown) return;
+    setExportingMarkdown(true);
+    try {
+      const { blob, filename, fileCount } = await api.exportMarkdownVault();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pushNotice(
+        'ok',
+        fileCount !== null
+          ? `已导出全库 Markdown Vault（共 ${fileCount} 个文件）：${filename}`
+          : `已导出全库 Markdown Vault：${filename}`
+      );
+    } catch (err) {
+      pushNotice('error', errText(err, '导出全库 Markdown Vault 失败。'));
+    } finally {
+      setExportingMarkdown(false);
+    }
+  }
+
   async function handlePickDesktopPdf() {
     setPdfNotice(null);
     const res = await pickPdfFileDesktop();
@@ -667,6 +712,59 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 </div>
               </>
             )}
+
+            <div className={styles.card}>
+              <div className={styles.rowBetween}>
+                <h2>新手体验样本（随时可一键清除）</h2>
+                <Pill kind={sampleStatus?.installed ? 'active' : 'idle'}>
+                  {sampleStatus?.installed ? `已装载 ${sampleStatus.totalRecords} 条样本` : '未装载'}
+                </Pill>
+              </div>
+              <p className={styles.note}>
+                体验样本完整串联了「主题 → 念头 → 实践 → 经验 → 成长日记 → 计划日程 → 待确认记忆候选」，全程本地写入且不调用模型。清除时严格按样本 ID 精确删除，绝不影响你自己写下的任何记录。
+              </p>
+              <div className={styles.actions}>
+                {!sampleStatus?.installed ? (
+                  <Button
+                    variant="primary"
+                    disabled={sampleBusy !== null}
+                    onClick={() => {
+                      if (sampleBusy) return;
+                      setSampleBusy('install');
+                      void api
+                        .installSampleSeed(tz)
+                        .then((res) => {
+                          setSampleStatus(res.status);
+                          pushNotice('ok', `已加载 ${res.status.totalRecords} 条成长体验样本，欢迎去首页、成长日记或知识大脑体验。`);
+                        })
+                        .catch((err) => pushNotice('error', errText(err, '加载体验样本失败。')))
+                        .finally(() => setSampleBusy(null));
+                    }}
+                  >
+                    {sampleBusy === 'install' ? '正在装载…' : '加载成长体验样本'}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    disabled={sampleBusy !== null}
+                    onClick={() => {
+                      if (sampleBusy) return;
+                      setSampleBusy('clear');
+                      void api
+                        .clearSampleSeed()
+                        .then((res) => {
+                          setSampleStatus(res.status);
+                          pushNotice('ok', `已彻底清除 ${res.deletedCount} 条体验样本记录，你的真实数据完好保留。`);
+                        })
+                        .catch((err) => pushNotice('error', errText(err, '清除体验样本失败。')))
+                        .finally(() => setSampleBusy(null));
+                    }}
+                  >
+                    {sampleBusy === 'clear' ? '正在清除…' : '一键彻底清除体验样本'}
+                  </Button>
+                )}
+              </div>
+            </div>
           </section>
         )}
 
@@ -1198,7 +1296,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
             <div className={styles.card}>
               <h2>导出开放格式</h2>
               <div className={styles.actions}>
-                <Button variant="primary" disabled={exportingJson} onClick={() => void handleExportJson()}>
+                <Button variant="primary" disabled={exportingMarkdown} onClick={() => void handleExportMarkdownVault()}>
+                  {exportingMarkdown ? '打包 Markdown 中…' : '导出全库 Markdown Vault (ZIP)'}
+                </Button>
+                <Button variant="ghost" disabled={exportingJson} onClick={() => void handleExportJson()}>
                   {exportingJson ? '导出中…' : '导出全量文本记录 (JSON)'}
                 </Button>
                 <Link to="/topics" className={styles.linkBtn}>
@@ -1206,7 +1307,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 </Link>
               </div>
               <p className={styles.note}>
-                说明：JSON 导出仅包含文本记录快照（不含 PDF 附件原件与主密钥），不替代停机完整灾备。全库 Markdown Vault 批量导出将在后续版本开放。
+                说明：全库 Markdown Vault 导出为标准 UTF-8 文件夹树（含念头、实践、经验、主题双链、成长日记、长期记忆、计划、日程、资料索引与伙伴对话，可直接用 Obsidian / Typora / VS Code 打开）；两种开放格式导出均不含 PDF 附件原件、主密钥与凭据，不替代「停机完整灾备」。
               </p>
             </div>
 

@@ -1398,6 +1398,107 @@ export const api = {
     return { blob, filename: match?.[1] ?? `shinian-export-${exportStamp()}.json` };
   },
 
+  async exportMarkdownVault(): Promise<{ blob: Blob; filename: string; fileCount: number | null }> {
+    if (STANDALONE_MODE) {
+      throw new ApiError(409, {
+        error: 'standalone_unsupported',
+        message: '线上体验版暂不支持全库 Markdown ZIP 导出，请在桌面版或本地服务使用。',
+      });
+    }
+    const res = await fetch(`${API_BASE}/export/markdown-vault`, {
+      method: 'GET',
+      headers: { Accept: 'application/zip' },
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiError(res.status, body);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    const rawCount = res.headers.get('X-Shinian-Export-Files');
+    const parsedCount = rawCount ? Number(rawCount) : NaN;
+    return {
+      blob,
+      filename: match?.[1] ?? `shinian-markdown-vault-${exportStamp()}.zip`,
+      fileCount: Number.isFinite(parsedCount) ? parsedCount : null,
+    };
+  },
+
+  async getSampleSeedStatus(): Promise<{
+    version: 'v1';
+    installed: boolean;
+    counts: {
+      topics: number;
+      thoughts: number;
+      experiences: number;
+      attempts: number;
+      diaries: number;
+      memories: number;
+      plans: number;
+      schedules: number;
+    };
+    totalRecords: number;
+  }> {
+    if (STANDALONE_MODE) {
+      return {
+        version: 'v1',
+        installed: false,
+        counts: { topics: 0, thoughts: 0, experiences: 0, attempts: 0, diaries: 0, memories: 0, plans: 0, schedules: 0 },
+        totalRecords: 0,
+      };
+    }
+    return request('/workspace/sample-seed');
+  },
+
+  async installSampleSeed(timezone?: string): Promise<{
+    alreadyInstalled: boolean;
+    insertedCount: number;
+    status: {
+      version: 'v1';
+      installed: boolean;
+      counts: {
+        topics: number;
+        thoughts: number;
+        experiences: number;
+        attempts: number;
+        diaries: number;
+        memories: number;
+        plans: number;
+        schedules: number;
+      };
+      totalRecords: number;
+    };
+  }> {
+    return request('/workspace/sample-seed', {
+      method: 'POST',
+      body: JSON.stringify(timezone ? { timezone } : {}),
+    });
+  },
+
+  async clearSampleSeed(): Promise<{
+    cleared: true;
+    deletedCount: number;
+    status: {
+      version: 'v1';
+      installed: boolean;
+      counts: {
+        topics: number;
+        thoughts: number;
+        experiences: number;
+        attempts: number;
+        diaries: number;
+        memories: number;
+        plans: number;
+        schedules: number;
+      };
+      totalRecords: number;
+    };
+  }> {
+    return request('/workspace/sample-seed', { method: 'DELETE' });
+  },
+
   // 搜索
   async search(q: string) {
     return request<{

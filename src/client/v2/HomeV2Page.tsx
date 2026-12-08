@@ -66,6 +66,7 @@ import V2Shell from './V2Shell';
 import { useDesktop } from './desktop/DesktopContext';
 import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import TodayContextPanel from './home/TodayContextPanel';
+import OnboardingGuideCard from './home/OnboardingGuideCard';
 import {
   archiveVaultConversation,
   cancelPersistedTurn,
@@ -5315,6 +5316,15 @@ export default function HomeV2Page() {
               </p>
             )}
             <div className={styles.composerOuter}>{composerNode}</div>
+            <OnboardingGuideCard
+              isEmptyWorkspace={captures.length === 0}
+              timezone={timezone}
+              onMutated={loadSidebar}
+              onStartCapture={() => {
+                setMode('capture');
+                window.setTimeout(() => textareaRef.current?.focus(), 20);
+              }}
+            />
           </div>
         ) : (
           <>

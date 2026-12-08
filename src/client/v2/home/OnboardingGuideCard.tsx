@@ -1,0 +1,174 @@
+/**
+ * src/client/v2/home/OnboardingGuideCard.tsx
+ * 新手首次进入三步引导 + 可一键彻底清除的成长体验样本（绝不静默向空库写假数据）。
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import api from '../../api';
+import Button from '../ui/Button';
+import Pill from '../ui/Pill';
+import styles from './OnboardingGuideCard.module.css';
+
+const DISMISS_KEY = 'shinian.onboarding.guide.dismissed.v1';
+
+type SampleStatus = Awaited<ReturnType<typeof api.getSampleSeedStatus>>;
+
+function readDismissed(): boolean {
+  try {
+    return localStorage.getItem(DISMISS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export interface OnboardingGuideCardProps {
+  /** 当前工作空间是否为空（无任何念头记录） */
+  readonly isEmptyWorkspace: boolean;
+  /** 当前展示时区 */
+  readonly timezone: string;
+  /** 安装或清除样本后回调，用于刷新首页与侧栏数据 */
+  readonly onMutated: () => Promise<void> | void;
+  /** 可选：点选“直接写第一条念头”时的聚焦回调 */
+  readonly onStartCapture?: () => void;
+}
+
+export default function OnboardingGuideCard({
+  isEmptyWorkspace,
+  timezone,
+  onMutated,
+  onStartCapture,
+}: OnboardingGuideCardProps) {
+  const [status, setStatus] = useState<SampleStatus | null>(null);
+  const [dismissed, setDismissed] = useState<boolean>(readDismissed);
+  const [busy, setBusy] = useState<'install' | 'clear' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const next = await api.getSampleSeedStatus();
+      setStatus(next);
+    } catch {
+      // 未登录或独立演示版时静默跳过
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    try {
+      localStorage.setItem(DISMISS_KEY, '1');
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleInstall = async () => {
+    if (busy) return;
+    setBusy('install');
+    setError(null);
+    try {
+      const res = await api.installSampleSeed(timezone);
+      setStatus(res.status);
+      await onMutated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载体验样本失败，请稍后重试。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleClear = async () => {
+    if (busy) return;
+    setBusy('clear');
+    setError(null);
+    try {
+      const res = await api.clearSampleSeed();
+      setStatus(res.status);
+      await onMutated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除体验样本失败，请稍后重试。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // 已加载体验样本：展示清晰可控的体验导航与一键清除栏
+  if (status?.installed) {
+    return (
+      <section className={styles.banner} data-testid="home-sample-seed-banner" aria-label="体验样本状态">
+        <div className={styles.bannerTop}>
+          <p className={styles.bannerText}>
+            <Pill kind="active">体验样本已加载</Pill>{' '}
+            当前包含 {status.totalRecords} 条示例记录（主题 {status.counts.topics} · 念头 {status.counts.thoughts} · 实践{' '}
+            {status.counts.attempts} · 经验 {status.counts.experiences} · 日记 {status.counts.diaries} · 待确认记忆{' '}
+            {status.counts.memories}），<strong>一键清除绝不影响你自己写的任何记录</strong>。
+          </p>
+          <Button variant="ghost" disabled={busy !== null} onClick={() => void handleClear()}>
+            {busy === 'clear' ? '正在清除…' : '一键彻底清除样本'}
+          </Button>
+        </div>
+        <div className={styles.quickLinks}>
+          <span>推荐逛一圈：</span>
+          <Link to="/topics">主题与聚焦 →</Link>
+          <Link to="/diary">成长日记 →</Link>
+          <Link to="/graph">知识大脑星图 →</Link>
+          <Link to="/memories">确认记忆候选 →</Link>
+          <Link to="/plans">计划与日程 →</Link>
+        </div>
+        {error && <p className={styles.errorText}>{error}</p>}
+      </section>
+    );
+  }
+
+  // 非空工作空间或用户已主动关闭引导：完全隐身不打扰
+  if (!isEmptyWorkspace || dismissed) return null;
+
+  return (
+    <section className={styles.card} data-testid="home-onboarding-guide" aria-label="拾念三步上手引导">
+      <div className={styles.header}>
+        <h2 className={styles.title}>初次见面：3 步体验拾念的 Local-first 成长闭环</h2>
+        <button type="button" className={styles.dismissBtn} onClick={handleDismiss}>
+          不再显示
+        </button>
+      </div>
+
+      <div className={styles.steps}>
+        <div className={styles.stepItem}>
+          <span className={styles.stepNum}>STEP 01</span>
+          <span className={styles.stepTitle}>随手记下真实念头</span>
+          <span className={styles.stepDesc}>不必套模板、无需分类，上方切到「直记念头」或直接输入即可纯离线落库。</span>
+        </div>
+        <div className={styles.stepItem}>
+          <span className={styles.stepNum}>STEP 02</span>
+          <span className={styles.stepTitle}>试一步，留下观察</span>
+          <span className={styles.stepDesc}>把想法拆成 10–25 分钟小实验，手动记下真实结果——未完成绝不误判为失败。</span>
+        </div>
+        <div className={styles.stepItem}>
+          <span className={styles.stepNum}>STEP 03</span>
+          <span className={styles.stepTitle}>沉淀经验与成长日记</span>
+          <span className={styles.stepDesc}>按主题串联脉络、写下可追溯修订日记；随时导出全库 Markdown，数据完全归你。</span>
+        </div>
+      </div>
+
+      <div className={styles.footer}>
+        <p className={styles.hint}>
+          想先直观看看完整联结效果？可加载一套本地体验样本（随时一键彻底清空，不调用任何模型）。
+        </p>
+        <div className={styles.actions}>
+          <Button variant="primary" disabled={busy !== null} onClick={() => void handleInstall()}>
+            {busy === 'install' ? '正在装载体验样本…' : '加载可清除的成长体验样本'}
+          </Button>
+          {onStartCapture && (
+            <Button variant="ghost" disabled={busy !== null} onClick={onStartCapture}>
+              直接写我的第一条念头
+            </Button>
+          )}
+        </div>
+      </div>
+      {error && <p className={styles.errorText}>{error}</p>}
+    </section>
+  );
+}

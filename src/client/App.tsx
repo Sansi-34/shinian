@@ -1,40 +1,11 @@
-// 拾念 SHINIAN - 应用主组件（桌面 / Web 兼容双模式路由 + 会话）
+// 拾念 SHINIAN - 应用主组件（桌面 / Web 兼容双模式路由 + 会话 + 路由级按需拆包）
 // - 桌面模式（isDesktopRuntime() === true）：遵循 DESKTOP-001BC 契约 §5.3 提案 A/B，
 //   不强制跳转 /login，接入 /workspace 工作空间管理与统一桌面工作栏/命令面板；
-// - Web 模式：保持原有 /login 强制守卫与完整路由零回归。
-import { useEffect, useState } from 'react';
+// - Web 模式：保持原有 /login 强制守卫与完整路由零回归；
+// - 性能：全部页面路由按需懒加载（含 Cytoscape 知识网络、设置页、成长日记与旧版兼容页），
+//   显著降低冷启动首屏脚本解析体积。
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
-import LoginPage from './pages/LoginPage';
-import SettingsAiPage from './pages/SettingsAiPage';
-import ActivityPage from './pages/ActivityPage';
-import ReviewPage from './pages/ReviewPage';
-import ReviewDetailPage from './pages/ReviewDetailPage';
-import NextActionPage from './pages/NextActionPage';
-import ResearchPage from './pages/ResearchPage';
-import ExperienceDetailPage from './pages/ExperienceDetailPage';
-import HomeV2Page from './v2/HomeV2Page';
-import SearchV2Page from './v2/SearchV2Page';
-import TopicsV2Page from './v2/TopicsV2Page';
-import ExperiencesV2Page from './v2/ExperiencesV2Page';
-import ScheduleV2Page from './v2/ScheduleV2Page';
-import ResearchV2Page from './v2/ResearchV2Page';
-import ExploreV2DetailPage from './v2/ExploreV2DetailPage';
-import CaptureV2Page from './v2/CaptureV2Page';
-import AttemptV2Page from './v2/AttemptV2Page';
-import KitPage from './v2/KitPage';
-import CoPlanningPrototypePage from './v2/prototype/CoPlanningPrototypePage';
-import AskV2Page from './v2/AskV2Page';
-import AskV2DetailPage from './v2/AskV2DetailPage';
-import TopicV2Page from './v2/TopicV2Page';
-import PlansV2Page from './v2/PlansV2Page';
-import PlanV2Page from './v2/PlanV2Page';
-import GraphV2Page from './v2/GraphV2Page';
-import MemoriesV2Page from './v2/MemoriesV2Page';
-import ResourcesV2Page from './v2/ResourcesV2Page';
-import ResourceV2DetailPage from './v2/ResourceV2DetailPage';
-import WorkspaceV2Page from './v2/WorkspaceV2Page';
-import GrowthDiaryV2Page from './v2/GrowthDiaryV2Page';
-import SettingsV2Page from './v2/SettingsV2Page';
 import DesktopTopbar from './v2/desktop/DesktopTopbar';
 import CommandPalette from './v2/desktop/CommandPalette';
 import { DesktopProvider } from './v2/desktop/DesktopContext';
@@ -45,6 +16,54 @@ import './v2/tokens.css';
 import './v2/legacy-cosmos.css';
 import api from './api';
 import { isDesktopRuntime } from './desktop/bridge';
+
+// ---- V2 正式页面（路由级懒加载） ----
+const HomeV2Page = lazy(() => import('./v2/HomeV2Page'));
+const SearchV2Page = lazy(() => import('./v2/SearchV2Page'));
+const TopicsV2Page = lazy(() => import('./v2/TopicsV2Page'));
+const TopicV2Page = lazy(() => import('./v2/TopicV2Page'));
+const PlansV2Page = lazy(() => import('./v2/PlansV2Page'));
+const PlanV2Page = lazy(() => import('./v2/PlanV2Page'));
+const ExperiencesV2Page = lazy(() => import('./v2/ExperiencesV2Page'));
+const ScheduleV2Page = lazy(() => import('./v2/ScheduleV2Page'));
+const ResearchV2Page = lazy(() => import('./v2/ResearchV2Page'));
+const ExploreV2DetailPage = lazy(() => import('./v2/ExploreV2DetailPage'));
+const MemoriesV2Page = lazy(() => import('./v2/MemoriesV2Page'));
+const ResourcesV2Page = lazy(() => import('./v2/ResourcesV2Page'));
+const ResourceV2DetailPage = lazy(() => import('./v2/ResourceV2DetailPage'));
+const CaptureV2Page = lazy(() => import('./v2/CaptureV2Page'));
+const AttemptV2Page = lazy(() => import('./v2/AttemptV2Page'));
+const AskV2Page = lazy(() => import('./v2/AskV2Page'));
+const AskV2DetailPage = lazy(() => import('./v2/AskV2DetailPage'));
+const GraphV2Page = lazy(() => import('./v2/GraphV2Page'));
+const WorkspaceV2Page = lazy(() => import('./v2/WorkspaceV2Page'));
+const GrowthDiaryV2Page = lazy(() => import('./v2/GrowthDiaryV2Page'));
+const SettingsV2Page = lazy(() => import('./v2/SettingsV2Page'));
+
+// ---- 旧版兼容与二级页（按需加载） ----
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const SettingsAiPage = lazy(() => import('./pages/SettingsAiPage'));
+const ActivityPage = lazy(() => import('./pages/ActivityPage'));
+const ReviewPage = lazy(() => import('./pages/ReviewPage'));
+const ReviewDetailPage = lazy(() => import('./pages/ReviewDetailPage'));
+const NextActionPage = lazy(() => import('./pages/NextActionPage'));
+const ResearchPage = lazy(() => import('./pages/ResearchPage'));
+const ExperienceDetailPage = lazy(() => import('./pages/ExperienceDetailPage'));
+
+// ---- 仅开发期可见的内部组件预览（生产构建自动 tree-shake 剔除） ----
+const KitPage = import.meta.env.DEV ? lazy(() => import('./v2/KitPage')) : null;
+const CoPlanningPrototypePage = import.meta.env.DEV
+  ? lazy(() => import('./v2/prototype/CoPlanningPrototypePage'))
+  : null;
+
+function RouteFallback() {
+  return (
+    <div className="app-loading" role="status" aria-live="polite">
+      <span className="spinner" aria-hidden="true" />
+      <span>正在打开视图…</span>
+    </div>
+  );
+}
 
 function KeepQueryRedirect({ to }: { to: string }) {
   const location = useLocation();
@@ -151,57 +170,59 @@ function Shell() {
       {!isLogin && <CommandPalette />}
 
       <main className="app-main">
-        <Routes>
-          {/* ---------- V2 / 桌面正式路径 ---------- */}
-          <Route path="/" element={<HomeV2Page />} />
-          <Route path="/search" element={<SearchV2Page />} />
-          <Route path="/topics" element={<TopicsV2Page />} />
-          <Route path="/plans" element={<PlansV2Page />} />
-          <Route path="/plans/:planId" element={<PlanV2Page />} />
-          <Route path="/experiences" element={<ExperiencesV2Page />} />
-          <Route path="/schedule" element={<ScheduleV2Page />} />
-          <Route path="/research" element={<ResearchV2Page />} />
-          <Route path="/research/explore/:exploreId" element={<ExploreV2DetailPage />} />
-          <Route path="/memories" element={<MemoriesV2Page />} />
-          <Route path="/resources" element={<ResourcesV2Page />} />
-          <Route path="/resource/:resourceId" element={<ResourceV2DetailPage />} />
-          <Route path="/resources/:resourceId" element={<ResourceRedirect />} />
-          <Route path="/capture/:captureId" element={<CaptureV2Page />} />
-          <Route path="/attempt/:attemptId" element={<AttemptV2Page />} />
-          <Route path="/workspace" element={<WorkspaceV2Page />} />
-          <Route path="/diary" element={<GrowthDiaryV2Page />} />
-          <Route path="/settings" element={<SettingsV2Page />} />
-          <Route path="/settings/ai" element={<SettingsV2Page defaultSection="ai" />} />
-          <Route path="/settings/legacy" element={<SettingsAiPage />} />
-          {import.meta.env.DEV && <Route path="/kit" element={<KitPage />} />}
-          {import.meta.env.DEV && (
-            <Route path="/prototype/co-planning" element={<CoPlanningPrototypePage />} />
-          )}
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            {/* ---------- V2 / 桌面正式路径 ---------- */}
+            <Route path="/" element={<HomeV2Page />} />
+            <Route path="/search" element={<SearchV2Page />} />
+            <Route path="/topics" element={<TopicsV2Page />} />
+            <Route path="/plans" element={<PlansV2Page />} />
+            <Route path="/plans/:planId" element={<PlanV2Page />} />
+            <Route path="/experiences" element={<ExperiencesV2Page />} />
+            <Route path="/schedule" element={<ScheduleV2Page />} />
+            <Route path="/research" element={<ResearchV2Page />} />
+            <Route path="/research/explore/:exploreId" element={<ExploreV2DetailPage />} />
+            <Route path="/memories" element={<MemoriesV2Page />} />
+            <Route path="/resources" element={<ResourcesV2Page />} />
+            <Route path="/resource/:resourceId" element={<ResourceV2DetailPage />} />
+            <Route path="/resources/:resourceId" element={<ResourceRedirect />} />
+            <Route path="/capture/:captureId" element={<CaptureV2Page />} />
+            <Route path="/attempt/:attemptId" element={<AttemptV2Page />} />
+            <Route path="/workspace" element={<WorkspaceV2Page />} />
+            <Route path="/diary" element={<GrowthDiaryV2Page />} />
+            <Route path="/settings" element={<SettingsV2Page />} />
+            <Route path="/settings/ai" element={<SettingsV2Page defaultSection="ai" />} />
+            <Route path="/settings/legacy" element={<SettingsAiPage />} />
+            {import.meta.env.DEV && KitPage && <Route path="/kit" element={<KitPage />} />}
+            {import.meta.env.DEV && CoPlanningPrototypePage && (
+              <Route path="/prototype/co-planning" element={<CoPlanningPrototypePage />} />
+            )}
 
-          {/* ---------- 二级详情与兼容页面（共享桌面顶栏与左侧导航） ---------- */}
-          <Route path="/topics/:topicId" element={<TopicV2Page />} />
-          <Route path="/experience/:id" element={<ExperienceDetailPage />} />
-          <Route path="/research/:researchId" element={<ResearchPage />} />
-          <Route path="/next-action/:nextActionId" element={<NextActionPage />} />
-          <Route path="/activity" element={<ActivityPage />} />
-          <Route path="/review" element={<ReviewPage />} />
-          <Route path="/review/:reviewId" element={<ReviewDetailPage />} />
-          <Route path="/ask" element={<AskV2Page />} />
-          <Route path="/ask/:queryId" element={<AskV2DetailPage />} />
-          <Route path="/graph" element={<GraphV2Page />} />
-          <Route path="/login" element={<LoginPage onLogin={setUsername} />} />
+            {/* ---------- 二级详情与兼容页面（共享桌面顶栏与左侧导航） ---------- */}
+            <Route path="/topics/:topicId" element={<TopicV2Page />} />
+            <Route path="/experience/:id" element={<ExperienceDetailPage />} />
+            <Route path="/research/:researchId" element={<ResearchPage />} />
+            <Route path="/next-action/:nextActionId" element={<NextActionPage />} />
+            <Route path="/activity" element={<ActivityPage />} />
+            <Route path="/review" element={<ReviewPage />} />
+            <Route path="/review/:reviewId" element={<ReviewDetailPage />} />
+            <Route path="/ask" element={<AskV2Page />} />
+            <Route path="/ask/:queryId" element={<AskV2DetailPage />} />
+            <Route path="/graph" element={<GraphV2Page />} />
+            <Route path="/login" element={<LoginPage onLogin={setUsername} />} />
 
-          {/* ---------- 未匹配与老书签兼容 ---------- */}
-          <Route path="*" element={<Navigate to="/" replace />} />
-          <Route path="/v2" element={<Navigate to="/" replace />} />
-          <Route path="/v2/search" element={<KeepQueryRedirect to="/search" />} />
-          <Route path="/v2/topics" element={<KeepQueryRedirect to="/topics" />} />
-          <Route path="/v2/experiences" element={<KeepQueryRedirect to="/experiences" />} />
-          <Route path="/v2/schedule" element={<KeepQueryRedirect to="/schedule" />} />
-          <Route path="/v2/research" element={<KeepQueryRedirect to="/research" />} />
-          <Route path="/v2/capture/:captureId" element={<CaptureRedirect />} />
-          <Route path="/v2/attempt/:attemptId" element={<AttemptRedirect />} />
-        </Routes>
+            {/* ---------- 未匹配与老书签兼容 ---------- */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="/v2" element={<Navigate to="/" replace />} />
+            <Route path="/v2/search" element={<KeepQueryRedirect to="/search" />} />
+            <Route path="/v2/topics" element={<KeepQueryRedirect to="/topics" />} />
+            <Route path="/v2/experiences" element={<KeepQueryRedirect to="/experiences" />} />
+            <Route path="/v2/schedule" element={<KeepQueryRedirect to="/schedule" />} />
+            <Route path="/v2/research" element={<KeepQueryRedirect to="/research" />} />
+            <Route path="/v2/capture/:captureId" element={<CaptureRedirect />} />
+            <Route path="/v2/attempt/:attemptId" element={<AttemptRedirect />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   );

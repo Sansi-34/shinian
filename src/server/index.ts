@@ -46,6 +46,10 @@ import { practiceView } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
 import { registerExperienceDraftRoutes } from './experienceDraftService';
 import { getWorkspaceExportRows } from './workspaceExport';
+import {
+  generateMarkdownVaultExport,
+  MarkdownVaultExportError,
+} from './markdownVaultExport';
 import { cancelAllTurns, recoverInterruptedTurns } from './conversationService';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
@@ -1518,6 +1522,26 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
   } catch (err) {
     req.log.error({ err }, 'export failed');
     return reply.code(500).send({ error: '导出失败，请稍后重试' });
+  }
+});
+
+fastify.get('/api/export/markdown-vault', { preHandler: requireAuth }, async (req, reply) => {
+  try {
+    const result = generateMarkdownVaultExport();
+    return reply
+      .header('Content-Type', 'application/zip')
+      .header('Content-Disposition', `attachment; filename="${result.filename}"`)
+      .header('Cache-Control', 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('X-Shinian-Export-Files', String(result.fileCount))
+      .header('Content-Length', String(result.zip.length))
+      .send(result.zip);
+  } catch (err) {
+    if (err instanceof MarkdownVaultExportError) {
+      return reply.code(err.status).send({ error: err.code, message: err.message });
+    }
+    req.log.error({ err }, 'markdown vault export failed');
+    return reply.code(500).send({ error: 'markdown_vault_export_failed', message: '全库 Markdown 导出失败，请稍后重试。' });
   }
 });
 
