@@ -1,0 +1,42 @@
+# 更新日志（CHANGELOG）
+
+本文件记录「拾念 SHINIAN」从早期 Web 原型演进至 Local-first 桌面版 v0.1.0 发行候选的关键工程里程碑。所有能力条目均与实际代码及自动化测试验收口径对齐。
+
+---
+
+## [0.1.0] - 2026-12-08（桌面端 Local-first 发行候选）
+
+### 新增功能
+
+- **成长日记完整数据库闭环（`GROWTH-DIARY-001`）**
+  - 新增租户库迁移 `drizzle/migrations/0028_growth_diaries.sql`，落地日记主表、不可变修订快照表、来源关联表及 8 个 `AFTER DELETE` 删除清洗触发器（原记录硬删除后即时置空所有历史与草稿摘录，防止隐私复活）。
+  - 新增 `src/server/diaryService.ts` 与 10 条 `/api/diaries/*` 接口，支持行乐观锁、幂等重放、老 `localStorage` 日记无感幂等迁入、全量导出对接，以及带显式 P0-01 授权的每日 AI 草稿通道（绝不覆写正式正文）。
+  - 新增专项测试 `tests/diary001/diaryService.test.ts`（9/9 通过）。
+- **打包态内置停机灾备与一键恢复引擎（`desktop/offlineBackup.ts`）**
+  - 开发态与打包版共用内置纯 Node 停机灾备引擎，彻底移除打包态 `packaged-unavailable` 能力缺口。
+  - 主进程新增 `withStoppedCoreForMaintenance()` 编排：串行互斥 → 保持 Vault 排他锁不释放 → 停止 Core 并核验可信退出回执 → 检查无非空 WAL → 流式备份 `vault.json`、`control.sqlite`、`tenant.sqlite` 与全量 `.shinian/attachments/**` 并生成逐文件 SHA-256 与聚合摘要清单 → 重启 Core 并自动重连窗口。
+  - 停机恢复前强制全量逐文件 SHA-256 验包、强制生成 `pre-restore-*` 安全回滚点、失败自动回滚。
+- **恢复密钥（Recovery Key）加密导出与换机导入向导（`desktop/recoveryKey.ts`）**
+  - 以真实 `scrypt`（`N=32768, r=8, p=1`）+ `AES-256-GCM`（`vaultId` AAD 绑定）+ `mk1:` 指纹常量时间二次比对替换原显式桩，补齐 6×4 无歧义高熵口令生成器与弱口令/弱化 KDF 参数防御。
+  - 打通 `shinian:backup:list`、`shinian:backup:restore`、`shinian:recovery:export`、`shinian:recovery:import` 4 条严格 Zod 校验 IPC 通道与「设置 → 备份与恢复」完整图形向导（含换机导入模式）。
+  - 新增专项测试 `tests/boot003d/offlineBackupAndRecovery.test.ts`（15/15 通过）。
+- **老 Vault 受控增量迁移与免向导开箱即用启动**
+  - 在保持默认拒绝静默迁移（`allowPendingMigrations: false`）的前提下，桌面主进程检测到新版本前向 SQL 迁移时自动触发 `desktop/migrationGate.ts` 留存 `pre-migration-*` SHA-256 快照后再放行受控增量升级。
+  - 移除首次启动强制工作空间选择向导，默认按一体式目录开箱即用；新增端到端测试 `tests/boot003d/controlledMigration.test.ts`（5/5 通过）。
+
+### 安全加固
+
+- **彻底收口 `P0-01 / MEMORY-002` 统一出站安全门禁**
+  - 为 `workspaceAi`（4 个非个人上下文子通道）、`askAi`、`reviewAi`、`researchService`、`researchEngine` 与 `askKeywordSuggestions` 共 9 个业务通道补齐显式 `grantForScene` + `ledgerFrom` + `declareOutbound`。
+  - 清空并冻结 `GRANTLESS_DECLARATION_ALLOWLIST = Object.freeze({})`，全仓 `src/server/**` 零 `grant: null`。
+  - 收紧 `outboundGuard.recheckGrantAtSend()`：未注入 `currentAuth` 或返回 `null` 时对含记忆载荷/声明或记忆授权请求执行 **fail-closed** 拒绝（`OUTBOUND_DENIED_MEMORY`）。
+  - 升级 `tests/memory001/callSiteCoverage.test.ts` 与 `tests/memory001/outboundAuth.test.ts`（192/192 通过），以静态与单测双门禁防止无授权通道回流。
+
+### 工程基线与修复
+
+- **桌面打包与工程卫生整理**
+  - 将桌面图标迁入受 Git 跟踪的 `build-resources/icon.ico` 与 `build-resources/icon.png`；打包配置剔除开发期 `tsx`/`esbuild` 依赖减小包体。
+  - 在生产构建中用 `import.meta.env.DEV` 隔离内部组件预览路由 `/kit` 与 `/prototype/co-planning`。
+  - 更新 `ci/source-snapshot-whitelist.json` 与 `scripts/ci/candidate_manifest.py`，纳入 `desktop/**`、`tests/**`、`build-resources/**`、`tsconfig.core.json`、`electron-builder.yml`、`CHANGELOG.md`，并严格排除 `desktop/dist/**` 与 `release/**`。
+  - 修复 `package.json` 历史描述乱码，并为含中文的 PowerShell 验收脚本补齐 UTF-8 BOM，全仓文本文件编码复扫 0 乱码。
+  - 同步对齐 `docs/DESKTOP-003-CONTRACT.md`、`src/core/runtimeConfig.ts`、`src/core/networkPolicy.ts`、`desktop/coreRunner.ts` 与 `README.md` 中的安全与联网口径。

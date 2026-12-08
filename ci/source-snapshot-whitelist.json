@@ -70,9 +70,10 @@
     {
       "id": "INC-08-readme",
       "include": [
-        "README.md"
+        "README.md",
+        "CHANGELOG.md"
       ],
-      "reason": "项目说明与运行方式，候选可读性所需，纯文本。"
+      "reason": "项目说明、运行方式与发版更新日志，候选可读性所需，纯文本。"
     },
     {
       "id": "INC-09-desktop",
