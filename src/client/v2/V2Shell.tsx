@@ -1,7 +1,10 @@
-// V2 外壳：图标栏 + 三栏骨架 + 底部状态栏 + 主题切换
-// 页面只提供三个插槽（左 / 中 / 右）与状态栏内容，其余都由这里负责。
+// V2 / 桌面统一工作空间外壳：
+// 顶部工作栏（40px）+ 可折叠左侧导航（228px / 56px）+ 三栏工作区（可选二级左栏 / 中央主区 / 可按需展开右侧上下文面板）+ 底部状态栏。
+// 完全保留既有 Props 接口向后兼容，所有 V2 页面零破坏平滑升级。
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
+import DesktopTopbar from './desktop/DesktopTopbar';
+import { useDesktop } from './desktop/DesktopContext';
 import Rail from './ui/Rail';
 import StatusBar from './ui/StatusBar';
 import CosmosBackdrop from './ui/CosmosBackdrop';
@@ -35,15 +38,18 @@ export default function V2Shell({
   statusRight?: ReactNode;
 }) {
   const [theme, changeTheme] = useV2Theme();
+  const { sidebarCollapsed, rightPanelOpen, toggleRightPanel, setShortcutsOpen, modKey, runtimeStatusTone } =
+    useDesktop();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // 路由变化自动收起移动端抽屉
+  const hasRight = right !== undefined;
+  const showRight = hasRight && rightPanelOpen;
+
   useEffect(() => {
     setDrawerOpen(false);
   }, [location.pathname, location.search]);
 
-  // Esc 关闭移动端抽屉
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -66,11 +72,23 @@ export default function V2Shell({
   }
 
   return (
-    <div className="v2-root" data-v2-theme={theme}>
+    <div
+      className="v2-root"
+      data-v2-theme={theme}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
+    >
+      <a href="#v2-main-content" className="v2-skipLink">
+        跳到主内容
+      </a>
       <CosmosBackdrop active={theme === 'dark'} />
+      <DesktopTopbar hasRightPanel={hasRight} />
       <Rail />
 
-      <div className={styles.shell}>
+      <div
+        className={`${styles.shell} ${
+          sidebarCollapsed ? styles.shellSidebarCollapsed : styles.shellSidebarExpanded
+        }`}
+      >
         {left !== undefined && (
           <div className={styles.mobileBar}>
             <button
@@ -135,12 +153,23 @@ export default function V2Shell({
           </nav>
         )}
 
-        <main className={styles.center}>{children}</main>
+        <main id="v2-main-content" tabIndex={-1} className={styles.center}>
+          {children}
+        </main>
 
-        {right !== undefined && (
-          <aside className={styles.right} aria-label={rightTitle ?? '侧栏'}>
+        {showRight && (
+          <aside className={styles.right} aria-label={rightTitle ?? '上下文面板'}>
             <div className={styles.colHead}>
-              <h1>{rightTitle}</h1>
+              <h1>{rightTitle ?? '上下文'}</h1>
+              <button
+                type="button"
+                className={styles.rightCloseBtn}
+                onClick={toggleRightPanel}
+                title={`收起右侧面板 (${modKey}+\\)`}
+                aria-label="收起右侧上下文面板"
+              >
+                ×
+              </button>
             </div>
             <div className={styles.rightBody}>{right}</div>
           </aside>
@@ -148,15 +177,24 @@ export default function V2Shell({
       </div>
 
       <StatusBar
+        tone={runtimeStatusTone}
         left={statusLeft}
         right={
           <>
             <button
               type="button"
               className={styles.themeBtn}
+              onClick={() => setShortcutsOpen(true)}
+              title="查看键盘快捷键 (?)"
+            >
+              快捷键 ?
+            </button>
+            <button
+              type="button"
+              className={styles.themeBtn}
               onClick={() => changeTheme(theme === 'dark' ? 'paper' : 'dark')}
             >
-              {theme === 'dark' ? '纸张主题' : '暗色主题'}
+              {theme === 'dark' ? '纸墨浅色' : '静夜深色'}
             </button>
             {statusRight}
           </>

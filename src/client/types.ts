@@ -162,6 +162,12 @@ export type AiModelsResponse = {
   note: string | null;
 };
 
+export type DiscoverAiModelsResponse = {
+  ok: true;
+  baseUrl: string;
+  models: Array<{ id: string; name?: string }>;
+};
+
 export type AssistDraftAttempt = {
   step: string;
   state: 'todo' | 'done';
@@ -175,6 +181,55 @@ export type AssistDraft = {
   autoOpen?: boolean;
 };
 
+export type HistoryProvenancePair = {
+  format: string;
+  userMessage: string;
+  reply: string;
+};
+
+export type AssistHistoryEntry = {
+  role: 'user' | 'assistant';
+  text: string;
+  /** 服务端签发的历史来源属性 HMAC 令牌（不可由前端伪造） */
+  provenance?: string;
+};
+
+export type AssistMemoryGate = {
+  global: boolean;
+  request: boolean;
+  scene: boolean;
+  allowed: boolean;
+  closed: string[];
+};
+
+export type AssistFailureDisclosure = {
+  channel: string;
+  stage: string;
+  sent: false;
+  memoryDerivedSent: false;
+  upstreamDelivery: 'not_attempted' | 'received' | 'unknown';
+  reasons: string[];
+};
+
+export type AssistOutboundReport = {
+  requestId?: string | null;
+  scene?: string;
+  allowMemory?: boolean;
+  memorySent?: boolean;
+  memoryDerivedSent?: boolean;
+  memoryGate?: AssistMemoryGate;
+  history?: {
+    received: number;
+    forwarded: number;
+    sources?: string[];
+    withheld?:
+      | number
+      | Array<{ index: number; role: 'user' | 'assistant'; source: string; reason: string }>;
+    withheldReasons?: string[];
+    reasons?: string[];
+  };
+};
+
 export type AssistCaptureResponse = {
   reply: string;
   draft: AssistDraft | null;
@@ -182,6 +237,14 @@ export type AssistCaptureResponse = {
   configName: string;
   usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
   durationMs: number;
+  outbound?: AssistOutboundReport;
+  provenance?: HistoryProvenancePair;
+  provenanceFormat?: string;
+};
+
+export type ServerMemorySettings = {
+  longTermMemoryEnabled: boolean;
+  source: 'server';
 };
 
 export type AiTestResult = {
@@ -399,6 +462,8 @@ export const AI_ERROR_LABEL: Record<string, string> = {
   redirect_blocked: '地址重定向被拒绝',
   invalid_url: '地址格式不支持',
   local_not_allowed: '本机地址未获允许',
+  desktop_offline_remote_blocked: '桌面离线模式已阻止外部出站',
+  network_level_not_granted: '当前联网级别未授权此外部请求',
   cancelled: '已取消',
   interrupted: '服务重启中断',
   ai_not_configured: '未配置',
@@ -1734,7 +1799,16 @@ export function askErrorText(code?: string | null, fallback?: string | null): st
 
 // ===== 知识网络（只读投影） =====
 
-export type GraphNodeType = 'capture' | 'experience' | 'attempt' | 'research' | 'review' | 'schedule';
+export type GraphNodeType =
+  | 'capture'
+  | 'experience'
+  | 'attempt'
+  | 'research'
+  | 'review'
+  | 'schedule'
+  | 'resource'
+  | 'topic'
+  | 'plan';
 
 export type GraphNode = {
   id: string;
@@ -1821,10 +1895,13 @@ export type GraphSearchResponse = {
 export const GRAPH_TYPE_LABEL: Record<GraphNodeType, string> = {
   capture: '念头',
   experience: '经验',
-  attempt: '尝试',
+  attempt: '实践',
+  resource: '资料',
   research: '研究',
   review: '回顾',
-  schedule: '安排',
+  schedule: '日程',
+  topic: '主题',
+  plan: '计划',
 };
 
 // ===== 念头关联（有方向的链接 + 反链） =====
@@ -2513,6 +2590,7 @@ export type WorkspacePage<T> = {
 
 export type PlanStatus = 'active' | 'paused' | 'completed' | 'abandoned';
 export type PlanDraftStatus = 'pending' | 'deferred' | 'accepted' | 'rejected' | 'expired';
+export type PlanStepStatus = 'open' | 'done' | 'skipped';
 
 export type PlanStep = {
   id: string;
@@ -2521,6 +2599,28 @@ export type PlanStep = {
   estimatedMinutes?: number;
   dependsOn?: string[];
   optional?: boolean;
+};
+
+export type PlanStepView = {
+  id: string;
+  title: string;
+  description: string | null;
+  estimatedMinutes: number | null;
+  dependsOn: string[];
+  optional: boolean;
+  position: number;
+  status: PlanStepStatus;
+  decidedAt: number | null;
+  decidedRevision: number | null;
+  decisionNote: string | null;
+  linkedAttemptId: string | null;
+  attempts: Array<{
+    id: string;
+    stepId: string;
+    state: string;
+    resultText: string | null;
+    createdAt: number;
+  }>;
 };
 
 export type PlanContent = {
@@ -2609,6 +2709,484 @@ export type CreatePracticeInput = {
   evidence?: PracticeEvidenceLink[];
 };
 
+export type WorkspaceAiReference = {
+  ref: string;
+  title: string;
+  excerpt: string;
+  revision: number;
+  href: string | null;
+  basis: 'record' | 'model_inference' | 'model_observation' | 'user_confirmed' | 'external';
+  sourceRef?: string;
+  section?: string;
+};
+
+export type WorkspaceAiRespondInput = {
+  mode: 'discuss' | 'explore' | 'recall' | 'review';
+  input: string;
+  topicId?: string;
+  planId?: string;
+  refs?: string[];
+  useMemory?: boolean;
+  history?: Array<{ role: 'user' | 'assistant'; text: string; provenance?: string }>;
+};
+
+export type OutboundWithheld = {
+  ref: string;
+  section: string;
+  reason: string;
+};
+
+export type ContextDisclosureCandidate = {
+  ref: string;
+  section: string;
+  status: 'sent' | 'dropped' | 'withheld' | 'excluded' | string;
+  reason: string;
+  memoryDerived: boolean;
+};
+
+/** 回答中实际引用的四态（对齐 MEMORY-001 memoryRetrieval.ts / outboundGuard.ts） */
+export type CitationState = 'none' | 'unknown' | 'cited' | 'partially_cited';
+
+/** Agent 多轮出站账本的单轮真实记录（对齐 agentLoop.ts OutboundRound） */
+export type AgentOutboundRound = {
+  round: number;
+  channel: string;
+  status: 'sent' | 'denied' | 'uncertain' | 'upstream_error' | 'not_attempted' | string;
+  sentRefs: string[];
+  memorySent: boolean;
+  memoryDerivedSent: boolean;
+  deniedCode?: string;
+};
+
+/** Agent 多轮中被撤权或超范围扣留的上下文（对齐 agentLoop.ts WithheldContext，不含敏感正文） */
+export type AgentWithheldContext = {
+  round: number;
+  toolId: string | null;
+  categories: string[];
+  reason: string;
+};
+
+/** 后端真实出站与来源披露契约（POST /api/ai/chat、POST /api/ai/respond 与 ContextEngine） */
+export type ContextDisclosure = {
+  candidates: ContextDisclosureCandidate[];
+  sent: string[];
+  cited: string[];
+  rejectedCitations: string[];
+  withheld: OutboundWithheld[];
+  dropped: Array<{ ref: string; section: string; reason: string }>;
+  memorySent: boolean;
+  allowMemory: boolean;
+  scene: string;
+  requestId: string;
+  /** §6 传输确认态：responded（已发送并收到上游回包）| uncertain（连接失败/超时/中断，结果不确定且 sent 为空） */
+  transport?: 'responded' | 'uncertain';
+  /** MEMORY-001 §09 第 3 态：区分明确未引用（none）与无法确定/模型未报告（unknown） */
+  citationState?: CitationState;
+  /** 当前会话短期上下文的真实装配结果（contextEngine.ts:1022-1028） */
+  conversation?: {
+    conversationId: string;
+    includedTurns: number;
+    withheldByMemory: number;
+    droppedByBudget: number;
+    usedChars: number;
+  };
+  /** 本次真实预算分配（contextEngine.ts:1030） */
+  budget?: ContextBudgetPlan;
+  /** 本次纳入的工具结果摘要（contextEngine.ts:1032） */
+  toolResults?: Array<{ toolId: string; title: string | null; chars: number }>;
+};
+
+export type OutboundSummary = {
+  requestId: string | null;
+  scene: string | null;
+  allowMemory: boolean;
+  memorySent: boolean;
+  sentRefs: number;
+  withheld: number;
+};
+
+export type WorkspaceAiRespondResponse = {
+  answer: string;
+  citations: WorkspaceAiReference[];
+  status: 'answered' | 'no_evidence';
+  sources?: ContextDisclosure;
+  outbound?: OutboundSummary;
+  /** P0-01A：本次因含记忆派生或缺少可信令牌而被服务端扣留的历史条数 */
+  historyWithheld?: number;
+  /** P0-01A：服务端签发的下一轮回传来源属性令牌 */
+  historyProvenance?: HistoryProvenancePair;
+};
+
+export type TopicContextState = {
+  topicId: string;
+  title: string;
+  archived: boolean;
+  exploringQuestion: string | null;
+  description: string | null;
+  latestPlan: {
+    id: string;
+    revision: number;
+    status: string;
+    title: string;
+    goal: string;
+    steps: Array<{ id: string; title: string; status: 'open' | 'done' | 'skipped' | string }>;
+  } | null;
+  recentAttempts: Array<{
+    id: string;
+    step: string;
+    state: string;
+    outcome: string | null;
+    resultText: string | null;
+    observedAt: number | null;
+  }>;
+  openQuestions: string[];
+  confirmedDecisions: Array<{ id: string; content: string }>;
+};
+
+export type WorkspaceContextScene =
+  | 'general'
+  | 'discussion'
+  | 'planning'
+  | 'scheduling'
+  | 'recall'
+  | 'topic_continue'
+  | 'review'
+  | 'knowledge_explore';
+
+export type WorkspaceAiContextInput = {
+  query: string;
+  mode?: WorkspaceAiIntentMode;
+  scene?: WorkspaceContextScene;
+  topicId?: string;
+  planId?: string;
+  refs?: string[];
+  useMemory?: boolean;
+  budgetChars?: number;
+};
+
+export type WorkspaceAiContextResponse = {
+  topicState: TopicContextState | null;
+  sources: WorkspaceAiReference[];
+  notes: string[];
+  budget: { limitChars: number; usedChars: number; itemLimit: number };
+  dropped: Array<{ ref: string; section: string; score: number; reason: string }>;
+  scene?: string;
+  sceneReason?: string;
+  terms?: string[];
+  policy?: {
+    scene?: string;
+    reason?: string;
+    allowMemory?: boolean;
+    sources?: Record<string, { enabled?: boolean; maxItems?: number; maxChars?: number }>;
+  };
+};
+
+export type WorkspaceAiIntentMode = 'capture' | 'discuss' | 'explore' | 'plan' | 'recall' | 'review';
+
+export type CompanionIntent =
+  | 'chat'
+  | 'capture'
+  | 'discuss'
+  | 'explore'
+  | 'plan'
+  | 'schedule'
+  | 'recall'
+  | 'practice'
+  | 'reflect'
+  | 'research'
+  | 'knowledge'
+  | 'memory';
+
+export type CompanionAmbiguityCandidate = {
+  kind: 'topic' | 'plan' | string;
+  id: string;
+  title: string;
+};
+
+export type WorkspaceAiIntentResponse = {
+  mode: WorkspaceAiIntentMode;
+  requiresChoice: boolean;
+  intent?: CompanionIntent | string;
+  confidence?: 'explicit' | 'high' | 'low' | string;
+  signals?: string[];
+  others?: Array<{ intent: string; score: number; signals: string[] }>;
+  needsConfirmation?: boolean;
+  question?: string | null;
+  candidates?: CompanionAmbiguityCandidate[];
+};
+
+export type UpdatePracticeDetailsInput = {
+  revision: number;
+  actionDescription?: string | null;
+  problems?: string | null;
+  openQuestions?: string | null;
+  followUp?: string | null;
+  evidence?: PracticeEvidenceLink[];
+};
+
+export type AttemptAiExperienceDraftResponse = {
+  draft: {
+    title: string;
+    understanding: string;
+    conditions: string;
+    limitations: string;
+    modelBasis: 'observation' | 'inference';
+  };
+  source: WorkspaceAiReference;
+  confirmation: {
+    originKind: 'attempt';
+    originAttemptId: string;
+    contextCaptureId: string | null;
+    expectedSourceRevision: number;
+    sourceKeys: string[];
+    by: 'model';
+    modelBasis: 'observation' | 'inference';
+  };
+};
+
+export type KnowledgeRelationType = 'related' | 'supports' | 'contradicts' | 'depends_on' | string;
+
+export type KnowledgeRelation = {
+  id: string;
+  sourceRef: string;
+  targetRef: string;
+  type: KnowledgeRelationType;
+  origin: 'user' | 'system' | 'ai';
+  basis: string;
+  status: 'pending' | 'confirmed' | 'rejected';
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type KnowledgeRelationsResponse = WorkspacePage<KnowledgeRelation> & {
+  focus: WorkspaceAiReference | null;
+  nodes: WorkspaceAiReference[];
+};
+
+export type MemoryKind =
+  | 'preference'
+  | 'interest'
+  | 'goal'
+  | 'decision'
+  | 'progress'
+  | 'experience'
+  | 'conclusion'
+  | 'knowledge'
+  | 'contextual_fact';
+
+export type MemoryStatus = 'candidate' | 'active' | 'superseded' | 'disabled' | 'expired';
+export type MemoryScope = 'global' | 'topic';
+export type MemoryVerificationStatus = 'unverified' | 'user_confirmed';
+export type MemorySourceType = 'user' | 'ai_extracted' | 'business_record';
+
+export type MemorySourceItem = {
+  sourceEntityType: string;
+  sourceEntityId: string;
+  sourceVersion: number | null;
+  sourceExcerpt: string | null;
+  createdAt: number;
+  /** DESKTOP-003B：来源实体是否仍存在（missing = 原始记录已删除，来源不可再核）。 */
+  status?: MemorySourceStatus;
+};
+
+export type PersonalMemory = {
+  id: string;
+  kind: MemoryKind;
+  title: string | null;
+  content: string;
+  status: MemoryStatus;
+  scope: MemoryScope;
+  topicId: string | null;
+  verificationStatus: MemoryVerificationStatus;
+  sourceType: MemorySourceType;
+  sourceRef: string;
+  validFrom: number | null;
+  validUntil: number | null;
+  supersedesId: string | null;
+  enabled: boolean;
+  revision: number;
+  sources: MemorySourceItem[];
+  /** 取代这条记忆的新记忆（旧记忆保留为 superseded，不覆盖历史）。 */
+  replacedBy?: { id: string; content: string; status: string } | null;
+  /** 敏感类目标记：只给类目名，界面据此提示，不做任何额外推断。 */
+  sensitivity?: MemorySensitivity;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type MemoryListResponse = WorkspacePage<PersonalMemory>;
+
+export type CreateMemoryInput = {
+  kind: MemoryKind;
+  content: string;
+  sourceRef: string;
+  title?: string;
+  scope?: MemoryScope;
+  topicId?: string;
+  validUntil?: number;
+  extraSourceRefs?: string[];
+};
+
+export type UpdateMemoryInput = {
+  revision: number;
+  kind?: MemoryKind;
+  content?: string;
+  title?: string | null;
+  scope?: MemoryScope;
+  topicId?: string | null;
+  sourceRef?: string;
+  validUntil?: number | null;
+  enabled?: boolean;
+  /** 用户改主意时声明取代哪些旧记忆（旧记忆保留为 superseded，不覆盖历史）。 */
+  supersedes?: string[];
+};
+
+export type CreateMemoryCandidateInput = {
+  kind: MemoryKind;
+  content: string;
+  /** 主来源：业务实体 ref，或 `conversation:<id>`（记忆来自哪一轮对话）。 */
+  sourceRef: string;
+  title?: string;
+  scope?: MemoryScope;
+  topicId?: string;
+  validUntil?: number;
+  extraSourceRefs?: string[];
+  basis?: string;
+  /**
+   * 用户本轮是否明确自述过这件事。
+   * 只有 true 时，涉及敏感类目（身份/心理/人格等）的候选才允许写入；
+   * 否则服务端返回 400 `memory_sensitive_inference_blocked`。
+   */
+  userStated?: boolean;
+};
+
+export type MemoryCandidateConflict = {
+  id: string;
+  content: string;
+  status: string;
+};
+
+export type MemoryCandidateOutcome = {
+  memory: PersonalMemory | null;
+  duplicateOf: string | null;
+  conflicts: MemoryCandidateConflict[];
+};
+
+export type WorkspaceAiRecallResponse = {
+  records: WorkspaceAiReference[];
+};
+
+export const MEMORY_KIND_LABEL: Record<MemoryKind, string> = {
+  preference: '个人偏好',
+  interest: '长期兴趣',
+  goal: '阶段目标',
+  decision: '已做决定',
+  progress: '进展状态',
+  experience: '沉淀经验',
+  conclusion: '个人结论',
+  knowledge: '知识结论',
+  contextual_fact: '时效事实',
+};
+
+export const MEMORY_KIND_OPTIONS: Array<{ value: MemoryKind; label: string }> = [
+  { value: 'preference', label: '个人偏好' },
+  { value: 'interest', label: '长期兴趣' },
+  { value: 'goal', label: '阶段目标' },
+  { value: 'decision', label: '已做决定' },
+  { value: 'progress', label: '进展状态' },
+  { value: 'experience', label: '沉淀经验' },
+  { value: 'conclusion', label: '个人结论' },
+  { value: 'knowledge', label: '知识结论' },
+  { value: 'contextual_fact', label: '时效事实' },
+];
+
+export const MEMORY_STATUS_LABEL: Record<MemoryStatus, string> = {
+  candidate: '待确认候选',
+  active: '有效记忆',
+  disabled: '已停用',
+  superseded: '已被取代',
+  expired: '已过期',
+};
+
+/** 严格区分用户明确陈述、AI 推断提取与业务记录（MEMORY-002 §04） */
+export const MEMORY_SOURCE_TYPE_LABEL: Record<MemorySourceType, string> = {
+  user: '用户明确陈述',
+  ai_extracted: 'AI 推断提取',
+  business_record: '业务记录归档',
+};
+
+export const MEMORY_VERIFICATION_LABEL: Record<MemoryVerificationStatus, string> = {
+  user_confirmed: '用户已确认',
+  unverified: '未确认（候选）',
+};
+
+/** 对齐 MEMORY-001 memoryLifecycle.ts 中的 §03 归类说明（纯展示映射，不修改数据库 kind 枚举） */
+export const MEMORY_KIND_GROUP_HINT: Record<MemoryKind, string> = {
+  preference: '长期偏好',
+  interest: '长期偏好',
+  goal: '灵感与目标',
+  decision: '个人事实与决定',
+  progress: '学习状态',
+  experience: '实践经历',
+  conclusion: '知识理解',
+  knowledge: '知识理解',
+  contextual_fact: '个人事实（无有效期为稳定事实）',
+};
+
+export function memoryErrorText(code?: string, fallback = '操作失败，请稍后重试。'): string {
+  switch (code) {
+    case 'memory_not_found':
+      return '这条记忆不存在或已被删除。';
+    case 'memory_not_candidate':
+      return '这条记忆已不再是待确认候选状态，请刷新后查看最新状态。';
+    case 'memory_disabled':
+      return '这条记忆当前已停用，不会被检索或发送给 AI。';
+    case 'memory_expired':
+      return '这条记忆已超过有效期，不再参与上下文检索。';
+    case 'memory_source_kind_unsupported':
+      return '该来源类型暂不支持绑定为长期记忆来源（如外部知识片段 resource 需等待后端数据库迁移支持）。';
+    case 'memory_sensitive_inference_blocked':
+      return '服务端安全策略已拦截：AI 推断出的敏感类目结论（非用户明确自述）不得写入长期记忆。';
+    case 'memory_write_blocked':
+      return '服务端写入安全检查未通过，该内容未被保存。';
+    case 'topic_not_found':
+      return '关联的主题不存在或已被删除。';
+    case 'topic_scope_requires_topic':
+      return '设为「仅限主题范围」时必须选择一个有效主题。';
+    case 'source_out_of_scope':
+      return '当前请求已关闭长期记忆或所选引用超出授权范围。';
+    case 'outbound_memory_denied':
+    case 'authorization_revoked':
+      return '长期记忆授权已关闭或被撤销，服务端已拦截未授权的记忆读取与发送。';
+    case 'desktop_offline_remote_blocked':
+      return '当前处于桌面离线模式，已禁止连接外部模型服务；本地记忆的查看、编辑、停用与删除不受影响。';
+    case 'network_level_not_granted':
+      return '当前联网授权级别不允许访问外部模型服务。';
+    case 'context_too_large':
+      return '本次上下文字符数超出预算上限，请精简提问或引用范围。';
+    case 'record_not_found':
+      return '关联的来源记录已不存在或已被删除，请重新选择有效来源。';
+    case 'revision_conflict':
+      return '这条记忆刚在其他位置被修改（版本冲突），请刷新最新内容后重试。';
+    case 'invalid_request':
+      return '记忆内容或来源格式不符合要求（内容不能为空且需绑定有效来源）。';
+    case 'ai_not_configured':
+      return '尚未配置 AI 模型，仍可手动新增和管理所有个人记忆。';
+    case 'ai_disabled':
+      return '当前 AI 模型已停用，请在「AI 模型设置」中启用后再请求提炼。';
+    case 'unauthenticated':
+      return '登录状态已失效，请重新登录。';
+    case 'forbidden':
+    case 'origin_rejected':
+      return '当前请求没有操作权限，请刷新页面或重新登录后重试。';
+    case 'service_unavailable':
+      return '本地后端服务暂时不可用，请确认服务已启动后重试。';
+    default:
+      return fallback;
+  }
+}
+
 export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
   active: '进行中',
   paused: '已暂停',
@@ -2630,6 +3208,10 @@ export function workspacePlanErrorText(code?: string, fallback = '操作失败�
       return '尚未配置 AI 模型，请先前往「AI 模型设置」完成配置，或直接手动创建计划。';
     case 'ai_disabled':
       return '当前 AI 模型已停用，请在「AI 模型设置」中重新启用，或直接手动创建计划。';
+    case 'desktop_offline_remote_blocked':
+      return '当前处于桌面离线模式，已阻止发往远程模型的请求；你仍可手动创建计划或使用本地记录功能。';
+    case 'network_level_not_granted':
+      return '当前联网级别未授权该远程请求，请保持离线操作或在授权允许的级别下重试。';
     case 'generation_in_progress':
       return '正在生成这份规划草案，请稍候片刻。';
     case 'generation_superseded':
@@ -2662,9 +3244,972 @@ export function workspacePlanErrorText(code?: string, fallback = '操作失败�
       return '填写内容不符合格式要求（请检查标题、目标与步骤是否完整且无循环依赖）。';
     case 'unauthenticated':
       return '登录状态已失效，请重新登录。';
+    case 'outbound_memory_denied':
+    case 'memory_access_denied':
+      return '本次请求在服务端出站授权检查中被拒绝（含未授权的长期记忆或记忆派生内容）。';
+    case 'outbound_grant_missing':
+    case 'outbound_grant_violation':
+    case 'outbound_authorization_failed':
+      return '本次请求未通过服务端出站授权校验，服务端已拦截该轮出站。';
+    case 'history_source_not_authorized':
+      return '历史讨论内容包含无法验证来源或受记忆授权约束的片段，服务端已拦截，未作为普通用户输入发送。';
+    case 'mcp_execution_disabled':
+      return '当前服务端默认禁止执行第三方 MCP 工具。';
+    case 'mcp_external_write_unverified':
+      return '外部 MCP 工具写入边界未经核验且写闸门关闭，服务端禁止执行。';
+    case 'mcp_schema_unsupported':
+      return '该外部工具参数 Schema 包含不支持的约束，服务端已禁止执行。';
+    case 'mcp_schema_missing':
+      return '该外部工具未声明参数 Schema，服务端已禁止执行。';
+    case 'tool_invalid_arguments':
+      return '工具调用参数未通过服务端 Schema 校验（已拦截）。';
+    case 'tool_arguments_too_large':
+      return '工具调用参数体积超过安全限制（已拦截）。';
+    case 'data_scope_denied':
+      return '工具访问超出了当前授权的主题或计划范围（已拦截）。';
+    case 'tool_authorization_missing':
+    case 'tool_authorization_expired':
+    case 'tool_authorization_account_mismatch':
+    case 'tool_not_authorized':
+    case 'tool_source_not_authorized':
+    case 'tool_risk_not_authorized':
+      return '该工具未获本轮服务端执行授权（已拦截）。';
     default:
       return fallback;
   }
 }
 
+// ============================================================================
+// 外部资料与知识探索（TASK-008A / FRONTEND-008A）
+// ============================================================================
+
+export type ResourceType = 'text' | 'pdf' | 'url' | 'github' | 'doc' | 'paper';
+export type ResourceExtractionStatus = 'pending' | 'processing' | 'completed' | 'failed';
+
+export type ResourceChunk = {
+  ordinal: number;
+  page: number | null;
+  startOffset: number;
+  text: string;
+};
+
+export type ResourceSourceMetadata = {
+  filename?: string;
+  bytes?: number;
+  pages?: number;
+  pageUnknown?: boolean;
+  requiresOcr?: boolean;
+  fetchedAt?: number | null;
+  author?: string | null;
+  publishedAt?: string | null;
+  bodyUnavailable?: boolean;
+};
+
+export type ExternalResource = {
+  id: string;
+  title: string;
+  description: string | null;
+  resourceType: ResourceType;
+  sourceUrl: string | null;
+  contentType: string | null;
+  contentHash: string | null;
+  extractionStatus: ResourceExtractionStatus;
+  extractionError: string | null;
+  sourceMetadata: ResourceSourceMetadata | null;
+  charCount: number;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  chunks?: ResourceChunk[];
+};
+
+export type ResourceMutationOutcome = {
+  resource: ExternalResource;
+  duplicate: boolean;
+};
+
+export type ResourceListResponse = WorkspacePage<ExternalResource>;
+
+export type ResourceSearchMatch = {
+  resourceId: string;
+  ref: string;
+  title: string;
+  resourceType: ResourceType | string;
+  extractionStatus: ResourceExtractionStatus | string;
+  revision: number;
+  ordinal: number;
+  page: number | null;
+  startOffset: number;
+  excerpt: string;
+};
+
+export type ResourceAnalyzeResponse = {
+  answer: string;
+  citations: WorkspaceAiReference[];
+  status: 'answered' | 'no_evidence';
+};
+
+export const RESOURCE_TYPE_LABEL: Record<ResourceType, string> = {
+  pdf: 'PDF 文档',
+  url: '网页链接',
+  github: 'GitHub',
+  doc: '文档摘录',
+  paper: '论文资料',
+  text: '文本笔记',
+};
+
+export const RESOURCE_STATUS_LABEL: Record<ResourceExtractionStatus, string> = {
+  pending: '等待解析',
+  processing: '解析中',
+  completed: '已解析原文',
+  failed: '正文不可用',
+};
+
+export function resourceExtractionReasonText(
+  status: ResourceExtractionStatus,
+  extractionError?: string | null
+): string {
+  if (status === 'completed') return '已提取可检索原文';
+  if (status === 'pending') return '已保存，正在等待解析';
+  if (status === 'processing') return '正在解析文档文字层…';
+  switch (extractionError) {
+    case 'body_unavailable':
+      return '网页正文不可用（仅保留原始书签链接）';
+    case 'requires_ocr':
+      return '解析失败：未检测到文字层（扫描版 PDF 暂不支持 OCR，不伪造正文）';
+    case 'no_text_layer':
+      return '解析失败：PDF 未包含可提取的文字层';
+    case 'retry_failed':
+      return '重新解析未成功，请重新上传原始 PDF 文件';
+    default:
+      return extractionError ? `解析未完成（${extractionError}）` : '正文不可用';
+  }
+}
+
+export function resourceErrorText(code?: string, fallback = '资料操作失败，请稍后重试。', message?: string): string {
+  switch (code) {
+    case 'resource_not_found':
+      return '这份资料不存在或已被删除（来源已失效）。';
+    case 'unsupported_content_type':
+      return '不支持的文件或网页类型（文件上传当前仅支持标准 PDF；纯文本或 Markdown 内容可切换至「粘贴文摘」直接保存）。';
+    case 'resource_too_large':
+      return '资料体积超过上限（单份文件最大支持 10 MB，文本最长 20 万字）。';
+    case 'empty_upload':
+      return '所选文件内容为空，请选择有效的 PDF 文档。';
+    case 'fetch_failed':
+      return `无法抓取该网页正文${message ? `（${message}）` : ''}。这可能是由于目标站点限制访问、网络不可达或内网安全拦截；你可以选择「仅保存链接（不抓取正文）」。`;
+    case 'retry_requires_file_reupload':
+      return '当前需要重新选择本地原始 PDF 文件上传以重新提取文字层。';
+    case 'retry_not_supported':
+      return '仅 PDF 资料支持重新解析文字层。';
+    case 'file_missing':
+      return '服务端未找到原始上传文件，请重新上传该 PDF。';
+    case 'revision_conflict':
+      return '资料刚在其他位置更新（版本冲突），已为你保留编辑内容，请刷新后重试。';
+    case 'ai_not_configured':
+      return '尚未配置 AI 模型，无法自动分析资料；你仍可正常阅读原文、检索段落与关联主题，或前往「AI 模型设置」完成配置。';
+    case 'ai_disabled':
+      return '当前 AI 模型已停用，请在「AI 模型设置」中启用后再向 AI 询问资料。';
+    case 'desktop_offline_remote_blocked':
+      return '当前处于桌面离线模式，已阻止远程模型或网页抓取请求；你仍可完整阅读本地已导入资料。';
+    case 'network_level_not_granted':
+      return '当前联网级别未授权该外部请求，未发起外部联网访问。';
+    case 'context_too_large':
+      return '所选资料总长度超出单次分析上下文预算，请减少同时对比的资料数量后重试。';
+    case 'context_changed':
+      return '分析期间资料内容刚刚发生变更，请重新发起询问。';
+    case 'invalid_response':
+      return 'AI 分析返回格式异常或引用校验未通过，未生成不可信结果，请重试。';
+    case 'timeout':
+      return 'AI 分析响应超时，请稍后重试或缩小提问范围。';
+    case 'unauthenticated':
+      return '登录会话已失效，请重新登录。';
+    case 'forbidden':
+    case 'origin_rejected':
+      return '当前操作没有访问权限，请刷新页面或重新登录后重试。';
+    case 'knowledge_relation_exists':
+      return '该资料与目标主题已经建立过关联。';
+    default:
+      return message || fallback;
+  }
+}
+
+// ============================================================================
+// 外部探索与研究（TASK-008B / FRONTEND-008B）
+// ============================================================================
+
+export type ExploreMode = 'general' | 'github' | 'academic' | 'personalized';
+export type ExploreStatus = 'pending' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
+export type ExploreSourceType = 'resource' | 'github' | 'paper' | 'web';
+
+export type ExploreSourceMetadata = {
+  // 本地资料库
+  resourceId?: string;
+  ordinal?: number;
+  page?: number | null;
+  // GitHub 公开仓库真实接口数据
+  fullName?: string;
+  language?: string | null;
+  stars?: number;
+  pushedAt?: string | null;
+  license?: string | null;
+  // Crossref 学术文献真实接口数据
+  doi?: string | null;
+  authors?: string[];
+  year?: number | null;
+  venue?: string | null;
+  abstractOnly?: boolean;
+  fullTextRead?: boolean;
+};
+
+export type ExploreExternalSource = {
+  key: string;
+  sourceType: ExploreSourceType;
+  title: string;
+  url: string | null;
+  excerpt: string;
+  metadata: ExploreSourceMetadata;
+  retrievedAt: number;
+};
+
+export type ExploreProviderOutcome = {
+  provider: 'resources' | 'github' | 'academic' | 'web' | string;
+  ok: boolean;
+  items: ExploreExternalSource[];
+  errorCode?: string;
+  errorDetail?: string;
+  elapsedMs: number;
+};
+
+export type ExploreFinding = {
+  statement: string;
+  evidenceRefs: string[];
+};
+
+export type ExploreReport = {
+  summary: string;
+  findings: ExploreFinding[];
+  personalRelevance?: string;
+  suggestedNextSteps?: string[];
+  limitations?: string[];
+  uncertainty?: string[];
+};
+
+export type ExplorePublic = {
+  id: string;
+  question: string;
+  mode: ExploreMode | string;
+  status: ExploreStatus;
+  usePersonalContext: boolean;
+  topicId: string | null;
+  providers: ExploreProviderOutcome[];
+  sources: ExploreExternalSource[];
+  report: ExploreReport | null;
+  notes: string[];
+  errorCode: string | null;
+  errorDetail: string | null;
+  budget: {
+    maxProviders?: number;
+    maxPerProvider?: number;
+    maxSourcesForReport?: number;
+    maxDurationMs?: number;
+    providers?: string[];
+  };
+  usage: { synthesized?: boolean } | null;
+  durationMs: number | null;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ExploreListResponse = WorkspacePage<ExplorePublic>;
+
+export const EXPLORE_MODE_LABEL: Record<ExploreMode, string> = {
+  general: '综合探索',
+  github: '开源项目',
+  academic: '学术论文',
+  personalized: '结合我的情况',
+};
+
+export const EXPLORE_PROVIDER_LABEL: Record<string, string> = {
+  resources: '我的资料库',
+  github: 'GitHub 公开仓库',
+  academic: 'Crossref 学术文献',
+  web: '外部网页检索',
+};
+
+export const EXPLORE_STATUS_LABEL: Record<ExploreStatus, string> = {
+  pending: '正在检索资料',
+  running: '正在获取来源与分析',
+  completed: '研究完成',
+  partial: '已获得部分结果',
+  failed: '研究失败',
+  cancelled: '研究已取消',
+};
+
+/** 根据用户自然语言问题推断最贴切的轻量探索方向（不强制用户填复杂表单）。 */
+export function inferExploreModeFromText(text: string, allowPersonalContext: boolean): ExploreMode {
+  const q = text.trim();
+  const wantsPersonal = /结合我|我的实际|适合我|推荐探索方向|我的情况|我现在/.test(q);
+  if (allowPersonalContext && wantsPersonal) {
+    return 'personalized';
+  }
+  const wantsGithub = /开源项目|开源库|仓库|github|repo|star/i.test(q);
+  const wantsPaper = /论文|文献|paper|doi|学术|期刊|研究综述/i.test(q);
+  if (wantsGithub && !wantsPaper) return 'github';
+  if (wantsPaper && !wantsGithub) return 'academic';
+  return 'general';
+}
+
+/** 判断首页自然语言输入是否具有明显的外部探索意图，用于提供非侵入式一键切换建议。 */
+export function looksLikeExternalExploreQuery(text: string): boolean {
+  const q = text.trim();
+  if (q.length < 4) return false;
+  return /帮我(寻找|找|查找|搜索|研究|调研)|开源项目|相关论文|查找.*论文|研究某项|推荐探索方向|有哪些成熟的.*库/.test(
+    q
+  );
+}
+
+export function exploreErrorText(code?: string, fallback = '外部研究执行失败，请稍后重试。', detail?: string | null): string {
+  switch (code) {
+    case 'explore_not_found':
+      return '未找到这条研究记录，可能已被清理。';
+    case 'too_many_active_runs':
+      return '当前同时进行的研究任务已达上限（最多 2 个并发），请等待当前研究完成或取消后再发起。';
+    case 'no_results':
+      return '本次检索的所有可用渠道均未找到匹配结果（未配置或不可达的渠道不会伪造结果）。你可以尝试精简关键词或换用英文技术词重试。';
+    case 'search_unavailable':
+      return '外部网页搜索服务尚未配置（SHINIAN_WEB_SEARCH_URL），系统仅使用已启用的公开渠道与本地资料库，不编造模拟网页结果。';
+    case 'ai_not_configured':
+      return '尚未配置 AI 模型，无法生成综合分析报告；若已取回原始外部来源仍可直接在下方查阅。';
+    case 'ai_disabled':
+      return '当前 AI 模型已停用，请在「AI 模型设置」中启用以生成综合研究分析。';
+    case 'desktop_offline_remote_blocked':
+      return '当前处于桌面离线模式，外部联网研究请求已被阻止；所有本地资料与记录功能不受影响。';
+    case 'network_level_not_granted':
+      return '当前联网级别未授权外部研究渠道访问，未发起外部网络请求。';
+    case 'timeout':
+      return '研究请求响应超时，已中止等待；你可以缩小问题范围后重试。';
+    case 'unauthenticated':
+      return '登录会话已失效，请重新登录。';
+    case 'forbidden':
+    case 'origin_rejected':
+      return '当前请求没有访问权限，请刷新页面或重新登录后重试。';
+    case 'invalid_request':
+      return '研究问题不能为空，且长度需在 1000 字以内。';
+    default:
+      return detail || fallback;
+  }
+}
+
+// ============================================================================
+// 统一 AI 伙伴与受控工具/MCP 管理（TASK-008C & TASK-009A / FRONTEND-009A）
+// ============================================================================
+
+export type CompanionToolStep = {
+  toolId: string;
+  permissionStatus: string;
+  executionStatus: string;
+  riskLevel?: string;
+  errorCode?: string;
+};
+
+export type CompanionPolicySummary = {
+  behaviors: string[];
+  maxInitiative: number;
+  scene: string;
+  allowMemory: boolean;
+  toolScopes: string[];
+  tone: string;
+  notes: string[];
+};
+
+export type CompanionIntentResolution = {
+  intent: CompanionIntent | string;
+  others: Array<{ intent: string; score: number; signals: string[] }>;
+  confidence: 'explicit' | 'high' | 'low' | string;
+  needsConfirmation: boolean;
+  question: string | null;
+  candidates: CompanionAmbiguityCandidate[];
+  signals: string[];
+};
+
+export type CompanionChatInput = {
+  input: string;
+  intent?: CompanionIntent;
+  mode?: WorkspaceAiIntentMode;
+  page?: string;
+  topicId?: string;
+  planId?: string;
+  refs?: string[];
+  useMemory?: boolean;
+  useMcp?: boolean;
+  /** DESKTOP-003A：服务端按会话 id 取短期上下文（不再采信客户端拼的历史）。 */
+  conversationId?: string;
+  /** DESKTOP-003C：用户可主动指定或纠正伙伴模式。 */
+  partnerMode?: PartnerMode;
+  /** 关闭本轮的「继续/上次/昨天」历史指代解析。 */
+  resolveHistory?: boolean;
+  /** 幂等键：重试防重，确保同一提问不会重复落库。 */
+  operationId?: string;
+};
+
+export type CompanionSentItem = {
+  ref: string;
+  title: string;
+  section: string;
+  basis: string;
+};
+
+/** DESKTOP-003C：一个 AI 伙伴，四种行为策略。auto 表示由服务端按意图推断。 */
+export type PartnerMode = 'auto' | 'tutor' | 'practice' | 'thinking' | 'free';
+
+export type CompanionPartnerView = {
+  mode: PartnerMode;
+  label: string;
+  source: 'user' | 'auto';
+  reason: string;
+  description: string;
+};
+
+/** DESKTOP-003A：历史指代（「继续昨天的实验」「上次那个问题」）的解析结果。 */
+export type CompanionHistoryReference = {
+  status: 'none' | 'resolved' | 'needs_confirmation' | 'abandoned_only';
+  question: string | null;
+  chosen: { kind: string; id: string; title: string } | null;
+  evidence: string[];
+};
+
+export type CompanionChatResponse = {
+  status: 'answered' | 'needs_confirmation' | 'no_evidence';
+  intent: CompanionIntentResolution;
+  policy: CompanionPolicySummary;
+  /** 本轮生效的伙伴模式。 */
+  partner?: CompanionPartnerView;
+  historyReference?: CompanionHistoryReference;
+  answer: string | null;
+  question: string | null;
+  candidates: CompanionAmbiguityCandidate[];
+  citations: WorkspaceAiReference[];
+  /** §4.5 来源透明化三态（权威契约）：candidates / sent / cited / rejectedCitations / withheld / dropped */
+  disclosure?: ContextDisclosure | null;
+  /** §6 本次真实出站结论：sent / denied / uncertain / upstream_error */
+  outboundStatus?: 'sent' | 'denied' | 'uncertain' | 'upstream_error';
+  /** §E4/E5：Agent 跨轮真实出站账本（workspaceRoutes.ts:691） */
+  outboundRounds?: AgentOutboundRound[];
+  /** 已确认送达的模型请求包数（workspaceRoutes.ts:693） */
+  sentPackets?: number;
+  /** 跨轮真实发出过的引用并集（workspaceRoutes.ts:694） */
+  sentRefs?: string[];
+  /** 本次多轮请求期间是否检测到全局记忆撤权（workspaceRoutes.ts:695） */
+  agentMemoryRevoked?: boolean;
+  /** Agent 因授权/撤权终止的真实原因与轮次（workspaceRoutes.ts:696） */
+  agentTermination?: { code: string; round: number } | null;
+  /** Agent 多轮中被扣留的上下文类别与原因（workspaceRoutes.ts:697） */
+  agentWithheld?: AgentWithheldContext[];
+  /** 兼容旧版：直接返回的已发送来源对象列表 */
+  sent?: CompanionSentItem[];
+  steps?: CompanionToolStep[];
+  degraded: string;
+  observability?: {
+    promptVersion?: string;
+    signals?: string[];
+    confidence?: string;
+    contextStats?: unknown;
+    toolScopeCount?: number;
+    elapsedMs?: number;
+  };
+};
+
+export type McpSchemaStatus = 'supported' | 'missing' | 'unsupported';
+
+export type RegisteredToolItem = {
+  id: string;
+  name: string;
+  description: string;
+  source: 'internal' | 'mcp' | string;
+  riskLevel: 'L0' | 'L1' | 'L2' | 'L3' | string;
+  readOnly: boolean;
+  /** 外部工具自述只读不可核验，一律按未经核验的写操作对待 */
+  unverifiedWrite?: boolean;
+  /** 部署级可执行资格（外部工具需双闸门开启且 Schema 受支持） */
+  executionEligible?: boolean;
+  /** 部署级资格 ≠ 本轮授权，真正执行仍须服务端签发本轮授权 */
+  requiresRoundAuthorization?: boolean;
+  /** 服务端真实可执行状态（等同于 executionEligible） */
+  executable?: boolean;
+  /** 外部工具两道部署闸门各自的真实开合状态 */
+  executionGateOpen?: boolean;
+  writeGateOpen?: boolean;
+  /** 009C-01C §7 参数 Schema 资格：supported / missing / unsupported */
+  schemaStatus?: McpSchemaStatus;
+  schemaMissing?: boolean;
+  schemaSupported?: boolean;
+  /** true = 旧版发现记录（无 schemaMissing 标记），需重新测试发现以核验 */
+  schemaLegacy?: boolean;
+  schemaReason?: string | null;
+  serverId?: string;
+  serverName?: string;
+};
+
+export type ToolsListResponse = {
+  tools: RegisteredToolItem[];
+  internalCatalog: RegisteredToolItem[];
+  mcpAllowLocal: boolean;
+  /** 服务端是否允许执行第三方 MCP 工具（V1 默认 false） */
+  mcpExecutionEnabled?: boolean;
+  /** 服务端是否允许执行未核验写入边界的第三方 MCP 工具（V1 默认 false） */
+  mcpWriteExecutionEnabled?: boolean;
+};
+
+export type McpServerToolDef = {
+  name: string;
+  description: string;
+  enabled?: boolean;
+  qualifiedId?: string;
+  inputSchema?: unknown;
+  schemaMissing?: boolean;
+};
+
+export type McpServerItem = {
+  id: string;
+  name: string;
+  transportType: string;
+  endpoint: string;
+  enabled: boolean;
+  status: 'unknown' | 'connected' | 'error' | 'disabled' | string;
+  serverInfo: { name?: string; version?: string } | null;
+  tools: McpServerToolDef[];
+  disabledTools: string[];
+  hasToken: boolean;
+  lastConnectedAt: number | null;
+  lastError: string | null;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ToolExecutionAuditItem = {
+  id: string;
+  toolId: string;
+  source: string;
+  riskLevel: string;
+  permissionStatus: string;
+  executionStatus: string;
+  durationMs: number | null;
+  errorCode: string | null;
+  createdAt: number;
+};
+
+export const COMPANION_INTENT_LABEL: Record<CompanionIntent, string> = {
+  chat: '自由交流',
+  capture: '直记念头',
+  discuss: '上下文讨论',
+  explore: '方向探讨',
+  plan: '共同规划',
+  schedule: '日程协调',
+  recall: '查询记录',
+  practice: '实践分析',
+  reflect: '阶段复盘',
+  research: '外部探索',
+  knowledge: '知识关联',
+  memory: '个人记忆',
+};
+
+// ---------------------------------------------------------------------------
+// DESKTOP-003A · 持久化连续对话（服务端权威，一个 Vault 一个租户库）
+// ---------------------------------------------------------------------------
+
+export type ConversationStatus = 'active' | 'archived';
+
+/** 消息状态机：pending → streaming → complete | interrupted | failed。 */
+export type ConversationMessageStatus = 'pending' | 'streaming' | 'complete' | 'interrupted' | 'failed';
+
+export type Conversation = {
+  id: string;
+  title: string;
+  /** auto：首条消息自动生成；user：用户改名。 */
+  titleSource: 'auto' | 'user';
+  status: ConversationStatus;
+  topicId: string | null;
+  partnerMode: PartnerMode;
+  modelId: string | null;
+  messageCount: number;
+  lastMessageAt: number | null;
+  archivedAt: number | null;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ConversationMessage = {
+  id: string;
+  conversationId: string;
+  seq: number;
+  role: 'user' | 'assistant';
+  content: string;
+  status: ConversationMessageStatus;
+  intent: string | null;
+  partnerMode: string | null;
+  /** 本轮真实生效的行为策略快照。 */
+  policy: unknown;
+  /** 来源三态快照（候选含扣留原因 / 实际发送 / 模型实际引用）。 */
+  disclosure: ContextDisclosure | null;
+  sentRefs: string[];
+  citedRefs: string[];
+  /** 本条回答是否含记忆派生内容：关闭长期记忆后不会再作为历史回传。 */
+  memoryDerived: boolean;
+  allowMemory: boolean;
+  sentItems: number;
+  modelId: string | null;
+  promptVersion: string | null;
+  requestId: string | null;
+  degraded: string | null;
+  errorCode: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ConversationListQuery = {
+  status?: ConversationStatus;
+  topicId?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type ConversationListResponse = {
+  items: Conversation[];
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+};
+
+export type ConversationMessagePage = {
+  items: ConversationMessage[];
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+  nextBeforeSeq: number | null;
+};
+
+export type ConversationSummaryMeta = {
+  coveredFromSeq: number;
+  coveredToSeq: number;
+  sourceMessageIds: string[];
+  sourceCount: number;
+  memoryDerived: boolean;
+  updatedAt: number;
+  text: string;
+};
+
+export type ConversationStatusSnapshot = {
+  conversationId: string;
+  generating: boolean;
+  activeMessageId: string | null;
+  userMessageId: string | null;
+  status: ConversationMessageStatus | 'idle';
+  content: string;
+  startedAt: number | null;
+  errorCode: string | null;
+  degraded: string | null;
+  lastMessage: ConversationMessage | null;
+  summary: ConversationSummaryMeta | null;
+};
+
+export type ConversationDetailResponse = {
+  conversation: Conversation;
+  messages: ConversationMessagePage;
+  status?: ConversationStatusSnapshot;
+  summary?: ConversationSummaryMeta | null;
+};
+
+export type ActiveConversationResponse = {
+  conversation: Conversation | null;
+  messages: ConversationMessagePage | null;
+  status: ConversationStatusSnapshot | null;
+  summary: ConversationSummaryMeta | null;
+};
+
+export type CreateConversationInput = {
+  title?: string;
+  topicId?: string;
+  partnerMode?: PartnerMode;
+  operationId?: string;
+  setActive?: boolean;
+};
+
+export type UpdateConversationInput = {
+  revision: number;
+  title?: string;
+  topicId?: string | null;
+  partnerMode?: PartnerMode;
+  status?: ConversationStatus;
+};
+
+export type RetryConversationTurnInput = {
+  messageId?: string;
+  useMemory?: boolean;
+  useMcp?: boolean;
+  partnerMode?: PartnerMode;
+  resolveHistory?: boolean;
+  topicId?: string;
+  refs?: string[];
+  operationId?: string;
+};
+
+export type ConversationTurnResponse = {
+  conversation: Conversation;
+  userMessage: ConversationMessage;
+  assistantMessage: ConversationMessage;
+  /** 与 /api/ai/chat 同构的真实伙伴响应（含 disclosure / outboundStatus）。 */
+  response: CompanionChatResponse;
+  modelId: string | null;
+  replayed?: boolean;
+};
+
+/** 预算分配：系统提示 + 工具描述 + 会话历史 + 各来源各自占多少。 */
+export type ContextBudgetPlan = {
+  limitChars: number;
+  reservedSystemChars: number;
+  reservedToolSchemaChars: number;
+  availableForSources: number;
+  usedForSources: number;
+  usedForConversation: number;
+  sections: Record<string, { items: number; chars: number }>;
+  trimmed: boolean;
+  notes: string[];
+};
+
+export type ConversationContextPreview = {
+  topicState: TopicContextState | null;
+  sources: WorkspaceAiReference[];
+  history?: Array<{ role: 'user' | 'assistant'; content: string; memoryDerived?: boolean }>;
+  toolResults?: Array<{ toolId: string; title: string | null; text: string; note: string }>;
+  notes: string[];
+  budget: { limitChars: number; usedChars: number; itemLimit: number };
+  budgetPlan: ContextBudgetPlan;
+  conversation: {
+    conversationId: string;
+    turns: Array<{ role: 'user' | 'assistant'; content: string; seq: number; memoryDerived: boolean }>;
+    withheldByMemory: number;
+    droppedByBudget: number;
+    usedChars: number;
+  } | null;
+  dropped: Array<{ ref: string; section: string; score: number; reason: string }>;
+  withheld: Array<{ ref: string; section: string; reason: string }>;
+  scene: string;
+  sceneReason: string;
+  terms: string[];
+};
+
+/** SSE 事件（/api/conversations/:id/messages/stream）。 */
+export type ConversationStreamEvent =
+  | { event: 'status'; data: { status: ConversationMessageStatus; messageId: string; conversationId: string; seq: number } }
+  | { event: 'delta'; data: { text: string } }
+  | {
+    event: 'done';
+    data: {
+      conversationId: string;
+      conversation?: Conversation;
+      userMessageId: string;
+      assistantMessageId: string;
+      userMessage?: ConversationMessage;
+      assistantMessage?: ConversationMessage;
+      status: ConversationMessageStatus;
+      answer: string;
+      disclosure: ContextDisclosure | null;
+      degraded: string | null;
+      errorCode?: string | null;
+      modelId: string | null;
+      outboundStatus: string | null;
+      response?: CompanionChatResponse;
+      replayed?: boolean;
+    };
+  }
+  | { event: 'error'; data: { conversationId: string; error: string; status: number; message: string } };
+
+/** 记忆生命周期新增字段（DESKTOP-003B）：来源是否仍存在、谁取代了它、敏感类目。 */
+export type MemorySourceStatus = 'live' | 'missing';
+
+export type MemorySensitivity = {
+  sensitive: boolean;
+  categories: string[];
+  labels: string[];
+};
+
+// ============================================================================
+// 成长日记持久化 API 契约（GROWTH-DIARY-001）
+// ============================================================================
+
+export type GrowthDiaryScopeApi = 'daily' | 'weekly' | 'monthly' | 'topic_milestone';
+export type GrowthDiaryStatusApi = 'draft_generated' | 'user_editing' | 'user_confirmed' | 'dismissed';
+export type GrowthDiaryOriginApi = 'manual' | 'ai_draft' | 'ai_assisted_edited';
+export type GrowthDiaryEpistemicKind = 'fact' | 'user_feeling' | 'ai_inference' | 'ai_suggestion';
+export type GrowthDiarySourceStatus = 'active' | 'updated' | 'deleted';
+
+export type GrowthDiarySourceRefApi = {
+  sourceRef: string;
+  sourceRevision: number | null;
+  epistemicKind: GrowthDiaryEpistemicKind;
+  excerptSnapshot: string | null;
+  sourceStatus: GrowthDiarySourceStatus;
+  title?: string;
+  href?: string | null;
+  currentRevision?: number | null;
+};
+
+export type GrowthDiarySourceInput = {
+  sourceRef: string;
+  sourceRevision?: number | null;
+  epistemicKind?: GrowthDiaryEpistemicKind;
+  excerptSnapshot?: string | null;
+  title?: string;
+  href?: string | null;
+};
+
+export type GrowthDiaryAiDraftApi = {
+  reviewId: string | null;
+  modelLabel: string;
+  generatedAt: number;
+  summaryText: string;
+  bullets: Array<{
+    text: string;
+    basis: 'observation' | 'inference';
+    sourceRefs: string[];
+  }>;
+  uncertainties: string[];
+  sourceRefs: GrowthDiarySourceRefApi[];
+  invalidated: boolean;
+  invalidReason: string | null;
+  dismissed: boolean;
+};
+
+export type GrowthDiaryRevisionApi = {
+  revision: number;
+  confirmedAt: number;
+  origin: 'manual' | 'ai_assisted_edited';
+  bodyMarkdown: string;
+  userReflection: string;
+  sources: GrowthDiarySourceRefApi[];
+  note: string | null;
+};
+
+export type GrowthDiaryRecordApi = {
+  id: string;
+  scopeType: GrowthDiaryScopeApi;
+  dateKey: string;
+  timezone: string;
+  topicId: string | null;
+  status: GrowthDiaryStatusApi;
+  origin: GrowthDiaryOriginApi;
+  bodyMarkdown: string;
+  userReflection: string;
+  sources: GrowthDiarySourceRefApi[];
+  aiDraft: GrowthDiaryAiDraftApi | null;
+  hasStaleSources: boolean;
+  revision: number;
+  lockVersion: number;
+  revisions: GrowthDiaryRevisionApi[];
+  confirmedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  syncedCaptureId: string | null;
+};
+
+export type DiaryDraftDisclosureApi = {
+  candidates: Array<{
+    ref: string;
+    section: string;
+    status: 'sent' | 'dropped' | 'withheld' | 'excluded';
+    reason: string;
+    memoryDerived: boolean;
+  }>;
+  sent: string[];
+  cited: string[];
+  rejectedCitations: string[];
+  withheld: Array<{ ref: string; section: string; reason: string }>;
+  dropped: Array<{ ref: string; section: string; reason: string }>;
+  memorySent: boolean;
+  allowMemory: boolean;
+  scene: 'review';
+  requestId: string;
+  transport: 'responded' | 'uncertain';
+};
+
+export type SaveDiaryDraftInput = {
+  timezone?: string;
+  bodyMarkdown: string;
+  userReflection?: string;
+  origin?: 'manual' | 'ai_assisted_edited';
+  sources?: GrowthDiarySourceInput[];
+  syncedCaptureId?: string | null;
+  expectedLockVersion?: number;
+  operationId?: string;
+};
+
+export type ConfirmDiaryInput = {
+  timezone?: string;
+  bodyMarkdown: string;
+  userReflection?: string;
+  origin?: 'manual' | 'ai_assisted_edited';
+  sources?: GrowthDiarySourceInput[];
+  note?: string | null;
+  syncedCaptureId?: string | null;
+  expectedLockVersion?: number;
+  operationId?: string;
+};
+
+export type GenerateDiaryAiDraftInput = {
+  timezone?: string;
+  useMemory?: boolean;
+  operationId?: string;
+};
+
+export type GenerateDiaryAiDraftResponse = {
+  diary: GrowthDiaryRecordApi;
+  disclosure: DiaryDraftDisclosureApi;
+};
+
+export type ImportLocalDiariesItemInput = {
+  dateKey: string;
+  timezone?: string;
+  status: GrowthDiaryStatusApi;
+  origin: GrowthDiaryOriginApi;
+  bodyMarkdown: string;
+  userReflection?: string;
+  sources?: GrowthDiarySourceInput[];
+  aiDraft?: {
+    reviewId?: string | null;
+    modelLabel: string;
+    generatedAt: number;
+    summaryText: string;
+    bullets: Array<{ text: string; basis: 'observation' | 'inference'; sourceRefs: string[] }>;
+    uncertainties: string[];
+    sourceRefs: GrowthDiarySourceInput[];
+    invalidated: boolean;
+    invalidReason?: string | null;
+    dismissed: boolean;
+  } | null;
+  revision: number;
+  revisions?: Array<{
+    revision: number;
+    confirmedAt: number;
+    origin: 'manual' | 'ai_assisted_edited';
+    bodyMarkdown: string;
+    userReflection?: string;
+    sources?: GrowthDiarySourceInput[];
+    note?: string | null;
+  }>;
+  confirmedAt?: number | null;
+  createdAt?: number;
+  updatedAt?: number;
+  syncedCaptureId?: string | null;
+};
+
+export type ImportLocalDiariesResponse = {
+  imported: number;
+  skipped: number;
+  dateKeys: string[];
+};
 

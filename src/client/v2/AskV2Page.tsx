@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
-import type { AskCandidate, AskPublic, AskSearchResponse, AskListItem, AskPreviewResponse } from '../types';
+import type { AskCandidate, AskPublic, AskSearchResponse, AskListItem, AskPreviewResponse, Topic } from '../types';
 import { readTopicNav, topicAwareHref, topicUrl, type TopicNavContext } from '../components/topicNav';
 import KeywordExpansionPanel from '../components/KeywordExpansionPanel';
 import { todayDateKey, useDisplayTimezone } from '../scheduleTime';
@@ -44,7 +44,7 @@ const MATCH_LABEL: Record<string, string> = { direct: '关键词命中', relatio
 
 export default function AskV2Page() {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [tz] = useDisplayTimezone();
 
   // 主题内问答上下文：兼容 ?topic=<id> 与 ?from=topic&topicId=<id>
@@ -62,16 +62,44 @@ export default function AskV2Page() {
     [topicId, rawTopicNav]
   );
 
-  // 提问
+  // 提问与范围
   const qParam = params.get('q') ?? '';
   const [question, setQuestion] = useState(qParam);
   const [keywords, setKeywords] = useState('');
   const [expandedKeywords, setExpandedKeywords] = useState<string[]>([]);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [allTopics, setAllTopics] = useState<Topic[]>([]);
   const [topicName, setTopicName] = useState<string | null>(null);
   const [topicScopeHash, setTopicScopeHash] = useState<string | null>(null);
   const [contextChangedNotice, setContextChangedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .listTopics({ archived: 'exclude' })
+      .then((res) => setAllTopics(res.topics ?? []))
+      .catch(() => setAllTopics([]));
+  }, []);
+
+  function changeTopicScope(nextTopicId: string) {
+    const next = new URLSearchParams(params);
+    if (nextTopicId) {
+      next.set('topic', nextTopicId);
+      next.delete('topicId');
+    } else {
+      next.delete('topic');
+      next.delete('topicId');
+      next.delete('from');
+      next.delete('returnTo');
+    }
+    setParams(next, { replace: true });
+    setSearch(null);
+    setSelected(new Set());
+    setPreview(null);
+    setContextChangedNotice(null);
+    setNotice(null);
+    setError(null);
+  }
 
   useEffect(() => {
     if (qParam) setQuestion(qParam);
@@ -379,6 +407,32 @@ export default function AskV2Page() {
             <h3 className="v2-groupTitle">证据不足</h3>
             <p className="v2-groupNote">记录不够时它会直接说不足，而不是编一个答案。这种情况也算一次有效问答。</p>
           </div>
+          {allTopics.length > 0 && (
+            <div>
+              <h3 className="v2-groupTitle">相关主题</h3>
+              <div className="v2-sideActions">
+                {allTopics.slice(0, 6).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="v2-sideAction"
+                    style={{ textAlign: 'left', cursor: 'pointer', background: 'transparent' }}
+                    onClick={() => changeTopicScope(t.id)}
+                  >
+                    <span>{topicId === t.id ? `✓ ${t.name}` : t.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div>
+            <h3 className="v2-groupTitle">个人记忆</h3>
+            <div className="v2-sideActions">
+              <Link className="v2-sideAction" to="/memories">
+                <span>管理已确认与候选记忆 →</span>
+              </Link>
+            </div>
+          </div>
         </>
       }
       statusLeft={search ? `命中 ${search.total} 条 · 已选 ${selected.size} 条` : '还没有检索'}
@@ -424,6 +478,31 @@ export default function AskV2Page() {
                   aria-label="关键词"
                   maxLength={200}
                 />
+              </div>
+              <div className="v2-field">
+                <span className="v2-fieldLabel">搜索范围</span>
+                <div className="v2-timeRow">
+                  <select
+                    className="v2-input"
+                    value={topicId ?? ''}
+                    onChange={(e) => changeTopicScope(e.target.value)}
+                    aria-label="选择搜索范围"
+                    data-testid="ask-scope-select"
+                    style={{ maxWidth: 280 }}
+                  >
+                    <option value="">全部记录（念头、尝试与经验）</option>
+                    {allTopics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        仅主题：{t.name}
+                      </option>
+                    ))}
+                  </select>
+                  {topicId && (
+                    <Link to={`/topics/${topicId}`} className="v2-linkBtn">
+                      打开该主题 →
+                    </Link>
+                  )}
+                </div>
               </div>
               <div className="v2-field">
                 <span className="v2-fieldLabel">时间范围（可留空）</span>
@@ -523,7 +602,21 @@ export default function AskV2Page() {
                   全不选
                 </button>
               </div>
-              {candidates.length === 0 && <p className="v2-state">没有符合条件的记录。</p>}
+              {candidates.length === 0 && (
+                <div className="v2-state" data-testid="ask-no-results">
+                  <p style={{ margin: '0 0 8px' }}>
+                    缺少相关记录：当前检索条件下没有匹配到任何可供引用的原始记录，拾念不会在没有依据时让 AI 编造答案。
+                  </p>
+                  <div className="v2-captureActions">
+                    {topicId && (
+                      <Button onClick={() => changeTopicScope('')}>切换到全部记录重新检索</Button>
+                    )}
+                    <Link to="/search" className="v2-linkBtn">
+                      去浏览全部念头 →
+                    </Link>
+                  </div>
+                </div>
+              )}
               {candidates.map((c, i) => (
                 <label key={c.sourceKey} className="v2-askPick" style={{ '--i': i } as React.CSSProperties}>
                   <input type="checkbox" checked={selected.has(c.sourceKey)} onChange={() => toggle(c.sourceKey)} />

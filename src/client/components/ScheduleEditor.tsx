@@ -36,6 +36,11 @@ type Props = {
   attemptId?: string;
   schedule?: ScheduleBlock;
   displayTimezone: string;
+  /** 可选预填初始时间（新建日程或点选推荐空闲时段时使用，不改变既有默认行为） */
+  initialDate?: string;
+  initialStartTime?: string;
+  initialEndTime?: string;
+  initialNote?: string;
   onSaved: (schedule: ScheduleBlock) => void;
   onCancel: () => void;
 };
@@ -52,7 +57,8 @@ type InitialValues = {
 function buildInitialValues(
   mode: 'create' | 'edit',
   schedule: ScheduleBlock | undefined,
-  displayTimezone: string
+  displayTimezone: string,
+  preset?: { date?: string; startTime?: string; endTime?: string; note?: string }
 ): InitialValues {
   if (mode === 'edit' && schedule) {
     const timezone = schedule.timezone;
@@ -61,22 +67,22 @@ function buildInitialValues(
     // 周/今日列表的「覆盖日期」仍按 endsAt - 1 计算，避免把零长度的次日算进去。
     const endDate = dateKeyInTimezone(schedule.endsAt, timezone);
     return {
-      date: startDate,
-      endDate,
-      crossDay: startDate !== endDate,
-      startTime: timeInTimezone(schedule.startsAt, timezone),
-      endTime: timeInTimezone(schedule.endsAt, timezone),
-      note: schedule.note ?? '',
+      date: preset?.date ?? startDate,
+      endDate: preset?.date ?? endDate,
+      crossDay: preset?.date ? false : startDate !== endDate,
+      startTime: preset?.startTime ?? timeInTimezone(schedule.startsAt, timezone),
+      endTime: preset?.endTime ?? timeInTimezone(schedule.endsAt, timezone),
+      note: preset?.note ?? (schedule.note ?? ''),
     };
   }
-  const today = todayDateKey(displayTimezone);
+  const baseDate = preset?.date || todayDateKey(displayTimezone);
   return {
-    date: today,
-    endDate: today,
+    date: baseDate,
+    endDate: baseDate,
     crossDay: false,
-    startTime: '09:00',
-    endTime: '10:00',
-    note: '',
+    startTime: preset?.startTime || '09:00',
+    endTime: preset?.endTime || '10:00',
+    note: preset?.note || '',
   };
 }
 
@@ -85,11 +91,20 @@ export default function ScheduleEditor({
   attemptId,
   schedule,
   displayTimezone,
+  initialDate,
+  initialStartTime,
+  initialEndTime,
+  initialNote,
   onSaved,
   onCancel,
 }: Props) {
   const initial = useRef<InitialValues>(
-    buildInitialValues(mode, schedule, displayTimezone)
+    buildInitialValues(mode, schedule, displayTimezone, {
+      date: initialDate,
+      startTime: initialStartTime,
+      endTime: initialEndTime,
+      note: initialNote,
+    })
   ).current;
 
   // 编辑时沿用安排自己的时区，避免只改备注却把时间平移；新建时使用当前显示时区。

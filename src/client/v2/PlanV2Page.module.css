@@ -1,5 +1,9 @@
 /* 拾念 V2 · 正式计划详情页样式（Notion 内容优先 + Apple 轻盈留白） */
 
+.pageContainer {
+  padding: 22px 28px 40px;
+}
+
 .breadcrumb {
   display: flex;
   align-items: center;
@@ -81,17 +85,16 @@
 .stepCards {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .stepCard {
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 14px 4px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .stepCardTop {
@@ -275,6 +278,10 @@
 }
 
 @media (max-width: 900px) {
+  .pageContainer {
+    padding: 14px 16px 28px;
+  }
+
   .planTitle {
     font-size: 20px;
   }

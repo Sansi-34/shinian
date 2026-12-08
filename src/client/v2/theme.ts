@@ -10,17 +10,37 @@ const EVENT = 'shinian:v2-theme';
 
 export function readV2Theme(): V2Theme {
   try {
-    return localStorage.getItem(THEME_KEY) === 'paper' ? 'paper' : 'dark';
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'dark' || saved === 'paper') return saved;
+    return 'paper';
   } catch {
-    return 'dark';
+    return 'paper';
+  }
+}
+
+export function applyV2ThemeToDocument(theme: V2Theme): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.v2Theme = theme;
   }
 }
 
 export function useV2Theme(): [V2Theme, (t: V2Theme) => void] {
-  const [theme, setTheme] = useState<V2Theme>(readV2Theme);
+  const [theme, setTheme] = useState<V2Theme>(() => {
+    const initial = readV2Theme();
+    applyV2ThemeToDocument(initial);
+    return initial;
+  });
 
   useEffect(() => {
-    const sync = () => setTheme(readV2Theme());
+    applyV2ThemeToDocument(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const sync = () => {
+      const next = readV2Theme();
+      applyV2ThemeToDocument(next);
+      setTheme(next);
+    };
     window.addEventListener(EVENT, sync);
     window.addEventListener('storage', sync);
     return () => {
@@ -35,6 +55,7 @@ export function useV2Theme(): [V2Theme, (t: V2Theme) => void] {
     } catch {
       /* localStorage 不可用时只改本组件 */
     }
+    applyV2ThemeToDocument(next);
     setTheme(next);
     window.dispatchEvent(new Event(EVENT));
   }

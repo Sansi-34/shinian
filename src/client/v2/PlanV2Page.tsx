@@ -2,13 +2,14 @@
 // 能力：查看步骤与关联实践记录、发起步骤实践/排程、调整计划（含保护已有实践）、
 // 生命周期流转（暂停 / 恢复 / 完成 / 放弃 / 重新开始）、请 AI 给调整草案、查看修订历史与归属主题。
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
 import type {
   PlanContent,
   PlanDraft,
   PlanStatus,
   PlanStep,
+  PlanStepView,
   PlanVersion,
   PracticeAttempt,
   Topic,
@@ -21,7 +22,6 @@ import {
   workspacePlanErrorText,
 } from '../types';
 import { todayDateKey, useDisplayTimezone } from '../scheduleTime';
-import ScheduleEditor from '../components/ScheduleEditor';
 import { dayLabel } from './format';
 import V2Shell from './V2Shell';
 import Module from './ui/Module';
@@ -30,9 +30,11 @@ import Button from './ui/Button';
 import Spinner from './ui/Spinner';
 import Modal from './ui/Modal';
 import HoldConfirm from './ui/HoldConfirm';
+import ReturnBar from './ui/ReturnBar';
 import PlanDraftEditor from './plan/PlanDraftEditor';
 import PlanConfirmSheet from './plan/PlanConfirmSheet';
 import PlanDraftGeneratorModal from './plan/PlanDraftGeneratorModal';
+import PlanStepScheduleModal from './schedule/PlanStepScheduleModal';
 import styles from './PlanV2Page.module.css';
 import './shared.css';
 
@@ -66,20 +68,26 @@ function errMsg(e: unknown, fallback: string): string {
 export default function PlanV2Page() {
   const { planId = '' } = useParams<{ planId: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = searchParams.get('returnTo');
   const [timezone] = useDisplayTimezone();
   const today = todayDateKey(timezone);
   const fmtDay = (ts: number) => dayLabel(ts, timezone, today);
 
   const [plan, setPlan] = useState<WorkspacePlan | null>(null);
+  const [stepViews, setStepViews] = useState<PlanStepView[]>([]);
   const [practices, setPractices] = useState<PracticeAttempt[]>([]);
+  const [allPractices, setAllPractices] = useState<PracticeAttempt[]>([]);
   const [versions, setVersions] = useState<PlanVersion[]>([]);
   const [drafts, setDrafts] = useState<PlanDraft[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [conflictReload, setConflictReload] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<'save' | 'defer' | 'reject' | 'submit' | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -96,20 +104,33 @@ export default function PlanV2Page() {
     attemptId: string;
   } | null>(null);
 
+  // 单步轻量「记录一次实践」弹窗（与标记步骤完成严格区分，不强制总结）
+  const [recordPracticeStep, setRecordPracticeStep] = useState<PlanStep | null>(null);
+  const [recordResultText, setRecordResultText] = useState('');
+  const [recordProblems, setRecordProblems] = useState('');
+  const [recordOpenQuestions, setRecordOpenQuestions] = useState('');
+
+  // 单步「关联已有实践」弹窗
+  const [linkPracticeStep, setLinkPracticeStep] = useState<PlanStep | null>(null);
+
   const load = useCallback(async () => {
     if (!planId) return;
     setLoading(true);
     setError(null);
     try {
-      const [planRes, pracRes, verRes, draftRes, topicRes] = await Promise.all([
+      const [planRes, stepsRes, pracRes, allPracRes, verRes, draftRes, topicRes] = await Promise.all([
         api.getPlan(planId),
+        api.listPlanSteps(planId).catch(() => ({ planId, revision: 1, steps: [] as PlanStepView[] })),
         api.listPractices({ planId, limit: 100 }).catch(() => ({ items: [] as PracticeAttempt[], limit: 100, offset: 0, nextOffset: null })),
+        api.listPractices({ limit: 50 }).catch(() => ({ items: [] as PracticeAttempt[], limit: 50, offset: 0, nextOffset: null })),
         api.listPlanVersions(planId, { limit: 20 }).catch(() => ({ items: [] as PlanVersion[], limit: 20, offset: 0, nextOffset: null })),
         api.listPlanDrafts({ targetPlanId: planId, limit: 20 }).catch(() => ({ items: [] as PlanDraft[], limit: 20, offset: 0, nextOffset: null })),
         api.listTopics({ archived: 'exclude', limit: 100 }).catch(() => ({ topics: [] as Topic[] })),
       ]);
       setPlan(planRes.plan);
+      setStepViews(stepsRes.steps ?? []);
       setPractices(pracRes.items);
+      setAllPractices(allPracRes.items);
       setVersions(verRes.items);
       setDrafts(draftRes.items);
       setTopics(topicRes.topics);
@@ -183,7 +204,9 @@ export default function PlanV2Page() {
   async function handleSaveEdit(content: PlanContent) {
     if (!plan || busy) return;
     setBusy(true);
+    setBusyAction('submit');
     setActionError(null);
+    setConflictReload(false);
     setNotice(null);
     try {
       const res = await api.editPlan(plan.id, {
@@ -196,9 +219,13 @@ export default function PlanV2Page() {
       setNotice(`已保存计划修订（v${res.plan.revision}）。`);
       void load();
     } catch (e) {
+      if (e instanceof ApiError && e.body?.error === 'revision_conflict') {
+        setConflictReload(true);
+      }
       setActionError(errMsg(e, '保存计划修订失败，请重试。'));
     } finally {
       setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -238,28 +265,97 @@ export default function PlanV2Page() {
     }
   }
 
-  async function handleStartPractice(step: PlanStep) {
+  const stepViewById = useMemo(() => {
+    const map = new Map<string, PlanStepView>();
+    for (const sv of stepViews) map.set(sv.id, sv);
+    return map;
+  }, [stepViews]);
+
+  const doneStepsCount = useMemo(
+    () => stepViews.filter((s) => s.status === 'done').length,
+    [stepViews]
+  );
+
+  async function handleStepDecision(
+    step: PlanStep,
+    decision: 'done' | 'skipped' | 'reopened',
+    attemptId?: string
+  ) {
     if (!plan || busy) return;
     setBusy(true);
     setActionError(null);
+    setNotice(null);
     try {
+      const res = await api.decidePlanStep(plan.id, step.id, {
+        decision,
+        revision: plan.revision,
+        operationId: newOperationId(),
+        attemptId,
+      });
+      setStepViews((prev) => {
+        const exists = prev.some((s) => s.id === res.step.id);
+        return exists
+          ? prev.map((s) => (s.id === res.step.id ? res.step : s))
+          : [...prev, res.step];
+      });
+      setLinkPracticeStep(null);
+      setNotice(
+        decision === 'done'
+          ? attemptId
+            ? `已将步骤「${step.title}」标记完成并关联所选实践。`
+            : `已将步骤「${step.title}」标记完成（无需强制填写总结）。`
+          : decision === 'reopened'
+            ? `已重新打开步骤「${step.title}」。`
+            : `已标记跳过步骤「${step.title}」。`
+      );
+    } catch (e) {
+      setActionError(errMsg(e, '更新步骤状态失败，请重试。'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveStepPractice() {
+    if (!plan || !recordPracticeStep || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const resultText = recordResultText.trim() || null;
       const res = await api.createPractice({
         operationId: newOperationId(),
-        step: step.title,
+        step: recordPracticeStep.title,
         topicId: plan.topicId ?? undefined,
         planStep: {
           planId: plan.id,
-          stepId: step.id,
+          stepId: recordPracticeStep.id,
           revision: plan.revision,
         },
-        state: 'in_progress',
-        actionDescription: step.description ?? null,
+        state: resultText ? 'done' : 'in_progress',
+        resultText,
+        problems: recordProblems.trim() || null,
+        openQuestions: recordOpenQuestions.trim() || null,
       });
-      navigate(`/attempt/${res.attempt.id}`);
+      setPractices((prev) => [res.attempt, ...prev]);
+      setRecordPracticeStep(null);
+      setRecordResultText('');
+      setRecordProblems('');
+      setRecordOpenQuestions('');
+      setNotice(
+        `已为「${recordPracticeStep.title}」记录一次实践（步骤完成状态保持由你自主决定）。`
+      );
+      void load();
     } catch (e) {
-      setActionError(errMsg(e, '创建实践记录失败，请重试。'));
+      setActionError(errMsg(e, '保存实践记录失败，请重试。'));
+    } finally {
       setBusy(false);
     }
+  }
+
+  async function handleStartPractice(step: PlanStep) {
+    setRecordPracticeStep(step);
+    setRecordResultText('');
+    setRecordProblems('');
+    setRecordOpenQuestions('');
   }
 
   async function handleOpenScheduleForStep(step: PlanStep) {
@@ -423,7 +519,7 @@ export default function PlanV2Page() {
           {!editing && !activeDraft && (
             <>
               <Button
-                variant="primary"
+                variant={plan.status === 'active' ? 'primary' : 'ghost'}
                 disabled={busy}
                 onClick={() => setEditing(true)}
                 data-testid="plan-edit-toggle"
@@ -577,7 +673,9 @@ export default function PlanV2Page() {
           </div>
         </div>
       ) : (
-        <div data-testid="plan-detail-page">
+        <>
+          <ReturnBar returnTo={returnTo} />
+          <div className={styles.pageContainer} data-testid="plan-detail-page">
           <nav className={styles.breadcrumb} aria-label="计划路径">
             <Link to="/plans" className={styles.breadcrumbLink}>
               规划
@@ -644,9 +742,20 @@ export default function PlanV2Page() {
               initialContent={plan.content}
               practicedStepIds={practicedStepIds}
               busy={busy}
+              busyAction={busyAction}
               error={actionError}
+              conflictReloadAvailable={conflictReload}
+              onReloadLatest={() => {
+                setConflictReload(false);
+                setActionError(null);
+                void load();
+              }}
               onSubmitPlan={handleSaveEdit}
-              onCancel={() => setEditing(false)}
+              onCancel={() => {
+                setEditing(false);
+                setConflictReload(false);
+                setActionError(null);
+              }}
             />
           ) : (
             <>
@@ -665,6 +774,8 @@ export default function PlanV2Page() {
                 <div className={styles.planMetaRow}>
                   <span>共 {plan.content.steps.length} 步</span>
                   <span>·</span>
+                  <span>{doneStepsCount} 步已标记完成</span>
+                  <span>·</span>
                   <span>{stepsWithResultsCount} 步已有实践结果</span>
                   <span>·</span>
                   <span>修订 v{plan.revision}</span>
@@ -674,7 +785,7 @@ export default function PlanV2Page() {
               </header>
 
               {plan.status === 'paused' && (
-                <div className={styles.pausedCallout}>
+                <div className={styles.pausedCallout} data-testid="plan-paused-callout">
                   <span>这份计划目前处于暂停状态，所有已完成的实践记录完好保留。准备好了随时可以继续。</span>
                   <Button
                     variant="primary"
@@ -682,6 +793,19 @@ export default function PlanV2Page() {
                     onClick={() => void handleTransition('active')}
                   >
                     恢复计划
+                  </Button>
+                </div>
+              )}
+
+              {plan.status === 'abandoned' && (
+                <div className={styles.pausedCallout} data-testid="plan-abandoned-callout">
+                  <span>这份计划已放弃。你之前记下的真实实践观察与经验均完整保留，随时也可重新启动。</span>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void handleTransition('active')}
+                  >
+                    重新开始计划
                   </Button>
                 </div>
               )}
@@ -694,6 +818,8 @@ export default function PlanV2Page() {
                 ) : (
                   <div className={styles.stepCards}>
                     {plan.content.steps.map((step, idx) => {
+                      const stepView = stepViewById.get(step.id);
+                      const stepDone = stepView?.status === 'done';
                       const stepPractices = practicesByStep.get(step.id) ?? [];
                       const deps = (step.dependsOn ?? [])
                         .map((depId) => stepTitleById.get(depId))
@@ -712,7 +838,17 @@ export default function PlanV2Page() {
                               </span>
                               <div className={styles.stepBody}>
                                 <div className={styles.stepTitleLine}>
-                                  <span className={styles.stepTitle}>{step.title}</span>
+                                  <span
+                                    className={styles.stepTitle}
+                                    style={stepDone ? { opacity: 0.72 } : undefined}
+                                  >
+                                    {step.title}
+                                  </span>
+                                  {stepDone && (
+                                    <span data-testid={`plan-step-done-pill-${idx}`}>
+                                      <Pill kind="done">已完成</Pill>
+                                    </span>
+                                  )}
                                   {step.optional && <Pill kind="idle">可选</Pill>}
                                   {step.estimatedMinutes && (
                                     <span className={styles.versionMeta}>
@@ -736,11 +872,33 @@ export default function PlanV2Page() {
                                 type="button"
                                 className="v2-miniBtn"
                                 disabled={busy}
+                                onClick={() =>
+                                  void handleStepDecision(step, stepDone ? 'reopened' : 'done')
+                                }
+                                data-testid={`plan-step-decision-${idx}`}
+                              >
+                                {stepDone ? '重新打开' : '标记完成'}
+                              </button>
+                              <button
+                                type="button"
+                                className="v2-miniBtn"
+                                disabled={busy}
                                 onClick={() => void handleStartPractice(step)}
                                 data-testid={`plan-step-practice-${idx}`}
                               >
-                                {stepPractices.length > 0 ? '+ 再记一次实践' : '开始实践'}
+                                {stepPractices.length > 0 ? '+ 记录实践' : '记录一次实践'}
                               </button>
+                              {allPractices.filter((p) => !p.planId || p.planId === plan.id).length > 0 && (
+                                <button
+                                  type="button"
+                                  className="v2-miniBtn"
+                                  disabled={busy}
+                                  onClick={() => setLinkPracticeStep(step)}
+                                  data-testid={`plan-step-link-practice-${idx}`}
+                                >
+                                  关联已有实践
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="v2-miniBtn"
@@ -858,26 +1016,133 @@ export default function PlanV2Page() {
             />
           )}
 
-          <Modal
+          <PlanStepScheduleModal
             open={Boolean(scheduleStep)}
-            title={scheduleStep ? `为步骤安排日程：${scheduleStep.step.title}` : '安排日程'}
-            width={520}
+            plan={plan}
+            step={scheduleStep?.step ?? null}
+            attemptId={scheduleStep?.attemptId ?? null}
+            timezone={timezone}
             onClose={() => setScheduleStep(null)}
+            onSaved={() => {
+              const title = scheduleStep?.step.title ?? '该步骤';
+              setScheduleStep(null);
+              setNotice(`已为「${title}」创建日程占位。`);
+            }}
+          />
+
+          {/* 单步轻量记录一次实践弹窗（不自动改步骤完成标记，不强制写总结） */}
+          <Modal
+            open={Boolean(recordPracticeStep)}
+            title={recordPracticeStep ? `记录一次实践：${recordPracticeStep.title}` : '记录一次实践'}
+            width={500}
+            onClose={() => {
+              if (!busy) setRecordPracticeStep(null);
+            }}
+            footer={
+              <>
+                <Button variant="ghost" disabled={busy} onClick={() => setRecordPracticeStep(null)}>
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => void handleSaveStepPractice()}
+                  data-testid="plan-record-practice-submit"
+                >
+                  {busy ? '保存中…' : '保存实践记录'}
+                </Button>
+              </>
+            }
           >
-            {scheduleStep && (
-              <ScheduleEditor
-                mode="create"
-                attemptId={scheduleStep.attemptId}
-                displayTimezone={timezone}
-                onSaved={() => {
-                  setScheduleStep(null);
-                  setNotice(`已为「${scheduleStep.step.title}」创建日程占位。`);
-                }}
-                onCancel={() => setScheduleStep(null)}
-              />
-            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p className="v2-groupNote" style={{ margin: 0 }}>
+                只需记下真实发生的事；所有字段均可选，也不会自动把步骤标为已完成。
+              </p>
+              <div className="v2-field">
+                <label className="v2-fieldLabel">实际结果 / 观察（可选）</label>
+                <textarea
+                  className="v2-textarea"
+                  rows={3}
+                  value={recordResultText}
+                  placeholder="例如：完成了最小工程下载，LED 按 500ms 闪烁正常…"
+                  onChange={(e) => setRecordResultText(e.target.value)}
+                  data-testid="plan-record-practice-result"
+                />
+              </div>
+              <div className="v2-field">
+                <label className="v2-fieldLabel">遇到的问题（可选）</label>
+                <input
+                  type="text"
+                  className="v2-input"
+                  style={{ width: '100%', maxWidth: 'none' }}
+                  value={recordProblems}
+                  placeholder="例如：ST-Link 驱动重装了一次"
+                  onChange={(e) => setRecordProblems(e.target.value)}
+                />
+              </div>
+              <div className="v2-field">
+                <label className="v2-fieldLabel">尚未解决的问题（可选）</label>
+                <input
+                  type="text"
+                  className="v2-input"
+                  style={{ width: '100%', maxWidth: 'none' }}
+                  value={recordOpenQuestions}
+                  placeholder="例如：休眠模式下引脚电平还未验证"
+                  onChange={(e) => setRecordOpenQuestions(e.target.value)}
+                />
+              </div>
+            </div>
+          </Modal>
+
+          {/* 单步关联已有实践弹窗 */}
+          <Modal
+            open={Boolean(linkPracticeStep)}
+            title={linkPracticeStep ? `关联已有实践：${linkPracticeStep.title}` : '关联已有实践'}
+            width={500}
+            onClose={() => setLinkPracticeStep(null)}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <p className="v2-groupNote" style={{ margin: 0 }}>
+                选择一条已记录的实践（独立实践或本计划实践）关联到该步骤并标记完成：
+              </p>
+              {allPractices
+                .filter((p) => !p.planId || p.planId === plan.id)
+                .slice(0, 12)
+                .map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 0',
+                      borderBottom: '1px solid var(--line)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>{p.step}</div>
+                      {p.resultText && (
+                        <div className="v2-muted" style={{ fontSize: 12 }}>
+                          {p.resultText.slice(0, 60)}
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        linkPracticeStep && void handleStepDecision(linkPracticeStep, 'done', p.id)
+                      }
+                    >
+                      关联并标记完成
+                    </Button>
+                  </div>
+                ))}
+            </div>
           </Modal>
         </div>
+        </>
       )}
     </V2Shell>
   );

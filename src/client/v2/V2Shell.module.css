@@ -3,9 +3,10 @@
   z-index: 1;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 276px;
+  grid-template-columns: 244px minmax(0, 1fr) 284px;
   min-height: 100dvh;
-  margin-left: var(--rail);
+  margin-left: var(--sidebar-w, var(--rail-expanded, 224px));
+  padding-top: var(--topbar, 40px);
   padding-bottom: var(--status);
   background: transparent;
   color: var(--ink);
@@ -13,14 +14,23 @@
   font-size: var(--fs-body);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  transition: margin-left 180ms var(--ease-out);
+}
+
+.shellSidebarExpanded {
+  margin-left: var(--rail-expanded, 224px);
+}
+
+.shellSidebarCollapsed {
+  margin-left: var(--rail, 56px);
 }
 
 /* 没有左栏 / 右栏时自动折叠该轨道 */
 .shell:not(:has(.left)) {
-  grid-template-columns: minmax(0, 1fr) 276px;
+  grid-template-columns: minmax(0, 1fr) 284px;
 }
 .shell:not(:has(.right)) {
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
 }
 .shell:not(:has(.left)):not(:has(.right)) {
   grid-template-columns: minmax(0, 1fr);
@@ -100,19 +110,21 @@
 }
 
 @media (min-width: 901px) {
-  .left {
+  .left,
+  .right {
     position: sticky;
-    top: 0;
+    top: var(--topbar, 40px);
     display: flex;
     flex-direction: column;
-    height: calc(100dvh - var(--status));
-    max-height: calc(100dvh - var(--status));
+    height: calc(100dvh - var(--topbar, 40px) - var(--status));
+    max-height: calc(100dvh - var(--topbar, 40px) - var(--status));
     overflow: hidden;
   }
   .colHead {
     flex: none;
   }
-  .leftBody {
+  .leftBody,
+  .rightBody {
     flex: 1 1 auto;
     min-height: 0;
     overflow-x: hidden;
@@ -120,6 +132,26 @@
     overscroll-behavior: contain;
     padding-bottom: var(--sp-4);
   }
+}
+
+.rightCloseBtn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rightCloseBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .themeBtn {
@@ -168,27 +200,89 @@
   }
 }
 
-/* 窄桌面（941px–1220px）：收紧侧栏宽度，保持三栏并排避免折行裁切 */
-@media (max-width: 1220px) and (min-width: 941px) {
-  .shell {
-    grid-template-columns: 212px minmax(0, 1fr) 232px;
+/* 中宽桌面（1061px–1220px）：按导航是否折叠动态分配副栏宽度，避免展开时挤压、折叠时浪费空间 */
+@media (max-width: 1220px) and (min-width: 1061px) {
+  .shell.shellSidebarExpanded {
+    grid-template-columns: 212px minmax(0, 1fr) 236px;
   }
-  .shell:not(:has(.left)) {
-    grid-template-columns: minmax(0, 1fr) 232px;
+  .shell.shellSidebarExpanded:not(:has(.left)) {
+    grid-template-columns: minmax(0, 1fr) 236px;
   }
-  .shell:not(:has(.right)) {
+  .shell.shellSidebarExpanded:not(:has(.right)) {
     grid-template-columns: 212px minmax(0, 1fr);
+  }
+  .shell.shellSidebarCollapsed {
+    grid-template-columns: 236px minmax(0, 1fr) 268px;
+  }
+  .shell.shellSidebarCollapsed:not(:has(.left)) {
+    grid-template-columns: minmax(0, 1fr) 268px;
+  }
+  .shell.shellSidebarCollapsed:not(:has(.right)) {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+  .shell.shellSidebarExpanded:not(:has(.left)):not(:has(.right)),
+  .shell.shellSidebarCollapsed:not(:has(.left)):not(:has(.right)) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* 中等宽度（窄桌面 901px–940px）：右栏自然流排到主内容下方并留足底栏安全区 */
-@media (max-width: 940px) and (min-width: 901px) {
-  .shell {
-    grid-template-columns: 216px minmax(0, 1fr);
+/* 紧凑桌面（961px–1060px）：折叠态仍可三栏舒展并排；展开态提前将右栏落到下方避免中央被压窄 */
+@media (max-width: 1060px) and (min-width: 961px) {
+  .shell.shellSidebarCollapsed {
+    grid-template-columns: 208px minmax(0, 1fr) 232px;
+  }
+  .shell.shellSidebarCollapsed:not(:has(.left)) {
+    grid-template-columns: minmax(0, 1fr) 232px;
+  }
+  .shell.shellSidebarCollapsed:not(:has(.right)) {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  .shell.shellSidebarCollapsed:not(:has(.left)):not(:has(.right)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shell.shellSidebarExpanded {
+    grid-template-columns: 212px minmax(0, 1fr);
     grid-auto-rows: max-content;
     padding-bottom: calc(var(--status) + var(--sp-6));
   }
-  .shell:not(:has(.left)) {
+  .shell.shellSidebarExpanded:not(:has(.left)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shell.shellSidebarExpanded .left {
+    grid-row: 1 / span 2;
+  }
+  .shell.shellSidebarExpanded .center {
+    padding-bottom: var(--sp-4);
+  }
+  .shell.shellSidebarExpanded .right {
+    position: static;
+    top: auto;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .shell.shellSidebarExpanded .rightBody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--sp-4);
+    overflow: visible;
+  }
+}
+
+/* 窄桌面（901px–960px）：统一将右栏自然流排到主内容下方并重置 sticky 高度 */
+@media (max-width: 960px) and (min-width: 901px) {
+  .shell,
+  .shell.shellSidebarExpanded,
+  .shell.shellSidebarCollapsed {
+    grid-template-columns: 212px minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    padding-bottom: calc(var(--status) + var(--sp-6));
+  }
+  .shell:not(:has(.left)),
+  .shell.shellSidebarExpanded:not(:has(.left)),
+  .shell.shellSidebarCollapsed:not(:has(.left)) {
     grid-template-columns: minmax(0, 1fr);
   }
   .left {
@@ -198,6 +292,11 @@
     padding-bottom: var(--sp-4);
   }
   .right {
+    position: static;
+    top: auto;
+    height: auto;
+    max-height: none;
+    overflow: visible;
     border-left: 0;
     border-top: 1px solid var(--line);
   }
@@ -205,12 +304,15 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: var(--sp-4);
+    overflow: visible;
   }
 }
 
 /* 移动端（≤900px）：左栏收进顶部抽屉，主内容优先，右栏在下方自然流排布 */
 @media (max-width: 900px) {
   .shell,
+  .shell.shellSidebarExpanded,
+  .shell.shellSidebarCollapsed,
   .shell:not(:has(.left)),
   .shell:not(:has(.right)),
   .shell:not(:has(.left)):not(:has(.right)) {
@@ -231,7 +333,7 @@
   .mobileBar {
     order: 0;
     position: sticky;
-    top: 0;
+    top: var(--topbar, 40px);
     z-index: 25;
     display: flex;
     align-items: center;

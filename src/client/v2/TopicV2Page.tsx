@@ -2,12 +2,15 @@
 // 主题是一组稳定 ID 的集合：成员可以是念头或经验，成员之间不代表相似或支持。
 // 这里能做的事：改标题与探索问题、收/移记录、固定下次继续、归档/恢复、删除。
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
 import type {
+  ExternalResource,
+  KnowledgeRelation,
   PlanContent,
   PlanDraft,
   PlanStatus,
+  PracticeAttempt,
   Topic,
   TopicAttempt,
   TopicCandidate,
@@ -19,6 +22,7 @@ import {
   newOperationId,
   PLAN_DRAFT_STATUS_LABEL,
   PLAN_STATUS_LABEL,
+  RESOURCE_TYPE_LABEL,
   workspacePlanErrorText,
 } from '../types';
 import { topicAwareHref, topicUrl, type TopicNavContext } from '../components/topicNav';
@@ -33,9 +37,13 @@ import Button from './ui/Button';
 import Spinner from './ui/Spinner';
 import Modal from './ui/Modal';
 import HoldConfirm from './ui/HoldConfirm';
+import ReturnBar from './ui/ReturnBar';
+import { useDesktop } from './desktop/DesktopContext';
+import { useUnsavedWarning } from './desktop/draftStore';
 import PlanDraftEditor from './plan/PlanDraftEditor';
 import PlanConfirmSheet from './plan/PlanConfirmSheet';
 import PlanDraftGeneratorModal from './plan/PlanDraftGeneratorModal';
+import ResourceQuickImportPanel from './resource/ResourceQuickImportPanel';
 import './shared.css';
 
 const newOpId = () => 'v2top-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
@@ -78,10 +86,14 @@ type ModalKind = 'members' | 'next' | 'delete' | null;
 export default function TopicV2Page() {
   const { topicId = '' } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = searchParams.get('returnTo');
   const [tz] = useDisplayTimezone();
+  const { pushNotice } = useDesktop();
 
   const [topic, setTopic] = useState<Topic | null>(null);
   const [attempts, setAttempts] = useState<TopicAttempt[]>([]);
+  const [topicPractices, setTopicPractices] = useState<PracticeAttempt[]>([]);
   const [plans, setPlans] = useState<WorkspacePlan[]>([]);
   const [drafts, setDrafts] = useState<PlanDraft[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,6 +123,7 @@ export default function TopicV2Page() {
   const [questionDraft, setQuestionDraft] = useState('');
   const [categoryDraft, setCategoryDraft] = useState('');
   const [descDraft, setDescDraft] = useState('');
+  useUnsavedWarning(editing && !busy);
 
   const [modal, setModal] = useState<ModalKind>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -118,17 +131,26 @@ export default function TopicV2Page() {
   const [candQuery, setCandQuery] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [deletePreview, setDeletePreview] = useState<TopicDeletePreview | null>(null);
+  const [topicRelations, setTopicRelations] = useState<KnowledgeRelation[]>([]);
+  const [allResources, setAllResources] = useState<ExternalResource[]>([]);
+  const [importResourceOpen, setImportResourceOpen] = useState(false);
+  const [topicView, setTopicView] = useState<'all' | 'practice' | 'plan' | 'knowledge'>('all');
 
   const load = useCallback(async () => {
     if (!topicId) return;
     setLoading(true);
     setError(null);
     try {
-      const [topicRes, attemptRes, planRes, draftRes] = await Promise.all([
+      const [topicRes, attemptRes, pracRes, planRes, draftRes, relRes, resList] = await Promise.all([
         api.getTopic(topicId),
         api.listTopicAttempts(topicId, { limit: 30 }).catch(() => ({ attempts: [] as TopicAttempt[] })),
+        api.listPractices({ topicId, limit: 50 }).catch(() => ({ items: [] as PracticeAttempt[] })),
         api.listPlans({ topicId, limit: 50 }).catch(() => ({ items: [] as WorkspacePlan[] })),
         api.listPlanDrafts({ limit: 50 }).catch(() => ({ items: [] as PlanDraft[] })),
+        api
+          .listKnowledgeRelations({ node: `topic:${topicId}`, status: 'confirmed', limit: 60 })
+          .catch(() => ({ items: [] as KnowledgeRelation[] })),
+        api.listResources({ limit: 60 }).catch(() => ({ items: [] as ExternalResource[] })),
       ]);
       setTopic(topicRes.topic);
       setNameDraft(topicRes.topic.name);
@@ -136,7 +158,10 @@ export default function TopicV2Page() {
       setCategoryDraft(topicRes.topic.category ?? '');
       setDescDraft(topicRes.topic.description ?? '');
       setAttempts(attemptRes.attempts ?? []);
+      setTopicPractices(pracRes.items ?? []);
       setPlans(planRes.items ?? []);
+      setTopicRelations(relRes.items ?? []);
+      setAllResources(resList.items ?? []);
       setDrafts(
         (draftRes.items ?? []).filter(
           (d) =>
@@ -168,6 +193,29 @@ export default function TopicV2Page() {
   }, [load]);
 
   const members: TopicMember[] = topic?.members ?? [];
+  const experienceMembers = useMemo(
+    () => members.filter((m) => m.type === 'experience'),
+    [members]
+  );
+  const openQuestionItems = useMemo(
+    () =>
+      topicPractices
+        .filter((p) => Boolean(p.openQuestions?.trim() || p.problems?.trim()))
+        .map((p) => ({
+          id: p.id,
+          step: p.step,
+          question: p.openQuestions?.trim() || p.problems?.trim() || '',
+          kind: p.openQuestions?.trim() ? '尚未解决的问题' : '实践遇到的问题',
+          updatedAt: p.updatedAt,
+        })),
+    [topicPractices]
+  );
+  // 合并独立实践（无 captureId 挂在主题下）与成员尝试，避免漏显首页快速记录的主题实践
+  const mergedPracticeHistory = useMemo(() => {
+    const seen = new Set(attempts.map((a) => a.id));
+    const extras = topicPractices.filter((p) => !seen.has(p.id));
+    return extras;
+  }, [attempts, topicPractices]);
   const openAttempts = useMemo(() => attempts.filter((a) => a.state === 'todo' || a.state === 'in_progress'), [attempts]);
   const doneAttempts = useMemo(() => attempts.filter((a) => Boolean(a.resultText?.trim()) || a.state === 'done'), [attempts]);
   // 契约规定：「下次继续」只能固定已有的未完成尝试（todo / in_progress）
@@ -175,6 +223,54 @@ export default function TopicV2Page() {
     () => attempts.filter((a) => a.state === 'todo' || a.state === 'in_progress'),
     [attempts]
   );
+
+  // 关联到本主题的外部参考资料（通过已确认的 knowledge_relations 绑定）
+  const linkedResources = useMemo(() => {
+    const map = new Map(allResources.map((r) => [r.id, r]));
+    const items: Array<{ relationId: string; revision: number; resource: ExternalResource }> = [];
+    for (const rel of topicRelations) {
+      const otherRef = rel.sourceRef === `topic:${topicId}` ? rel.targetRef : rel.sourceRef;
+      if (!otherRef.startsWith('resource:')) continue;
+      const rid = otherRef.slice('resource:'.length);
+      const resObj = map.get(rid);
+      if (resObj) {
+        items.push({ relationId: rel.id, revision: rel.revision, resource: resObj });
+      }
+    }
+    return items;
+  }, [allResources, topicRelations, topicId]);
+
+  const availableResourcesToLink = useMemo(() => {
+    const linkedSet = new Set(linkedResources.map((x) => x.resource.id));
+    return allResources.filter((r) => !linkedSet.has(r.id));
+  }, [allResources, linkedResources]);
+
+  async function linkExistingResource(resourceIdToLink: string) {
+    if (!topic || !resourceIdToLink) return;
+    const resObj = allResources.find((r) => r.id === resourceIdToLink);
+    try {
+      await api.createKnowledgeRelation({
+        sourceRef: `resource:${resourceIdToLink}`,
+        targetRef: `topic:${topic.id}`,
+        type: 'related',
+        basis: `关联外部资料《${resObj?.title.slice(0, 60) ?? ''}》到主题《${topic.name}》`,
+      });
+      await load();
+      setPlanNotice(`已关联外部资料《${resObj?.title ?? '资料'}》。`);
+    } catch (e) {
+      setActionError(errText(e, '关联资料失败，请稍后重试。'));
+    }
+  }
+
+  async function unlinkResourceFromTopic(relationId: string, revision: number) {
+    try {
+      await api.deleteKnowledgeRelation(relationId, revision);
+      setTopicRelations((prev) => prev.filter((r) => r.id !== relationId));
+      setPlanNotice('已解除该资料与当前主题的关联。');
+    } catch (e) {
+      setActionError(errText(e, '解除资料关联失败，请刷新重试。'));
+    }
+  }
 
   async function saveMeta() {
     if (!topic || busy) return;
@@ -284,14 +380,32 @@ export default function TopicV2Page() {
 
   async function toggleArchive() {
     if (!topic || busy) return;
+    const wasArchived = Boolean(topic.archivedAt);
+    const id = topic.id;
     setBusy(true);
     setActionError(null);
     try {
-      const res = topic.archivedAt
-        ? await api.restoreTopic(topic.id, topic.revision, newOpId())
-        : await api.archiveTopic(topic.id, topic.revision, newOpId());
+      const res = wasArchived
+        ? await api.restoreTopic(id, topic.revision, newOpId())
+        : await api.archiveTopic(id, topic.revision, newOpId());
+      const nextRev = res.topic?.revision ?? topic.revision + 1;
       if (res.topic) setTopic(res.topic);
       await load();
+      pushNotice('ok', wasArchived ? '已恢复该主题。' : '已归档该主题。', {
+        actionLabel: '撤销',
+        onAction: async () => {
+          try {
+            const reverted = wasArchived
+              ? await api.archiveTopic(id, nextRev, newOpId())
+              : await api.restoreTopic(id, nextRev, newOpId());
+            if (reverted.topic) setTopic(reverted.topic);
+            await load();
+            pushNotice('info', wasArchived ? '已重新归档该主题。' : '已撤销归档，主题恢复为探索中。');
+          } catch (err) {
+            pushNotice('error', errText(err, '撤销操作失败，请刷新后重试。'));
+          }
+        },
+      });
     } catch (e) {
       setActionError(errText(e, '归档操作失败，请重试。'));
     } finally {
@@ -441,6 +555,13 @@ export default function TopicV2Page() {
           <div>
             <h3 className="v2-groupTitle">操作</h3>
             <div className="v2-sideActions">
+              <Link
+                className="v2-sideAction"
+                to={`/?mode=discuss&topicId=${encodeURIComponent(topicId)}`}
+                data-testid="topic-side-continue-discuss"
+              >
+                <span>进入 AI 对话继续讨论 →</span>
+              </Link>
               <button type="button" className="v2-sideAction" onClick={() => setAiPlanOpen(true)} data-testid="topic-ai-plan-open">
                 <span>+ 与 AI 共同规划</span>
               </button>
@@ -479,7 +600,14 @@ export default function TopicV2Page() {
               >
                 <span>导出 Markdown（ZIP）</span>
               </button>
-              <Link className="v2-sideAction" to="/graph">
+              <Link
+                className="v2-sideAction"
+                to={
+                  topic
+                    ? `/graph?topic=${encodeURIComponent(topic.id)}&fromTopic=${encodeURIComponent(topic.id)}&returnTo=${encodeURIComponent(`/topics/${topic.id}`)}`
+                    : '/graph'
+                }
+              >
                 <span>在知识网络中查看 →</span>
               </Link>
               <button type="button" className="v2-sideAction" onClick={() => void toggleArchive()} disabled={busy}>
@@ -519,6 +647,7 @@ export default function TopicV2Page() {
 
       {topic && (
         <>
+          <ReturnBar returnTo={returnTo} />
           <div className="v2-captureHead">
             {!editing ? (
               <>
@@ -529,6 +658,14 @@ export default function TopicV2Page() {
                 {topic.exploringQuestion && <p className="v2-captureSub">在探索：{topic.exploringQuestion}</p>}
                 {topic.description && <p className="v2-captureSub" style={{ opacity: 0.85 }}>{topic.description}</p>}
                 <div className="v2-captureActions">
+                  <Link
+                    className="v2-ghostLink"
+                    style={{ fontWeight: 500, color: 'var(--ink)' }}
+                    data-testid="topic-continue-ai-chat"
+                    to={`/?mode=discuss&topicId=${encodeURIComponent(topic.id)}`}
+                  >
+                    进入 AI 对话继续讨论 →
+                  </Link>
                   <Button variant="primary" onClick={() => setAiPlanOpen(true)} data-testid="topic-head-ai-plan">
                     与 AI 共同规划
                   </Button>
@@ -631,7 +768,47 @@ export default function TopicV2Page() {
             )}
           </div>
 
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '8px var(--sp-4)',
+              borderBottom: '1px solid var(--line)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="主题工作区分组">
+              {(
+                [
+                  ['all', '全部视图'],
+                  ['practice', `实践与成败 (${openAttempts.length + doneAttempts.length + mergedPracticeHistory.length})`],
+                  ['plan', `规划与下一步 (${plans.length + drafts.length})`],
+                  ['knowledge', `经验、问题与资料 (${experienceMembers.length + openQuestionItems.length + linkedResources.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={topicView === key}
+                  className="v2-miniBtn"
+                  style={
+                    topicView === key
+                      ? { background: 'var(--hover)', color: 'var(--ink)', borderColor: 'var(--line-2)', fontWeight: 500 }
+                      : undefined
+                  }
+                  onClick={() => setTopicView(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* 本主题规划区：草案审阅 + 正式计划 + 手动/AI 入口 */}
+          {(topicView === 'all' || topicView === 'plan') && (
           <Module
             title="主题规划"
             count={plans.length + drafts.length}
@@ -676,6 +853,7 @@ export default function TopicV2Page() {
                   onSaveDraft={handleSaveTopicDraft}
                   onDeferDraft={handleDeferTopicDraft}
                   onRejectDraft={handleRejectTopicDraft}
+                  onContinueDiscuss={() => setAiPlanOpen(true)}
                   onProceedConfirm={(acceptedContent, excludedCount) =>
                     setConfirmPlanState({
                       draft: activeDraft,
@@ -747,7 +925,9 @@ export default function TopicV2Page() {
               />
             ))}
           </Module>
+          )}
 
+          {(topicView === 'all' || topicView === 'plan') && (
           <Module title="下一步" count={next ? 1 : 0}>
             {!next && (
               <p className="v2-state">
@@ -775,7 +955,9 @@ export default function TopicV2Page() {
               </Button>
             </div>
           </Module>
+          )}
 
+          {(topicView === 'all' || topicView === 'practice') && (
           <Module title="进行中的尝试" count={openAttempts.length}>
             {openAttempts.length === 0 && <p className="v2-state">主题成员下没有进行中的尝试。</p>}
             {openAttempts.map((a, i) => (
@@ -790,13 +972,28 @@ export default function TopicV2Page() {
               />
             ))}
           </Module>
+          )}
 
-          <Module title="有结果的尝试" count={doneAttempts.length} defaultOpen={doneAttempts.length > 0}>
-            {doneAttempts.length === 0 && <p className="v2-state">还没有记录结果的尝试。</p>}
+          {(topicView === 'all' || topicView === 'practice') && (
+          <Module title="有结果的尝试" count={doneAttempts.length + mergedPracticeHistory.length} defaultOpen={doneAttempts.length + mergedPracticeHistory.length > 0}>
+            {doneAttempts.length === 0 && mergedPracticeHistory.length === 0 && (
+              <p className="v2-state">还没有记录结果的实践。在首页「记录实践」关联此主题，或推进计划步骤即可自然沉淀。</p>
+            )}
+            {mergedPracticeHistory.map((p, i) => (
+              <Row
+                key={p.id}
+                index={i}
+                time={dayLabel(p.updatedAt, tz, todayDateKey(tz))}
+                to={topicAwareHref('/attempt/' + p.id, currentTopicNav)}
+                title={p.resultText || p.step}
+                sub={`实践：${p.step.slice(0, 36)}`}
+                side={<Pill kind="done">已记录实践</Pill>}
+              />
+            ))}
             {doneAttempts.map((a, i) => (
               <Row
                 key={a.id}
-                index={i}
+                index={mergedPracticeHistory.length + i}
                 time={a.observedAt ? dayLabel(a.observedAt, tz, todayDateKey(tz)) : '—'}
                 to={topicAwareHref('/attempt/' + a.id, currentTopicNav)}
                 title={a.resultText || a.step}
@@ -805,6 +1002,151 @@ export default function TopicV2Page() {
               />
             ))}
           </Module>
+          )}
+
+          {(topicView === 'all' || topicView === 'knowledge') && (
+          <Module title="已沉淀经验" count={experienceMembers.length} defaultOpen={experienceMembers.length > 0}>
+            {experienceMembers.length === 0 ? (
+              <p className="v2-state">还没有归入本主题的经验笔记。可从实践详情整理经验，或用右栏「+ 收一条记录」归入。</p>
+            ) : (
+              experienceMembers.map((m, i) => (
+                <Row
+                  key={m.captureId}
+                  index={i}
+                  time={dayLabel(m.updatedAt ?? m.createdAt, tz, todayDateKey(tz))}
+                  to={topicAwareHref('/experience/' + (m.experienceId ?? m.captureId), currentTopicNav)}
+                  title={m.title}
+                  sub={m.summary ? m.summary.slice(0, 56) : undefined}
+                  side={<Pill kind={m.needsRevision ? 'partial' : 'done'}>{m.needsRevision ? '待核对' : '经验'}</Pill>}
+                />
+              ))
+            )}
+          </Module>
+          )}
+
+          {(topicView === 'all' || topicView === 'knowledge') && (
+          <Module title="尚未解决的问题" count={openQuestionItems.length} defaultOpen={openQuestionItems.length > 0}>
+            {openQuestionItems.length === 0 ? (
+              <p className="v2-state">当前没有挂起的未解问题。</p>
+            ) : (
+              openQuestionItems.map((item, i) => (
+                <Row
+                  key={item.id}
+                  index={i}
+                  time={dayLabel(item.updatedAt, tz, todayDateKey(tz))}
+                  to={topicAwareHref('/attempt/' + item.id, currentTopicNav)}
+                  title={item.question}
+                  sub={`${item.kind} · 来自「${item.step.slice(0, 28)}」`}
+                  side={<Pill kind="partial">待探索</Pill>}
+                />
+              ))
+            )}
+          </Module>
+          )}
+
+          {(topicView === 'all' || topicView === 'knowledge') && (
+          <Module
+            title="参考资料"
+            count={linkedResources.length}
+            defaultOpen={true}
+            action={
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                {availableResourcesToLink.length > 0 && (
+                  <select
+                    className="v2-input"
+                    style={{ fontSize: 12, padding: '2px 22px 2px 7px', maxWidth: 180 }}
+                    value=""
+                    aria-label="关联已有外部资料"
+                    data-testid="topic-link-existing-resource-select"
+                    onChange={(e) => {
+                      if (e.target.value) void linkExistingResource(e.target.value);
+                    }}
+                  >
+                    <option value="">+ 关联已有资料…</option>
+                    {availableResourcesToLink.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="v2-miniBtn"
+                  onClick={() => setImportResourceOpen((v) => !v)}
+                  data-testid="topic-toggle-import-resource-btn"
+                >
+                  {importResourceOpen ? '收起导入' : '+ 收藏新资料'}
+                </button>
+              </div>
+            }
+          >
+            {importResourceOpen && (
+              <div style={{ padding: 'var(--sp-3) var(--sp-4)' }}>
+                <ResourceQuickImportPanel
+                  compact
+                  defaultTopicId={topic.id}
+                  onClose={() => setImportResourceOpen(false)}
+                  onImported={({ resource }) => {
+                    setImportResourceOpen(false);
+                    setPlanNotice(`已收藏并关联资料《${resource.title}》。`);
+                    void load();
+                  }}
+                />
+              </div>
+            )}
+
+            {linkedResources.length === 0 && !importResourceOpen ? (
+              <p className="v2-state" data-testid="topic-resources-empty">
+                尚未关联外部参考资料。你可以把相关的 PDF 手册、网页文章或论文摘录关联到这里，随时带入主题对话。
+              </p>
+            ) : (
+              linkedResources.map(({ relationId, revision, resource: res }, i) => (
+                <Row
+                  key={res.id}
+                  index={i}
+                  time={dayLabel(res.updatedAt, tz, todayDateKey(tz))}
+                  to={`/resource/${encodeURIComponent(res.id)}`}
+                  title={res.title}
+                  sub={`${RESOURCE_TYPE_LABEL[res.resourceType]} · ${
+                    res.extractionStatus === 'completed'
+                      ? `${res.charCount} 字可检索原文`
+                      : '仅保存链接 / 无文字层'
+                  }`}
+                  side={
+                    <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                      {res.extractionStatus === 'completed' && (
+                        <Link
+                          to={`/?mode=discuss&topicId=${encodeURIComponent(
+                            topic.id
+                          )}&resourceId=${encodeURIComponent(res.id)}`}
+                          className="v2-miniBtn"
+                          style={{ textDecoration: 'none' }}
+                          onClick={(e) => e.stopPropagation()}
+                          data-testid={`topic-resource-chat-${res.id}`}
+                        >
+                          带入对话
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        className="v2-miniBtn"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void unlinkResourceFromTopic(relationId, revision);
+                        }}
+                        data-testid={`topic-resource-unlink-${res.id}`}
+                      >
+                        移除关联
+                      </button>
+                    </div>
+                  }
+                />
+              ))
+            )}
+          </Module>
+          )}
         </>
       )}
 
@@ -947,9 +1289,14 @@ export default function TopicV2Page() {
           topicId={topic.id}
           topicName={topic.name}
           onCompleted={(plan, scheduledCount) => {
+            const confirmedDraftId = confirmPlanState.draft?.id ?? null;
             setConfirmPlanState(null);
             setActiveDraft(null);
             setManualPlanOpen(false);
+            setPlans((prev) => [plan, ...prev.filter((p) => p.id !== plan.id)]);
+            if (confirmedDraftId) {
+              setDrafts((prev) => prev.filter((d) => d.id !== confirmedDraftId));
+            }
             setPlanNotice(
               scheduledCount > 0
                 ? `已创建正式计划《${plan.content.title}》并排入 ${scheduledCount} 条日程。`

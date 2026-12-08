@@ -76,21 +76,24 @@
   justify-content: center;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--line);
-  border-radius: 9999px;
-  background: var(--hover);
-  color: var(--ink-2);
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 18px;
+  line-height: 1;
   cursor: pointer;
-  transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 180ms var(--ease-spring);
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
 }
-.close:active {
-  transform: scale(0.92);
+.close:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
 }
 @media (hover: hover) and (pointer: fine) {
   .close:hover {
-    background: var(--line-2);
+    background: var(--hover);
+    border-color: var(--line);
     color: var(--ink);
-    transform: rotate(90deg);
   }
 }
 

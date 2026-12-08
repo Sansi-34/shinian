@@ -4,21 +4,30 @@
   justify-content: center;
   gap: var(--sp-2);
   min-height: 34px;
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: var(--r-1);
   border: 1px solid transparent;
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   transition:
-    background 140ms var(--ease-out),
-    border-color 140ms var(--ease-out),
-    color 140ms var(--ease-out),
-    transform 100ms var(--ease-out);
+    background 120ms var(--ease-out),
+    border-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
 }
-.btn:active:not(:disabled) {
-  transform: scale(0.97);
+
+.sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--fs-meta);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
 }
 
 /* 禁用态不用"整体半透明"：显式给一块中性面 + 可读的次级文字 */
@@ -29,11 +38,14 @@
 
 /* 克制纯色高反差主按钮（暗色暖白 / 纸张墨黑，无渐变、无光晕） */
 .primary {
-  padding: 0 16px;
+  padding: 0 15px;
   border-radius: var(--r-1);
   background: var(--cta-bg);
   color: var(--cta-ink);
   border-color: transparent;
+}
+.primary.sm {
+  padding: 0 11px;
 }
 .primary:disabled {
   background: var(--sunk);
@@ -41,25 +53,63 @@
   border-color: var(--line);
 }
 
+.secondary,
 .ghost {
   background: var(--raise);
   border-color: var(--line-2);
   color: var(--ink);
+}
+.secondary:disabled,
+.ghost:disabled {
+  background: var(--sunk);
+  border-color: var(--line);
+  color: var(--ink-3);
+}
+
+.subtle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+}
+.subtle:disabled {
+  color: var(--ink-3);
+}
+
+.danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--st-fail) 48%, transparent);
+  color: var(--st-fail);
+}
+.danger:disabled {
+  border-color: var(--line);
+  color: var(--ink-3);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .primary:hover:not(:disabled) {
     background: var(--cta-bg-hover);
   }
+  .secondary:hover:not(:disabled),
   .ghost:hover:not(:disabled) {
     background: var(--hover);
     border-color: var(--cyan-border);
+  }
+  .subtle:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .danger:hover:not(:disabled) {
+    background: var(--st-fail-bg);
+    border-color: var(--st-fail);
   }
 }
 
 @media (max-width: 900px) {
   .btn {
     min-height: 38px;
+  }
+  .sm {
+    min-height: 32px;
   }
 }
 

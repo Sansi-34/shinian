@@ -1529,6 +1529,9 @@ export default function ReviewPage() {
             按本地时区查看这段时间实际记录的念头、尝试、结果与引用；需要时再让 AI 回顾。
           </p>
         </div>
+        <Link to="/diary?view=review" className="btn small">
+          在「成长」查看融合回顾与时间线 →
+        </Link>
       </header>
 
       <section className="review-range" aria-label="回顾范围">

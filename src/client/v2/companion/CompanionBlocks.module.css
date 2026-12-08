@@ -1,0 +1,363 @@
+/* 拾念 V2 · 统一 AI 伙伴内联能力组件样式（与 tokens.css 暖纸/碳灰双主题完全一致） */
+/* 严守视觉规范：零发光、零浮夸动画、低饱和强调色、一致的 4/8px 间距与克制边框 */
+
+.toolBar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.toolRunningRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  padding: 2px 0;
+}
+
+.toolToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 120ms var(--ease-out), border-color 120ms var(--ease-out), background 120ms var(--ease-out);
+}
+.toolToggle:hover {
+  color: var(--ink-2);
+  border-color: var(--line-2);
+  background: var(--hover);
+}
+
+.arrow {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 120ms var(--ease-out);
+}
+.arrowOpen {
+  transform: rotate(90deg);
+}
+
+.toolDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--sunk);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.toolStepRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+
+.toolStepName {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.toolStepMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.degradedNotice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--st-partial-bg);
+  color: var(--st-partial);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 统一内联建议卡片：规划草案/记忆候选/日程协调/知识关联/歧义确认共用视觉语言 */
+.inlineCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-top: 2px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line-2);
+  background: var(--sunk);
+}
+
+.inlineCardQuiet {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  margin-top: 2px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--sunk);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cardTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cardLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.cardSub {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.cardDesc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.candidateChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.candidateBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--raise);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+.candidateBtn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--ink-3);
+}
+.candidateBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.slotList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slotItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--raise);
+}
+
+.slotMain {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 200px;
+}
+
+.slotMain input[type='checkbox'] {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.slotInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slotTime {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.slotBasis {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.editGrid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.smallInput,
+.smallSelect {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--raise);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.confirmPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--accent-border);
+  background: var(--raise);
+}
+
+.confirmTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.confirmNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.primaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), opacity 120ms var(--ease-out);
+}
+.primaryBtn:hover:not(:disabled) {
+  background: var(--cta-bg-hover);
+}
+.primaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ghostBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+.ghostBtn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+.ghostBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.linkBtn {
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.linkBtn:hover {
+  text-decoration: underline;
+}
+
+.errorMsg {
+  margin: 0;
+  font-size: 12px;
+  color: var(--st-fail);
+}
+
+.doneMsg {
+  color: var(--st-done);
+  font-weight: 500;
+}

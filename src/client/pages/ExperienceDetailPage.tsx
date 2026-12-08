@@ -9,6 +9,8 @@ import type {
   ExperienceDeletePreview,
   ExperienceAttempt,
   ExperiencePublic,
+  KnowledgeRelation,
+  WorkspaceAiReference,
 } from '../types';
 import {
   OUTCOME_LABEL,
@@ -21,6 +23,7 @@ import ExperienceEditor from '../components/ExperienceEditor';
 import CaptureLinksPanel from '../components/CaptureLinksPanel';
 import TopicMembership from '../components/TopicMembership';
 import { readTopicNav, topicAwareHref } from '../components/topicNav';
+import { describeReturnTarget } from '../v2/ui/ReturnBar';
 
 function errorText(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
@@ -37,6 +40,8 @@ export default function ExperienceDetailPage() {
   const [searchParams] = useSearchParams();
   const topicNav = readTopicNav(searchParams);
   const [experience, setExperience] = useState<ExperiencePublic | null>(null);
+  const [relations, setRelations] = useState<KnowledgeRelation[]>([]);
+  const [relationNodes, setRelationNodes] = useState<Map<string, WorkspaceAiReference>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -57,17 +62,28 @@ export default function ExperienceDetailPage() {
   const [archiving, setArchiving] = useState(false);
   const attemptOperationRef = useRef(newOperationId());
 
-  async function load() {
+  async function load(silent = false) {
     if (!id) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
+    const currentId = id;
+    api
+      .listKnowledgeRelations({ node: `experience:${currentId}`, status: 'confirmed', limit: 30 })
+      .then((relRes) => {
+        setRelations(relRes.items ?? []);
+        setRelationNodes(new Map((relRes.nodes ?? []).map((n) => [n.ref, n])));
+      })
+      .catch(() => {
+        setRelations([]);
+        setRelationNodes(new Map());
+      });
     try {
-      const res = await api.getExperience(id);
+      const res = await api.getExperience(currentId);
       setExperience(res.experience);
     } catch (e) {
       setError(errorText(e, '这份经验已不存在或不可访问。'));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -125,11 +141,11 @@ export default function ExperienceDetailPage() {
       attemptOperationRef.current = newOperationId();
       setCreatedAttempt(res.attempt);
       setNotice('已创建这次尝试。记录实际结果后，回到这里就能看到它并修订经验。');
-      await load();
+      await load(true);
     } catch (e) {
       if (e instanceof ApiError && e.body?.error === 'experience_version_conflict') {
         setAttemptError('这份经验刚刚被修改，页面已刷新，请重新确认后再试一步。');
-        void load();
+        void load(true);
       } else if (e instanceof ApiError && e.status === 409 && e.body?.error === 'capture_unavailable') {
         setAttemptError('所属念头已不可用，请重新选择。');
       } else {
@@ -152,7 +168,7 @@ export default function ExperienceDetailPage() {
         await api.archiveCapture(experience.id);
         setNotice('已归档。归档不会删除经验，也不会删除来源。');
       }
-      await load();
+      await load(true);
     } catch (e) {
       setError(errorText(e, '归档操作失败。'));
     } finally {
@@ -219,11 +235,11 @@ export default function ExperienceDetailPage() {
     <div className="page experience-page">
       <div className="crumb">
         <Link to="/experiences">← 我的经验</Link>
-        {topicNav.fromTopic && topicNav.returnTo && (
+        {topicNav.returnTo && (
           <>
             {' · '}
             <Link to={topicNav.returnTo} className="topic-back-link" data-testid="experience-back-topic">
-              ← 返回主题
+              ← {topicNav.fromTopic ? '返回主题' : describeReturnTarget(topicNav.returnTo)}
             </Link>
           </>
         )}
@@ -302,7 +318,11 @@ export default function ExperienceDetailPage() {
       <section className="section experience-understanding" aria-label="我的理解">
         <div className="section-head">
           <h3>我的理解</h3>
-          <span className="muted">用户总结，不是原始观察</span>
+          <span className="muted">
+            {experience.derivation.by === 'model'
+              ? '经你确认的 AI 整理内容，仍需结合下方原始观察核对'
+              : '用户确认的经验总结，不是原始观察'}
+          </span>
         </div>
         {experience.understanding ? (
           <p className="experience-body">{experience.understanding}</p>
@@ -313,22 +333,26 @@ export default function ExperienceDetailPage() {
         )}
       </section>
 
-      {(experience.conditions || experience.limitations) && (
-        <section className="section experience-conditions" aria-label="条件与限制">
-          {experience.conditions && (
-            <div>
-              <h4>适用条件</h4>
-              <p className="experience-body">{experience.conditions}</p>
-            </div>
+      <section className="section experience-conditions" aria-label="条件与未验证部分">
+        {experience.conditions && (
+          <div>
+            <h4>实践背景与适用条件</h4>
+            <p className="experience-body">{experience.conditions}</p>
+          </div>
+        )}
+        <div>
+          <h4>未验证的部分与限制边界</h4>
+          {experience.limitations ? (
+            <p className="experience-body">{experience.limitations}</p>
+          ) : (
+            <p className="muted">
+              {experience.hasPracticeResult
+                ? '暂未写明限制边界；如在新的条件下复测有变化，可随时编辑补充。'
+                : '尚缺少真实实践结果验证，请谨慎参考并在实操后回填观察。'}
+            </p>
           )}
-          {experience.limitations && (
-            <div>
-              <h4>限制或还不确定的地方</h4>
-              <p className="experience-body">{experience.limitations}</p>
-            </div>
-          )}
-        </section>
-      )}
+        </div>
+      </section>
 
       <section className="section experience-sources" aria-label="依据记录">
         <div className="section-head">
@@ -411,6 +435,38 @@ export default function ExperienceDetailPage() {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className="section" aria-label="关联知识" data-testid="experience-knowledge-relations">
+        <div className="section-head">
+          <h3>关联知识</h3>
+          <span className="muted">{relations.length} 条已确认关系</span>
+        </div>
+        {relations.length === 0 ? (
+          <p className="muted">还没有显式建立的知识关系。你可以在知识网络中查看或连接相关记录。</p>
+        ) : (
+          <ul className="experience-source-list">
+            {relations.map((rel) => {
+              const selfRef = `experience:${experience.id}`;
+              const otherRef = rel.sourceRef === selfRef ? rel.targetRef : rel.sourceRef;
+              const node = relationNodes.get(otherRef);
+              return (
+                <li key={rel.id}>
+                  <div className="experience-source-head">
+                    {node?.href ? (
+                      <Link to={topicAwareHref(node.href, topicNav)}>{node.title}</Link>
+                    ) : (
+                      <span>{node?.title || otherRef}</span>
+                    )}
+                    <span className="badge subtle">{rel.type}</span>
+                    <span className="badge">{rel.origin === 'ai' ? 'AI 建议并确认' : rel.origin === 'system' ? '系统关联' : '手动关联'}</span>
+                  </div>
+                  {rel.basis && <p className="muted experience-source-text">依据：{rel.basis}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       <section className="section experience-attempts" aria-label="后续实践">

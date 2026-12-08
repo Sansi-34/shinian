@@ -1,0 +1,187 @@
+/* 拾念 · 轻量记忆保存建议条（Notion / Apple 极简克制风格，内联无弹窗） */
+.banner {
+  margin-top: var(--sp-2);
+  padding: 10px 12px;
+  border-left: 2px solid var(--line-2);
+  background: var(--panel);
+  border-radius: 0 var(--r-1) var(--r-1) 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bannerQuiet {
+  margin-top: var(--sp-2);
+  padding: 6px 0;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prompt {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.preview {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--ink);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.kindTag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--raise);
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.sourceLink {
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.sourceLink:hover {
+  text-decoration: underline;
+}
+
+.editArea {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fieldRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.select,
+.dateInput {
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.dateLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.textarea {
+  width: 100%;
+  min-height: 60px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  line-height: 1.55;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.textarea:focus,
+.select:focus,
+.dateInput:focus {
+  outline: none;
+  border-color: var(--cyan-border);
+}
+
+.conflictBox {
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  background: var(--raise);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conflictText {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.conflictCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.primaryBtn {
+  padding: 4px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--cta-bg);
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.primaryBtn:hover:not(:disabled) {
+  background: var(--cta-bg-hover);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.textBtn {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.textBtn:hover:not(:disabled) {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--st-fail);
+}
+
+.savedNote {
+  font-size: 12px;
+  color: var(--st-done);
+}

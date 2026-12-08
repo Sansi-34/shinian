@@ -4,10 +4,11 @@
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import api, { ApiError } from '../../api';
-import type { AskPublic, AskSourcePublic, ExperienceDraft, ExperiencePublic } from '../../types';
+import type { AskPublic, AskSourcePublic, Capture, ExperienceDraft, ExperiencePublic } from '../../types';
 import { ASK_TYPE_LABEL, OUTCOME_LABEL, STATE_LABEL, experienceErrorText } from '../../types';
 import ExperienceEditor from '../../components/ExperienceEditor';
 import { topicAwareHref, type TopicNavContext } from '../../components/topicNav';
+import MemorySuggestionBanner from '../memory/MemorySuggestionBanner';
 import Pill from './Pill';
 
 function normalizeGraphHref(href: string | null, returnTo: string | null, topicNav?: TopicNavContext): string | null {
@@ -95,11 +96,57 @@ export default function AskAnswerView({
   const [expDraft, setExpDraft] = useState<ExperienceDraft | null>(null);
   const [expError, setExpError] = useState<string | null>(null);
   const [savedExp, setSavedExp] = useState<ExperiencePublic | null>(null);
+  const [savingNote, setSavingNote] = useState(false);
+  const [savedCapture, setSavedCapture] = useState<Capture | null>(null);
+  const [saveNoteError, setSaveNoteError] = useState<string | null>(null);
+  const [memoryBannerOpen, setMemoryBannerOpen] = useState(false);
 
   const answer = query.answer;
   if (!answer) return null;
 
   const effectiveReturnTo = returnTo ?? `${location.pathname}${location.search}`;
+  const liveSources = query.sources.filter((s) => s.exists && !s.deleted);
+  const primarySource = liveSources[0] ?? null;
+  const primarySourceRef = primarySource
+    ? primarySource.type === 'attempt'
+      ? `attempt:${primarySource.id}`
+      : primarySource.openHref?.startsWith('/experience/')
+        ? `experience:${primarySource.id}`
+        : `capture:${primarySource.id}`
+    : null;
+
+  async function saveAnswerAsCapture() {
+    if (savingNote || !answer) return;
+    setSavingNote(true);
+    setSaveNoteError(null);
+    try {
+      const pointLines = answer.points
+        .slice(0, 4)
+        .map((p, idx) => `${idx + 1}. ${p.text}`)
+        .join('\n');
+      const sourceNames = liveSources
+        .slice(0, 4)
+        .map((s) => s.title || s.id)
+        .join('、');
+      const text = [
+        `问记录：${query.question}`,
+        '',
+        answer.summary,
+        pointLines ? `\n关键要点：\n${pointLines}` : '',
+        sourceNames ? `\n依据来源：${sourceNames}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 3800);
+      const res = await api.createCapture(text);
+      setSavedCapture(res.capture);
+    } catch (e) {
+      const msg = e instanceof ApiError && e.body?.message ? e.body.message : '保存回答为念头失败，请重试。';
+      setSaveNoteError(msg);
+    } finally {
+      setSavingNote(false);
+    }
+  }
 
   async function startExperienceFromPoint(pointIndex: number) {
     if (draftLoadingIdx !== null) return;
@@ -122,14 +169,77 @@ export default function AskAnswerView({
   return (
     <div className="v2-form" style={{ width: '100%' }}>
       {answer.insufficientEvidence && (
-        <p className="v2-state" style={{ color: 'var(--st-partial)', padding: '6px 0' }}>
-          记录里不足以回答这个问题。下面是它认为还缺什么。
-        </p>
+        <div
+          className="v2-conflict"
+          role="status"
+          data-testid="ask-insufficient-evidence"
+          style={{ marginBottom: 4 }}
+        >
+          <p className="v2-conflictTitle" style={{ margin: 0 }}>
+            缺少相关记录：现有依据不足以回答这个问题，拾念不会替你编造事实。
+          </p>
+        </div>
       )}
 
       <p className="v2-captureText" style={{ fontSize: 'var(--fs-body)', margin: 0 }}>
         {answer.summary}
       </p>
+
+      {!query.answerInvalidated && (
+        <div className="v2-captureActions" style={{ marginTop: 4 }} data-testid="ask-save-actions">
+          <button
+            type="button"
+            className="v2-miniBtn"
+            disabled={savingNote || Boolean(savedCapture)}
+            onClick={() => void saveAnswerAsCapture()}
+            data-testid="ask-save-as-capture"
+          >
+            {savingNote ? '保存中…' : savedCapture ? '已保存为念头' : '保存回答为念头'}
+          </button>
+          {primarySourceRef && (
+            <button
+              type="button"
+              className="v2-miniBtn"
+              onClick={() => setMemoryBannerOpen((v) => !v)}
+              data-testid="ask-save-as-memory"
+            >
+              {memoryBannerOpen ? '收起记忆建议' : '存为个人记忆'}
+            </button>
+          )}
+          <span className="v2-hint">
+            本次参考了 {query.sources.length} 条记录（其中 {liveSources.length} 条可用）
+          </span>
+        </div>
+      )}
+
+      {saveNoteError && (
+        <p className="v2-groupNote" style={{ color: 'var(--st-fail)' }} role="alert">
+          {saveNoteError}
+        </p>
+      )}
+
+      {savedCapture && (
+        <p className="v2-groupNote" style={{ color: 'var(--st-done)' }} role="status" data-testid="ask-saved-capture-notice">
+          已保存这份回答为念头。{' '}
+          <Link
+            className="v2-linkBtn"
+            to={topicNav ? topicAwareHref('/capture/' + savedCapture.id, topicNav) : '/capture/' + savedCapture.id}
+          >
+            打开念头详情 →
+          </Link>
+        </p>
+      )}
+
+      {memoryBannerOpen && primarySourceRef && (
+        <MemorySuggestionBanner
+          initialKind="conclusion"
+          initialContent={answer.summary}
+          sourceRef={primarySourceRef}
+          sourceTitle={primarySource?.title || primarySourceRef}
+          promptText="可以将这份有依据的结论修改后保存为个人记忆（绑定到原始来源记录）："
+          onDismiss={() => setMemoryBannerOpen(false)}
+        />
+      )}
 
       {expError && (
         <p className="v2-groupNote" style={{ color: 'var(--st-fail)' }} role="alert">

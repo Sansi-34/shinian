@@ -15,9 +15,12 @@ import Pill, { type StatusKind } from './ui/Pill';
 import Button from './ui/Button';
 import GhostChip from './ui/GhostChip';
 import Modal from './ui/Modal';
-import Spinner from './ui/Spinner';
 import HoldConfirm from './ui/HoldConfirm';
 import CopyButton from './ui/CopyButton';
+import ReturnBar from './ui/ReturnBar';
+import StateView from './ui/StateView';
+import { useDesktop } from './desktop/DesktopContext';
+import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import './shared.css';
 
 function errText(e: unknown, fallback: string) {
@@ -57,6 +60,10 @@ export default function CaptureV2Page() {
   const reuseAttemptId = (searchParams.get('experience') ?? '').trim();
   const autoOpenResearch = searchParams.get('research') === '1';
   const [tz] = useDisplayTimezone();
+  const { workspace, pushNotice } = useDesktop();
+  const vaultId = workspace.vault?.vaultId ?? 'default';
+  const editDraftKey = `capture-edit:${captureId}`;
+  const stepDraftKey = `capture-step:${captureId}`;
 
   const [capture, setCapture] = useState<Capture | null>(null);
   const [attempts, setAttempts] = useState<Attempt[]>([]);
@@ -93,7 +100,18 @@ export default function CaptureV2Page() {
         api.listCaptureLinks(captureId).catch(() => ({ captureId, out: [], in: [], counts: { out: 0, in: 0 } })),
       ]);
       setCapture(capRes.capture);
-      setDraft(capRes.capture.rawText);
+      const savedEdit = readDraft<string>(vaultId, editDraftKey);
+      if (savedEdit && savedEdit.value.trim() && savedEdit.value !== capRes.capture.rawText) {
+        setDraft(savedEdit.value);
+        setEditing(true);
+      } else {
+        setDraft(capRes.capture.rawText);
+      }
+      const savedStep = readDraft<string>(vaultId, stepDraftKey);
+      if (savedStep && savedStep.value.trim()) {
+        setStepDraft(savedStep.value);
+        setWriting(true);
+      }
       setAttempts(attRes.attempts ?? []);
       setTopics(topicRes.topics ?? []);
       setLinks({ out: linkRes.out ?? [], in: linkRes.in ?? [] });
@@ -102,7 +120,7 @@ export default function CaptureV2Page() {
     } finally {
       setLoading(false);
     }
-  }, [captureId]);
+  }, [captureId, editDraftKey, stepDraftKey, vaultId]);
 
   useEffect(() => {
     setEditing(false);
@@ -114,6 +132,29 @@ export default function CaptureV2Page() {
     setDeletePreview(null);
     void load();
   }, [load, reuseAttemptId, autoOpenResearch]);
+
+  const hasUnsavedEdit = Boolean(editing && capture && draft !== capture.rawText);
+  const hasUnsavedStep = Boolean(writing && stepDraft.trim());
+  useUnsavedWarning(hasUnsavedEdit || hasUnsavedStep);
+
+  useEffect(() => {
+    if (!capture) return;
+    if (!editing || draft === capture.rawText) {
+      clearDraft(vaultId, editDraftKey);
+      return;
+    }
+    const timer = window.setTimeout(() => writeDraft(vaultId, editDraftKey, draft), 320);
+    return () => window.clearTimeout(timer);
+  }, [capture, draft, editDraftKey, editing, vaultId]);
+
+  useEffect(() => {
+    if (!writing || !stepDraft.trim()) {
+      clearDraft(vaultId, stepDraftKey);
+      return;
+    }
+    const timer = window.setTimeout(() => writeDraft(vaultId, stepDraftKey, stepDraft), 320);
+    return () => window.clearTimeout(timer);
+  }, [stepDraft, stepDraftKey, vaultId, writing]);
 
   const openItems = useMemo(() => attempts.filter((a) => a.state === 'todo' || a.state === 'in_progress'), [attempts]);
   const done = useMemo(() => attempts.filter((a) => Boolean(a.resultText?.trim()) || a.state === 'done'), [attempts]);
@@ -130,7 +171,9 @@ export default function CaptureV2Page() {
     try {
       const res = await api.updateCapture(capture.id, text, capture.revision);
       setCapture(res.capture);
+      clearDraft(vaultId, editDraftKey);
       setEditing(false);
+      pushNotice('ok', '已保存念头正文。');
     } catch (e) {
       setActionError(errText(e, '保存失败，请重试。'));
     } finally {
@@ -140,11 +183,25 @@ export default function CaptureV2Page() {
 
   async function toggleArchive() {
     if (!capture || busy) return;
+    const wasArchived = Boolean(capture.archivedAt);
+    const id = capture.id;
     setBusy(true);
     setActionError(null);
     try {
-      const res = capture.archivedAt ? await api.restoreCapture(capture.id) : await api.archiveCapture(capture.id);
+      const res = wasArchived ? await api.restoreCapture(id) : await api.archiveCapture(id);
       setCapture(res.capture);
+      pushNotice('ok', wasArchived ? '已恢复这条念头。' : '已归档这条念头。', {
+        actionLabel: '撤销',
+        onAction: async () => {
+          try {
+            const reverted = wasArchived ? await api.archiveCapture(id) : await api.restoreCapture(id);
+            setCapture(reverted.capture);
+            pushNotice('info', wasArchived ? '已重新归档这条念头。' : '已撤销归档，恢复到进行中列表。');
+          } catch (err) {
+            pushNotice('error', errText(err, '撤销操作失败，请手动重试。'));
+          }
+        },
+      });
     } catch (e) {
       setActionError(errText(e, '归档操作失败，请重试。'));
     } finally {
@@ -170,6 +227,7 @@ export default function CaptureV2Page() {
           .catch(() => {});
       }
       setStepDraft('');
+      clearDraft(vaultId, stepDraftKey);
       setWriting(false);
       await load();
     } catch (e) {
@@ -375,41 +433,33 @@ export default function CaptureV2Page() {
       statusLeft={capture ? `${dayLabel(capture.createdAt, tz, todayDateKey(tz))} · 版本 ${capture.revision} · ${attempts.length} 次尝试` : '加载中'}
       statusRight={<span>{capture?.archivedAt ? '已归档' : '进行中'}</span>}
     >
-      {loading && <p className="v2-state"><Spinner /></p>}
+      {loading && <StateView kind="loading" title="正在读取这条念头…" />}
       {!loading && error && (
-        <p className="v2-state">
-          {error}
-          <button type="button" className="v2-linkBtn" onClick={() => void load()}>
-            重试
-          </button>
-        </p>
+        <StateView kind="error" title="无法读取念头" description={error} onRetry={() => void load()} />
       )}
 
       {capture && (
         <>
-          {returnTo && (
-            <div className="v2-returnBar">
-              <Link to={returnTo} className="v2-returnLink">
-                ← {topicNav.fromTopic ? '返回主题' : '返回刚才阅读的位置'}
-              </Link>
-            </div>
-          )}
+          <ReturnBar returnTo={returnTo} label={topicNav.fromTopic ? '返回主题' : undefined} />
 
           <div className="v2-captureHead">
             {!editing ? (
               <>
-                <p className="v2-captureText">{capture.rawText}</p>
+                <p className="v2-captureText" data-testid="capture-detail-text">
+                  {capture.rawText}
+                </p>
                 <div className="v2-captureActions">
                   <Button onClick={() => setEditing(true)}>编辑</Button>
                   <CopyButton text={capture.rawText} label="复制正文" />
                   <Button onClick={() => void toggleArchive()} disabled={busy}>
                     {capture.archivedAt ? '恢复' : '归档'}
                   </Button>
-                  {/* 破坏性操作拉开距离并给危险色，别和「编辑」长成一模一样 */}
+                  {/* 破坏性操作拉开距离并使用统一 danger 变体 */}
                   <Button
+                    variant="danger"
                     onClick={() => void openDeleteModal()}
                     disabled={busy}
-                    style={{ marginLeft: 'auto', color: 'var(--st-fail)', borderColor: 'var(--st-fail)' }}
+                    style={{ marginLeft: 'auto' }}
                   >
                     删除…
                   </Button>
@@ -417,6 +467,11 @@ export default function CaptureV2Page() {
               </>
             ) : (
               <>
+                {hasUnsavedEdit && (
+                  <div className="v2-draftBanner" role="status">
+                    <span>修改内容已在本会话暂存，保存前离开窗口会提醒确认。</span>
+                  </div>
+                )}
                 <textarea
                   className="v2-editor"
                   value={draft}
@@ -432,6 +487,7 @@ export default function CaptureV2Page() {
                     onClick={() => {
                       setEditing(false);
                       setDraft(capture.rawText);
+                      clearDraft(vaultId, editDraftKey);
                       setActionError(null);
                     }}
                   >

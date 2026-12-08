@@ -1,0 +1,607 @@
+/* 拾念 V2 · 统一智能日程工作空间（Notion 极简 + Apple 克制通透）
+ * 仅用低饱和细线区分类型，绝不使用高饱和色块墙、效率评分或装饰图表。
+ */
+
+.pageWrap {
+  padding: 18px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 顶部统一控制栏 */
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.topLeft,
+.topCenter,
+.topRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rangeTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+  min-width: 128px;
+  text-align: center;
+}
+
+.navBtn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .navBtn:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+.noticeStrip {
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* AI 日程协调面板（自然融入日历上方，克制轻薄） */
+.aiPanel {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aiPanelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aiPanelTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.aiPromptRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aiInput {
+  flex: 1;
+  min-width: 220px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 11px;
+}
+
+.aiInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.quickPromptRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quickChip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quickChip:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+.aiReplyBox {
+  border-left: 2px solid var(--line-strong);
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+.proposalList {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+
+.proposalRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.proposalExcluded {
+  opacity: 0.48;
+}
+
+.proposalMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proposalFields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proposalTitleInput {
+  flex: 1;
+  min-width: 160px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+}
+
+.proposalTitleInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.timeInput {
+  width: 96px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 4px 7px;
+}
+
+.proposalBasis {
+  font-size: 12px;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proposalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+
+/* 周视图（默认主视图）：7 列通透细线网格 */
+.weekGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(84px, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow-x: auto;
+  background: var(--surface);
+}
+
+.dayCol {
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+}
+
+.dayColToday {
+  background: var(--surface-2);
+}
+
+.dayColHead {
+  padding: 10px 8px 8px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dayWeekLabel {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.dayNumBtn {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.dayNumToday {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.dayBody {
+  flex: 1;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dayEmptyDot {
+  font-size: 11px;
+  color: var(--ink-3);
+  opacity: 0.45;
+  padding: 6px 4px;
+}
+
+/* 日程条目：低饱和细线区分，不使用高饱和大色块 */
+.eventItem {
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-left: 2.5px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 6px 7px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.eventPlan {
+  border-left-color: var(--accent);
+}
+
+.eventPersonal {
+  border-left-color: var(--ink-3);
+}
+
+.eventPreview {
+  border: 1px dashed var(--accent);
+  border-left: 2.5px dashed var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .eventItem:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-2);
+  }
+}
+
+.eventTime {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.eventTitle {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--ink);
+  text-decoration: none;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+a.eventTitle:hover {
+  text-decoration: underline;
+}
+
+.eventAdjustBtn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .eventAdjustBtn:hover {
+    color: var(--accent);
+  }
+}
+
+.eventMeta {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 日视图：发丝线宽敞清单 */
+.dayList {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+
+.dayRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dayRowLeft {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dayRowTime {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+  min-width: 96px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.dayRowBody {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dayRowTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dayRowSub {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.dayRowActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* 月视图：7 列自然月格 */
+.monthHead {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+  font-size: 11px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.monthGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+}
+
+.monthCell {
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  min-height: 92px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface);
+}
+
+.monthCellOut {
+  opacity: 0.42;
+  background: var(--surface-2);
+}
+
+.monthEventDot {
+  border: 0;
+  border-left: 2px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  padding: 2px 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.monthEventPlan {
+  border-left-color: var(--accent);
+}
+
+/* 侧栏图例 */
+.legendList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.legendItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legendBar {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.legendBarPlan {
+  background: var(--accent);
+}
+
+.legendBarPersonal {
+  background: var(--ink-3);
+}
+
+.legendBarPreview {
+  border-top: 2px dashed var(--accent);
+  height: 0;
+}
+
+.legendBarCourse {
+  background: var(--st-partial);
+  opacity: 0.7;
+}
+
+@media (max-width: 1280px) and (min-width: 901px) {
+  .pageWrap {
+    padding: 16px 14px 32px;
+  }
+}
+
+@media (max-width: 900px) {
+  .pageWrap {
+    padding: 14px 14px 28px;
+  }
+
+  .weekGrid {
+    grid-template-columns: 1fr;
+    overflow: hidden;
+    border-left: 0;
+    border-radius: 0;
+  }
+
+  .dayCol {
+    min-height: auto;
+    border-right: 0;
+  }
+
+  .dayRow {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .dayRowLeft {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .monthCell {
+    min-height: 68px;
+    padding: 4px 3px;
+  }
+
+  .timeInput {
+    width: 104px;
+    min-height: 38px;
+  }
+}

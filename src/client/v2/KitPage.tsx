@@ -55,6 +55,16 @@ export default function KitPage() {
       statusLeft="组件样板 · 无真实数据"
       statusRight={<span>DEV</span>}
     >
+      <Module title="交互原型入口（模拟数据）" count={1}>
+        <Row
+          time="原型"
+          to="/prototype/co-planning"
+          title="FRONTEND-002：人与 AI 共同制定计划交互原型"
+          sub="STM32 场景演示 · 多轮讨论 → 行内编辑草案 → 选择性采纳 → 暂存/拒绝 → 确认与独立排程 → 暂停/修改/放弃（全部为本地模拟数据）"
+          side={<Pill kind="active">进入原型 →</Pill>}
+        />
+      </Module>
+
       <Module title="状态胶囊 Pill" count={KINDS.length}>
         <div className="v2-ghosts" style={{ borderBottom: 0 }}>
           {KINDS.map((k) => (

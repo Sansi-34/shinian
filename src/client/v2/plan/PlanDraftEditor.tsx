@@ -49,7 +49,12 @@ export type PlanDraftEditorProps = {
   topics?: Topic[];
   initialTopicId?: string | null;
   busy?: boolean;
+  /** 细分操作中状态（保存中 / 暂存中 / 拒绝中），避免文案含糊 */
+  busyAction?: 'save' | 'defer' | 'reject' | 'submit' | null;
   error?: string | null;
+  /** 版本冲突（409 revision_conflict）时显示拉取最新版按钮，同时保留用户编辑草稿 */
+  conflictReloadAvailable?: boolean;
+  onReloadLatest?: () => void | Promise<void>;
   notice?: string | null;
   /** draft 模式：保存草稿编辑但不确认 */
   onSaveDraft?: (content: PlanContent) => void | Promise<void>;
@@ -57,6 +62,8 @@ export type PlanDraftEditorProps = {
   onDeferDraft?: (content: PlanContent, dirty: boolean) => void | Promise<void>;
   /** draft 模式：拒绝草案 */
   onRejectDraft?: () => void | Promise<void>;
+  /** draft 模式：基于当前草案继续与 AI 讨论 */
+  onContinueDiscuss?: (content: PlanContent) => void;
   /** draft 模式：进入用户确认流（仅含已勾选采纳的步骤） */
   onProceedConfirm?: (acceptedContent: PlanContent, excludedCount: number) => void;
   /** manual / edit-plan 模式：提交正式计划 */
@@ -72,11 +79,15 @@ export default function PlanDraftEditor({
   topics,
   initialTopicId = null,
   busy = false,
+  busyAction = null,
   error,
+  conflictReloadAvailable = false,
+  onReloadLatest,
   notice,
   onSaveDraft,
   onDeferDraft,
   onRejectDraft,
+  onContinueDiscuss,
   onProceedConfirm,
   onSubmitPlan,
   onCancel,
@@ -86,6 +97,7 @@ export default function PlanDraftEditor({
 
   const [title, setTitle] = useState(initialContent.title);
   const [goal, setGoal] = useState(initialContent.goal);
+  const [constraints, setConstraints] = useState(initialContent.adjustments ?? '');
   const [steps, setSteps] = useState<EditableStep[]>(() =>
     toEditableSteps(initialContent.steps, isDraft ? 'ai' : 'manual')
   );
@@ -101,6 +113,7 @@ export default function PlanDraftEditor({
   useEffect(() => {
     setTitle(initialContent.title);
     setGoal(initialContent.goal);
+    setConstraints(initialContent.adjustments ?? '');
     setSteps(toEditableSteps(initialContent.steps, isDraft ? 'ai' : 'manual'));
     setResources(initialContent.resources ?? []);
     setDirty(false);
@@ -113,11 +126,10 @@ export default function PlanDraftEditor({
     [isDraft, steps]
   );
 
-  const hasAiNotes = Boolean(
+  const hasAiSummary = Boolean(
     initialContent.analysis?.trim() ||
       initialContent.rationale?.trim() ||
-      initialContent.uncertainty?.trim() ||
-      initialContent.adjustments?.trim()
+      initialContent.uncertainty?.trim()
   );
 
   function buildContent(onlyAccepted: boolean): PlanContent {
@@ -152,7 +164,7 @@ export default function PlanDraftEditor({
     if (initialContent.analysis?.trim()) content.analysis = initialContent.analysis.trim();
     if (initialContent.rationale?.trim()) content.rationale = initialContent.rationale.trim();
     if (initialContent.uncertainty?.trim()) content.uncertainty = initialContent.uncertainty.trim();
-    if (initialContent.adjustments?.trim()) content.adjustments = initialContent.adjustments.trim();
+    if (constraints.trim()) content.adjustments = constraints.trim();
     const cleanRes = resources.map((r) => r.trim()).filter(Boolean);
     if (cleanRes.length > 0) content.resources = cleanRes;
     return content;
@@ -381,39 +393,47 @@ export default function PlanDraftEditor({
         </div>
       )}
 
-      {hasAiNotes && (
-        <details className={styles.aiContext}>
-          <summary className={styles.aiContextSummary}>
-            <span>查看 AI 拆解思路与不确定性提示</span>
-            <span className={styles.countMeta}>展开 / 收起</span>
-          </summary>
-          <div className={styles.aiContextBody}>
-            {initialContent.analysis?.trim() && (
-              <div className={styles.aiNoteGroup}>
-                <span className={styles.aiNoteLabel}>拆解思路</span>
-                <p className={styles.aiNoteText}>{initialContent.analysis}</p>
-              </div>
-            )}
-            {initialContent.rationale?.trim() && (
-              <div className={styles.aiNoteGroup}>
-                <span className={styles.aiNoteLabel}>建议依据</span>
-                <p className={styles.aiNoteText}>{initialContent.rationale}</p>
-              </div>
-            )}
-            {initialContent.adjustments?.trim() && (
-              <div className={styles.aiNoteGroup}>
-                <span className={styles.aiNoteLabel}>可灵活调整之处</span>
-                <p className={styles.aiNoteText}>{initialContent.adjustments}</p>
-              </div>
-            )}
-            {initialContent.uncertainty?.trim() && (
-              <div className={styles.aiNoteGroup}>
-                <span className={styles.aiNoteLabel}>不确定性提醒</span>
-                <p className={styles.aiNoteText}>{initialContent.uncertainty}</p>
-              </div>
-            )}
-          </div>
-        </details>
+      <div className={styles.fieldBlock}>
+        <label className={styles.fieldLabel} htmlFor="plan-editor-constraints">
+          你的实际限制与调整边界（可选）
+        </label>
+        <textarea
+          id="plan-editor-constraints"
+          className={styles.constraintsInput}
+          value={constraints}
+          disabled={busy || readOnly}
+          maxLength={1200}
+          placeholder="例如：平时课程较多，周中每天仅 30 分钟，周末有整块时间；不想一开始折腾复杂工具…"
+          onChange={(e) => {
+            setConstraints(e.target.value);
+            setDirty(true);
+            setLocalError(null);
+          }}
+          data-testid="plan-editor-constraints"
+        />
+      </div>
+
+      {hasAiSummary && (
+        <div className={styles.aiSummaryStrip} data-testid="plan-ai-summary">
+          {initialContent.analysis?.trim() && (
+            <div className={styles.aiNoteGroup}>
+              <span className={styles.aiNoteLabel}>AI 建议摘要</span>
+              <p className={styles.aiNoteText}>{initialContent.analysis}</p>
+            </div>
+          )}
+          {initialContent.rationale?.trim() && (
+            <div className={styles.aiNoteGroup}>
+              <span className={styles.aiNoteLabel}>制定依据</span>
+              <p className={styles.aiNoteText}>{initialContent.rationale}</p>
+            </div>
+          )}
+          {initialContent.uncertainty?.trim() && (
+            <div className={styles.aiNoteGroup}>
+              <span className={styles.aiNoteLabel}>不确定性提醒</span>
+              <p className={styles.aiNoteText}>{initialContent.uncertainty}</p>
+            </div>
+          )}
+        </div>
       )}
 
       <div className={styles.stepsSection}>
@@ -654,7 +674,14 @@ export default function PlanDraftEditor({
 
       {(localError || error) && (
         <div className={styles.errorBanner} role="alert">
-          {localError || error}
+          <div>{localError || error}</div>
+          {conflictReloadAvailable && onReloadLatest && (
+            <div className={styles.errorActions}>
+              <Button variant="ghost" disabled={busy} onClick={() => void onReloadLatest()}>
+                载入服务端最新版
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {notice && !localError && !error && (
@@ -668,7 +695,7 @@ export default function PlanDraftEditor({
           <div className={styles.footerLeft}>
             {isDraft && onRejectDraft && (
               <HoldConfirm
-                label="拒绝草案"
+                label={busyAction === 'reject' ? '拒绝中…' : '拒绝草案'}
                 holdingLabel="继续按住拒绝…"
                 disabled={busy}
                 onConfirm={() => void onRejectDraft()}
@@ -681,7 +708,17 @@ export default function PlanDraftEditor({
                 onClick={handleDeferClick}
                 data-testid="plan-draft-defer"
               >
-                暂存草案
+                {busyAction === 'defer' ? '暂存中…' : '暂存草案'}
+              </Button>
+            )}
+            {isDraft && onContinueDiscuss && (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => onContinueDiscuss(buildContent(false))}
+                data-testid="plan-draft-continue-discuss"
+              >
+                继续讨论
               </Button>
             )}
             {isDraft && onSaveDraft && dirty && (
@@ -691,7 +728,7 @@ export default function PlanDraftEditor({
                 onClick={handleSaveDraftClick}
                 data-testid="plan-draft-save"
               >
-                保存编辑
+                {busyAction === 'save' ? '保存中…' : '保存修改'}
               </Button>
             )}
             {!isDraft && onCancel && (
@@ -718,7 +755,11 @@ export default function PlanDraftEditor({
                 onClick={handleSubmitPlanClick}
                 data-testid="plan-editor-submit"
               >
-                {mode === 'manual' ? '创建正式计划' : '保存计划修订'}
+                {busyAction === 'submit'
+                  ? '保存中…'
+                  : mode === 'manual'
+                    ? '创建正式计划'
+                    : '保存计划修订'}
               </Button>
             )}
           </div>

@@ -3,14 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#05060a" />
+    <meta name="theme-color" content="#19191b" />
     <meta name="description" content="拾念 SHINIAN · 把试过的结果留住，下次遇到不用重试" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@200;300;400;500&family=Noto+Sans+SC:wght@300;400;500&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <!--
+      字体策略（DESKTOP-001A）：不再引用 Google Fonts 外链（原先第 8–13 行的 preconnect + css2 外链已移除）。
+      离线/桌面模式下不发起任何外网字体请求，也不随包下载字体文件；
+      字体一律走本地系统回退栈，回退链定义在既有 CSS 变量里：
+        --font-sans  : 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif
+        --font-serif : 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif
+      系统缺字时回退到字体族默认衬线/无衬线，不下载、不外链。
+    -->
     <title>拾念 SHINIAN</title>
   </head>
   <body>

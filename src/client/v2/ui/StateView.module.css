@@ -1,0 +1,46 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 20px var(--sp-4);
+  color: var(--ink-2);
+  font-size: var(--fs-body);
+  line-height: 1.65;
+}
+
+.compact {
+  padding: 12px var(--sp-4);
+  gap: 6px;
+}
+
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.error .title {
+  color: var(--st-fail);
+}
+
+.desc {
+  margin: 0;
+  max-width: 58ch;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.error .desc {
+  color: var(--ink-2);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}

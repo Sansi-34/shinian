@@ -1,0 +1,143 @@
+/* 拾念 V2 · 将资料讨论结果保存为念头或经验（克制确认弹窗） */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.modeBar {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  background: var(--sunk);
+  border-radius: var(--r-1);
+  align-self: flex-start;
+}
+
+.modeBtn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  padding: 5px 12px;
+  border-radius: calc(var(--r-1) - 1px);
+  cursor: pointer;
+}
+
+.modeBtnActive {
+  background: var(--raise);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.honestBanner {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.label {
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.input,
+.textarea,
+.select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--raise);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  padding: 8px 10px;
+  outline: none;
+}
+
+.input:focus,
+.textarea:focus,
+.select:focus {
+  border-color: var(--accent);
+}
+
+.textarea {
+  min-height: 108px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.textareaSmall {
+  min-height: 64px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.sourceTagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sourceTag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.error {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--st-fail);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: var(--sp-1);
+}
+
+.cancelBtn {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  padding: 6px 13px;
+  cursor: pointer;
+}
+
+.saveBtn {
+  border: 0;
+  border-radius: var(--r-1);
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  padding: 7px 15px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.saveBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

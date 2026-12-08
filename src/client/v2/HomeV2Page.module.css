@@ -1,10 +1,10 @@
-/* 拾念首页 · ChatGPT / Claude 风格对话工作台 */
+/* 拾念首页 · 纯平极简思考与 AI 伙伴工作台 */
 .stage {
   position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: calc(100dvh - var(--status) - 2px);
+  min-height: calc(100dvh - var(--topbar, 40px) - var(--status) - 2px);
 }
 
 /* 左侧边栏顶部的「+ 开启新对话」按钮 */
@@ -107,34 +107,57 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  max-width: 780px;
+  max-width: var(--content-measure, 780px);
   margin: 0 auto;
   padding: 24px 24px 96px;
   gap: 26px;
+  box-sizing: border-box;
+  transition: max-width 180ms var(--ease-out);
   animation: homeFadeUp 320ms var(--ease-spring);
 }
 
 .welcomeTitle {
   margin: 0;
-  font-family: var(--font-display);
-  font-weight: 500;
-  font-size: clamp(24px, 2.8vw, 30px);
-  line-height: 1.35;
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: clamp(22px, 2.5vw, 28px);
+  line-height: 1.38;
   letter-spacing: -0.01em;
   color: var(--ink);
   text-align: center;
+}
+
+.welcomeSub {
+  margin: -14px 0 0;
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.welcomeSub a {
+  color: var(--accent);
+  text-decoration: none;
+  margin-left: 6px;
+}
+
+.welcomeSub a:hover {
+  text-decoration: underline;
 }
 
 /* 对话消息流 */
 .thread {
   flex: 1 1 auto;
   width: 100%;
-  max-width: 780px;
+  max-width: var(--content-measure, 780px);
   margin: 0 auto;
   padding: 24px 20px 140px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 22px;
+  transition: max-width 180ms var(--ease-out);
 }
 
 .msgUserRow {
@@ -152,7 +175,7 @@
 }
 
 .msgUserBubble {
-  max-width: min(82%, 580px);
+  max-width: min(82%, 640px);
   padding: 10px 14px;
   border-radius: 10px 10px 3px 10px;
   border: 1px solid var(--line);
@@ -320,16 +343,15 @@
   gap: 6px;
   height: 30px;
   padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
   background: var(--cta-bg);
   color: var(--cta-ink);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(10, 132, 255, 0.25);
-  transition: filter 140ms var(--ease-out), transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+  transition: background 140ms var(--ease-out), opacity 140ms var(--ease-out);
 }
 .primaryTinyBtn:disabled {
   opacity: 0.55;
@@ -337,8 +359,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .primaryTinyBtn:hover:not(:disabled) {
-    filter: brightness(1.08);
-    transform: translateY(-1px);
+    background: var(--cta-bg-hover);
   }
 }
 
@@ -498,10 +519,11 @@
   line-height: 1.45;
 }
 
-/* ChatGPT / Claude 核心毛玻璃大输入框 */
+/* 主输入区：纯平克制，无渐变遮罩与毛玻璃 */
 .composerOuter {
   width: 100%;
-  max-width: 740px;
+  max-width: min(100%, var(--content-measure, 780px));
+  transition: max-width 180ms var(--ease-out);
 }
 
 .bottomDock {
@@ -509,15 +531,17 @@
   bottom: var(--status);
   z-index: 10;
   width: 100%;
-  max-width: 780px;
+  max-width: var(--content-measure, 780px);
   margin: auto auto 0;
-  padding: 12px 20px 18px;
-  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--bg) 82%, transparent) 32%, var(--bg) 100%);
+  padding: 10px 20px 16px;
+  box-sizing: border-box;
+  background: var(--bg);
+  transition: max-width 180ms var(--ease-out);
 }
 
 @media (min-width: 901px) {
   .stage {
-    height: calc(100dvh - var(--status));
+    height: calc(100dvh - var(--topbar, 40px) - var(--status));
     min-height: 0;
     overflow: hidden;
   }
@@ -531,7 +555,8 @@
     position: static;
     flex: none;
     margin: 0 auto;
-    background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--bg) 86%, transparent) 24%, var(--bg) 100%);
+    border-top: 1px solid var(--line);
+    background: var(--bg);
   }
 }
 
@@ -608,21 +633,18 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 0;
-  border-radius: 50%;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
   background: var(--hover);
   color: var(--ink-2);
   cursor: pointer;
-  transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 180ms var(--ease-spring);
-}
-.plusCircleBtn:active {
-  transform: scale(0.92);
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
   .plusCircleBtn:hover {
-    background: var(--line-2);
+    background: var(--hover);
+    border-color: var(--line-2);
     color: var(--ink);
-    transform: rotate(90deg);
   }
 }
 
@@ -951,7 +973,7 @@
 
 @media (max-width: 900px) {
   .stage {
-    min-height: calc(100dvh - var(--mobile-bar, 46px) - var(--tabbar) - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+    min-height: calc(100dvh - var(--topbar, 40px) - var(--mobile-bar, 46px) - var(--tabbar) - env(safe-area-inset-bottom) - env(safe-area-inset-top));
   }
   .welcomeWrap {
     padding: 20px 14px 36px;
@@ -1052,6 +1074,224 @@
   }
 }
 
+/* 轻量外部探索模式胶囊与欢迎区提示（Notion / Apple 低饱和克制风格） */
+.exploreFocusBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 2px 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.exploreFocusChip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+.exploreFocusChip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.exploreFocusChipActive {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.exploreIntentHint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--sunk);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.welcomePrompts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: min(100%, var(--content-measure, 780px));
+  margin-top: 12px;
+}
+
+.welcomePromptBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+.welcomePromptBtn:hover {
+  background: var(--hover);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+
+/* 统一输入工作台：克制的直记切换胶囊、可选主动意图标签与分组轻量菜单 */
+.quickCaptureChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.quickCaptureChip:hover {
+  background: var(--hover);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+
+.quickCaptureChipActive {
+  border-color: var(--ink);
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
+.quickCaptureChipActive:hover {
+  background: var(--cta-bg-hover);
+  border-color: var(--ink);
+  color: var(--cta-ink);
+}
+
+.intentTagChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.intentTagClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.intentTagClose:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.menuGroupLabel {
+  padding: 6px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+
+.menuSep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.offlineBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--st-partial-bg);
+  color: var(--st-partial);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.memorySyncErrBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-1);
+  border: 1px solid color-mix(in srgb, var(--st-fail) 40%, var(--line));
+  background: var(--st-fail-bg);
+  color: var(--st-fail);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.contextStatusStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 4px 2px 0;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+
+.contextStatusItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.contextStatusWarn {
+  color: var(--st-partial);
+}
+
+.contextStatusErr {
+  color: var(--st-fail);
+}
+
 @media (max-width: 640px) {
   .popWrap,
   .modelPickerWrap {
@@ -1067,4 +1307,133 @@
     bottom: calc(100% + 8px);
     transform-origin: center bottom;
   }
+}
+
+/* CONVERSATION-001：左侧栏「最近对话」克制样式（严格沿用现有设计令牌，无装饰负担） */
+.convSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 14px 4px;
+  gap: 8px;
+}
+
+.convSectionHead .sideSectionTitle {
+  margin: 0;
+}
+
+.convArchiveToggle {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--r-1);
+}
+
+.convArchiveToggle:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.convSearchWrap {
+  padding: 4px 10px 6px;
+}
+
+.convSearchInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.convSearchInput:focus {
+  outline: none;
+  border-color: var(--line-2);
+}
+
+.convItemRow {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.convItemBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.convItemActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 8px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.convItemRow:hover .convItemActions,
+.convItemRow:focus-within .convItemActions {
+  opacity: 1;
+}
+
+.convMiniBtn {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 5px;
+  border-radius: var(--r-1);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.convMiniBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.convMiniBtnDanger:hover {
+  color: var(--st-fail);
+}
+
+.convRenameRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+}
+
+.convRenameInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  background: var(--raise);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.convOlderBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-3);
 }

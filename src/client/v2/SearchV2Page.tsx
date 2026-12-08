@@ -1,8 +1,8 @@
 // 拾念 V2 · 念头工作台与全局搜索（第二个入口：三个横线图标）
 // 无搜索词时展示记录工作台（快速记录框 + 现在要做 + 最近记录 + 快捷入口 + 右侧关系概览）；
 // 输入关键词并检索后展示念头/尝试/经验分段命中结果；左栏始终展示全部念头。
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api';
 import type {
   Capture,
@@ -31,6 +31,10 @@ import Button from './ui/Button';
 import GhostChip from './ui/GhostChip';
 import Spinner from './ui/Spinner';
 import Segment from './ui/Segment';
+import StateView from './ui/StateView';
+import { withReturnTo } from './ui/ReturnBar';
+import { useDesktop } from './desktop/DesktopContext';
+import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import './shared.css';
 
 type Filter = 'all' | 'capture' | 'attempt' | 'experience';
@@ -84,7 +88,13 @@ export default function SearchV2Page() {
   const [timezone] = useDisplayTimezone();
   const [params] = useSearchParams();
   const qParam = params.get('q') ?? '';
+  const focusParam = params.get('focus') === '1';
   const navigate = useNavigate();
+  const location = useLocation();
+  const { workspace, pushNotice } = useDesktop();
+  const vaultId = workspace.vault?.vaultId ?? 'default';
+  const currentLoc = `${location.pathname}${location.search}`;
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // 搜索与筛选
   const [input, setInput] = useState(qParam);
@@ -105,8 +115,8 @@ export default function SearchV2Page() {
   const [allExperiences, setAllExperiences] = useState<ExperienceListItem[]>([]);
   const [schedules, setSchedules] = useState<ScheduleBlock[]>([]);
 
-  // 快速记一句
-  const [draft, setDraft] = useState('');
+  // 快速记一句（带 Vault 隔离草稿保护）
+  const [draft, setDraft] = useState(() => readDraft<string>(vaultId, 'search-quick-capture')?.value ?? '');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -173,6 +183,22 @@ export default function SearchV2Page() {
     setQuery(qParam);
   }, [qParam]);
 
+  useEffect(() => {
+    if (focusParam) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
+  }, [focusParam]);
+
+  useUnsavedWarning(draft.trim().length > 0 && !saving);
+  useEffect(() => {
+    if (!draft.trim()) {
+      clearDraft(vaultId, 'search-quick-capture');
+      return;
+    }
+    const timer = window.setTimeout(() => writeDraft(vaultId, 'search-quick-capture', draft), 320);
+    return () => window.clearTimeout(timer);
+  }, [draft, vaultId]);
+
   function submitSearch() {
     const q = input.trim();
     setQuery(q);
@@ -193,6 +219,8 @@ export default function SearchV2Page() {
     try {
       await api.createCapture(text);
       setDraft('');
+      clearDraft(vaultId, 'search-quick-capture');
+      pushNotice('ok', '已记下这条念头。');
       await loadData(query);
     } catch (e) {
       setSaveError(errText(e, '保存失败，请重试。'));
@@ -268,7 +296,7 @@ export default function SearchV2Page() {
           {(showAllLeft ? allCaptures : allCaptures.slice(0, 20)).map((c, i) => (
             <Link
               key={c.id}
-              to={'/capture/' + c.id}
+              to={withReturnTo('/capture/' + c.id, currentLoc)}
               className="v2-leftItem"
               style={{ '--i': Math.min(i, 12) } as React.CSSProperties}
             >
@@ -379,6 +407,7 @@ export default function SearchV2Page() {
       <div className="v2-toolbar">
         <div className="v2-searchBox">
           <input
+            ref={searchInputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -498,21 +527,20 @@ export default function SearchV2Page() {
             </p>
           )}
           {!loading && error && (
-            <p className="v2-state">
-              {error}
-              <button type="button" className="v2-linkBtn" onClick={() => void loadData(query)}>
-                重试
-              </button>
-            </p>
+            <StateView kind="error" title="检索失败" description={error} onRetry={() => void loadData(query)} compact />
           )}
           {!loading && !error && total === 0 && (
-            <p className="v2-state">
-              没有命中「{query}」。换个词试试，或
-              <button type="button" className="v2-linkBtn" onClick={clearSearch}>
-                返回记录概览
-              </button>
-              。
-            </p>
+            <StateView
+              kind="empty"
+              title={`没有命中「${query}」`}
+              description="本地子串匹配未找到包含该词的念头、尝试或经验。可以换个关键词，或返回记录概览。"
+              action={
+                <Button variant="ghost" size="sm" onClick={clearSearch}>
+                  返回记录概览
+                </Button>
+              }
+              compact
+            />
           )}
 
           {showCapture && captures.length > 0 && (
@@ -522,7 +550,7 @@ export default function SearchV2Page() {
                   key={c.id}
                   index={i}
                   time={c.matchField || '原文'}
-                  to={'/capture/' + c.id}
+                  to={withReturnTo('/capture/' + c.id, currentLoc)}
                   title={mark(c.rawText, query)}
                   sub={c.snippet && c.snippet !== c.rawText ? mark(c.snippet, query) : undefined}
                   side={<Pill kind="idle">{c.archived ? '已归档' : '念头'}</Pill>}
@@ -540,7 +568,7 @@ export default function SearchV2Page() {
                     key={a.id}
                     index={i}
                     time={st.label}
-                    to={'/attempt/' + a.id}
+                    to={withReturnTo('/attempt/' + a.id, currentLoc)}
                     title={mark(a.step, query)}
                     sub={a.resultText ? mark(a.resultText, query) : undefined}
                     side={<Pill kind={st.kind}>{st.label}</Pill>}
@@ -557,7 +585,7 @@ export default function SearchV2Page() {
                   key={e.id}
                   index={i}
                   time={e.matchReason || '经验'}
-                  to={'/experience/' + e.id}
+                  to={withReturnTo('/experience/' + e.id, currentLoc)}
                   title={mark(e.title, query)}
                   sub={e.snippet ? mark(e.snippet, query) : e.summary}
                   side={<Pill kind="done">经验</Pill>}

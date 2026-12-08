@@ -29,6 +29,8 @@ import Spinner from './ui/Spinner';
 import HoldConfirm from './ui/HoldConfirm';
 import Segment from './ui/Segment';
 import CopyButton from './ui/CopyButton';
+import ReturnBar from './ui/ReturnBar';
+import { useUnsavedWarning } from './desktop/draftStore';
 import './shared.css';
 
 function errText(e: unknown, fallback: string) {
@@ -422,6 +424,7 @@ export default function AttemptV2Page() {
 
   // 没有改动时不允许保存：空点一次会把 revision 顶上去，产生无意义版本
   const canSave = isDirty || doneWithoutResult;
+  useUnsavedWarning(isDirty && !busy);
 
   const saveLabel = isDirty
     ? '修改未保存'
@@ -618,13 +621,7 @@ export default function AttemptV2Page() {
 
       {attempt && (
         <>
-          {returnTo && (
-            <div className="v2-returnBar">
-              <Link to={returnTo} className="v2-returnLink">
-                ← {topicNav.fromTopic ? '返回主题' : '返回刚才阅读的位置'}
-              </Link>
-            </div>
-          )}
+          <ReturnBar returnTo={returnTo} label={topicNav.fromTopic ? '返回主题' : undefined} />
 
           <div className="v2-captureHead">
             <p className="v2-captureText">{attempt.step}</p>

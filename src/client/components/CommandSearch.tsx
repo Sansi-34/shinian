@@ -36,7 +36,7 @@ export default function CommandSearch({ onExport, exporting, openSignal }: Props
       { id: 'topics', label: '我的主题', hint: '查看正在探索的问题', run: () => go('/topics') },
       { id: 'graph', label: '知识网络', hint: '查看真实关联', run: () => go('/graph') },
       { id: 'schedule', label: '日程安排', hint: '查看与安排时间', run: () => go('/schedule') },
-      { id: 'export', label: '导出全部数据', hint: '下载 JSON 备份', run: () => { setPaletteOpen(false); onExport(); } },
+      { id: 'export', label: '导出文本记录 (JSON)', hint: '仅导出文本快照（不含附件原件与主密钥，非完整灾备）', run: () => { setPaletteOpen(false); onExport(); } },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [query]

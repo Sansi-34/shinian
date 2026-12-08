@@ -558,8 +558,8 @@ time,
   font-size: var(--fs-small);
 }
 
-/* ---- 表单控件（仅作用于旧页面，不污染 V2 原生毛玻璃组件） ---- */
-.capture-input,
+/* ---- 表单控件（仅作用于旧页面，不污染 V2 原生组件） ---- */
+.capture-input:not(.v2-root *):not(.v2-chrome *),
 textarea:not(.v2-root *):not(.v2-chrome *),
 input[type='text']:not(.v2-root *):not(.v2-chrome *),
 input[type='url']:not(.v2-root *):not(.v2-chrome *),
@@ -584,7 +584,7 @@ select:not(.v2-root *):not(.v2-chrome *) {
   transition: border-color var(--dur-fast-2) var(--ease-standard);
 }
 textarea:not(.v2-root *):not(.v2-chrome *) { min-height: 44px; line-height: var(--lh-small); }
-.capture-input:focus,
+.capture-input:focus:not(.v2-root *):not(.v2-chrome *),
 textarea:focus:not(.v2-root *):not(.v2-chrome *),
 input:focus:not(.v2-root *):not(.v2-chrome *),
 select:focus:not(.v2-root *):not(.v2-chrome *) {

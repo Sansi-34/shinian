@@ -1,0 +1,893 @@
+/* FRONTEND-002 · 拾念协同规划独立原型样式
+ * 风格：Notion 内容优先 + Apple 克制轻盈 + 发丝线行内排版（非厚重卡片堆叠，非传统任务管理）
+ * 兼容：浅色纸张（paper）与暗色碳灰（dark）双主题 + ≤900px 移动视口
+ */
+
+.protoBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.protoBannerLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mockBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft);
+  white-space: nowrap;
+}
+
+.protoBannerActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 主内容阅读列：像 Notion 页面一样居中克制 */
+.pageFlow {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 36px;
+}
+
+/* 1. 欢迎 / 目标表达态 */
+.welcomeBox {
+  padding: 36px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.welcomeEyebrow {
+  font-size: 12px;
+  color: var(--ink-3);
+  letter-spacing: 0.03em;
+}
+
+.welcomeTitle {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.welcomeSub {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.promptChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.promptChip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .promptChip:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+/* 输入框（轻盈克制） */
+.composerBox {
+  border: 1px solid var(--line-strong);
+  border-radius: calc(var(--r) + 2px);
+  background: var(--surface);
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.15s ease;
+}
+
+.composerBox:focus-within {
+  border-color: var(--accent);
+}
+
+.composerInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  resize: none;
+  outline: none;
+  min-height: 44px;
+}
+
+.composerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.composerHint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 2. 对话讨论流（极简、非气泡重阴影） */
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.msgRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msgUser {
+  align-self: flex-end;
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.msgAiWrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.aiMark {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.msgAiBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.msgAiText {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.quickReplies {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quickReplyBtn {
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 8px 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quickReplyBtn:hover {
+    border-color: var(--accent);
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+/* 3. Notion 式行内结构化规划草案（克制、非大卡片堆叠） */
+.draftSheet {
+  padding: 20px 0 8px;
+  border-top: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.draftSheetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.draftMetaGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.monoMeta {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inlineTitleInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  padding: 4px 6px;
+  margin: 0 -6px;
+}
+
+.inlineTitleInput:hover {
+  border-color: var(--line);
+}
+
+.inlineTitleInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.inlineGoalInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  resize: vertical;
+  min-height: 44px;
+}
+
+.inlineGoalInput:hover {
+  border-color: var(--line);
+}
+
+.inlineGoalInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.aiThinkingFold {
+  font-size: 13px;
+  color: var(--ink-2);
+  padding: 8px 12px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--surface-2);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.aiThinkingFold summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.aiThinkingBody {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.6;
+}
+
+/* 极简发丝线步骤清单（反巨大卡片） */
+.stepListHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+
+.stepList {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+
+.stepRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 4px;
+  border-bottom: 1px solid var(--line);
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+
+.stepRowExcluded {
+  opacity: 0.48;
+}
+
+.stepRowAdjusted {
+  background: var(--accent-soft);
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: var(--r-sm);
+}
+
+.checkCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.stepIdx {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 26px;
+  min-width: 18px;
+  flex-shrink: 0;
+}
+
+.stepContent {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stepTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stepTitleInput {
+  flex: 1;
+  min-width: 160px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 2px 6px;
+  margin-left: -6px;
+}
+
+.stepTitleInput:hover {
+  border-color: var(--line);
+}
+
+.stepTitleInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.stepTitleRead {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.stepSubLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.rhythmInput {
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 5px;
+  margin-left: -5px;
+  width: 150px;
+}
+
+.rhythmInput:hover {
+  border-color: var(--line);
+}
+
+.rhythmInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.stepNoteInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 6px 9px;
+  margin-top: 4px;
+  resize: vertical;
+  min-height: 40px;
+}
+
+.stepNoteInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.stepNoteRead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.tagSoft {
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.tagAi {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+}
+
+.tagSchedule {
+  color: var(--ink-2);
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  font-family: var(--mono);
+}
+
+.rowTools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.tinyIconBtn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.tinyIconBtn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tinyIconBtn:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--surface-2);
+    border-color: var(--line);
+  }
+}
+
+.addStepRow {
+  padding: 10px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 草案决策动作栏 */
+.decisionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+}
+
+.decisionLeft,
+.decisionRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 二次对话微调提示芯片 */
+.refineChips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.refineChip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .refineChip:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+/* 正式计划视图（模拟） */
+.formalHead {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.formalTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.formalTitle {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.formalGoal {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.formalActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.calloutNote {
+  padding: 11px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.practiceBlock {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.practiceItem {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.inlinePracticeForm {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inlinePracticeInput {
+  flex: 1;
+  min-width: 180px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 9px;
+}
+
+.inlinePracticeInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 确认弹层内部样式 */
+.confirmBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.confirmStepList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.confirmStepItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.schedToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.schedStepList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.schedStepRow {
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.schedFields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-left: 22px;
+}
+
+.timeInput {
+  width: 96px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 5px 8px;
+}
+
+/* 右栏 9 步清单 */
+.checklist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.checkStep {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.checkStepDone {
+  color: var(--ink);
+}
+
+.checkDot {
+  font-family: var(--mono);
+  font-size: 11px;
+  min-width: 16px;
+  color: var(--ink-3);
+}
+
+.checkStepDone .checkDot {
+  color: var(--done);
+}
+
+.toastLine {
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .welcomeBox {
+    padding-top: 16px;
+  }
+
+  .welcomeTitle {
+    font-size: 21px;
+  }
+
+  .checkCell {
+    width: 36px;
+    height: 36px;
+  }
+
+  .tinyIconBtn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .stepTitleInput {
+    min-width: 0;
+    width: 100%;
+    min-height: 36px;
+  }
+
+  .decisionBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .decisionLeft,
+  .decisionRight {
+    justify-content: space-between;
+  }
+
+  .schedFields {
+    padding-left: 0;
+  }
+
+  .timeInput {
+    width: 104px;
+    min-height: 38px;
+  }
+}

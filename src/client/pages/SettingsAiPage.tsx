@@ -7,7 +7,9 @@ import {
   CALENDAR_COLOR_PRESETS,
   DEFAULT_CALENDAR_COLOR,
   useCalendarColor,
+  useLongTermMemoryEnabled,
 } from '../v2/preferences';
+import ToolsMcpSettingsSection from '../v2/companion/ToolsMcpSettingsSection';
 import prefStyles from './SettingsPrefs.module.css';
 import {
   AI_CONFIG_STATUS_LABEL,
@@ -48,6 +50,15 @@ export default function SettingsAiPage() {
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   const [calendarColor, setCalendarColor] = useCalendarColor();
+  const [longTermMemoryEnabled, setLongTermMemoryEnabled, memorySettingMeta] =
+    useLongTermMemoryEnabled();
+  const [memorySummary, setMemorySummary] = useState<{
+    active: number;
+    candidate: number;
+    history: number;
+    hasMore: boolean;
+  } | null>(null);
+  const [memorySummaryError, setMemorySummaryError] = useState<string | null>(null);
 
   // GitHub Token（可选，研究一下）
   const [github, setGithub] = useState<{
@@ -97,6 +108,24 @@ export default function SettingsAiPage() {
   useEffect(() => {
     load();
     loadGithub();
+    api
+      .listMemories({ limit: 100 })
+      .then((res) => {
+        const items = res.items ?? [];
+        setMemorySummary({
+          active: items.filter((m) => m.status === 'active').length,
+          candidate: items.filter((m) => m.status === 'candidate').length,
+          history: items.filter(
+            (m) => m.status === 'disabled' || m.status === 'expired' || m.status === 'superseded'
+          ).length,
+          hasMore: res.nextOffset !== null && res.nextOffset !== undefined,
+        });
+        setMemorySummaryError(null);
+      })
+      .catch((e) => {
+        setMemorySummary(null);
+        setMemorySummaryError(errorMessage(e, '暂无法从服务端读取个人记忆统计。'));
+      });
   }, []);
 
   async function loadGithub() {
@@ -363,10 +392,9 @@ export default function SettingsAiPage() {
 
       <div className="settings-head">
         <div>
-          <h1 className="page-title">AI 模型</h1>
-          <p className="page-subtitle">
-            这里配置的是全局模型：问我的记录、回顾、研究一下与「换些关键词找找」都会用它。
-            填好名称、Base URL、Model ID 和 API Key 四项并保存即可；密钥只保存在本机。
+          <h1 className="page-title">模型、记忆与工具设置</h1>
+          <p className="page-subtitle" data-testid="settings-privacy-scope-note">
+            当前版本定位为<strong>单实例、单用户自部署 Beta</strong>（不支持安全的多租户公共部署）。个人记录主要保存在你部署的拾念实例中；启用外部 AI 模型、外部研究服务或第三方工具时，经过授权的相关信息会被发送给对应服务。API 密钥与工具凭据加密保存在当前实例中，你可在此及每次对话中管理具体权限。
           </p>
         </div>
         <span className={`ai-status-badge status-${status}`} role="status">
@@ -804,14 +832,121 @@ export default function SettingsAiPage() {
         </div>
       </section>
 
-      <section className="section info-section">
-        <h3>主密钥</h3>
+      <section className="section info-section" data-testid="settings-memory-section">
+        <div className="section-head">
+          <h3>个人记忆与上下文控制</h3>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {memorySummary && memorySummary.candidate > 0 && (
+              <Link to="/memories?tab=candidate" className="btn small" data-testid="settings-open-candidates">
+                待确认候选 ({memorySummary.candidate})
+              </Link>
+            )}
+            <Link to="/memories" className="btn small" data-testid="settings-open-memories">
+              个人记忆管理 →
+            </Link>
+          </div>
+        </div>
         <p className="info-text">
-          API Key 使用 AES-256-GCM 加密后保存在本机数据库；主密钥位于 db/master.key，不存于数据库。备份或迁移时需同时保留该文件；丢失后只能重新填写 API Key。
+          管理拾念跨会话可参考的偏好、阶段目标与知识结论。所有记忆均保存在服务端并绑定真实来源，支持搜索、编辑、确认/拒绝候选、停用、恢复与删除。
+          {memorySummary
+            ? ` 当前有效记忆 ${memorySummary.active}${memorySummary.hasMore ? '+' : ''} 条，候选记忆 ${memorySummary.candidate}${memorySummary.hasMore ? '+' : ''} 条，历史与停用记忆 ${memorySummary.history}${memorySummary.hasMore ? '+' : ''} 条。`
+            : memorySummaryError
+              ? ` ${memorySummaryError}`
+              : ''}
         </p>
-        <p className="hint break-all">
+        <label className="checkbox-row" style={{ marginTop: 10, marginBottom: 6 }}>
+          <input
+            type="checkbox"
+            checked={longTermMemoryEnabled}
+            disabled={memorySettingMeta.saving}
+            onChange={(e) => void setLongTermMemoryEnabled(e.target.checked)}
+            data-testid="settings-memory-toggle"
+          />
+          <span>
+            账户级全局启用长期个人记忆（服务端持久化，跨浏览器一致生效
+            {memorySettingMeta.confirmationState === 'pending_confirm'
+              ? ' · 界面已切换，等待后端确认…'
+              : memorySettingMeta.confirmationState === 'confirmed'
+                ? ' · 后端已确认'
+                : memorySettingMeta.confirmationState === 'unverified'
+                  ? ' · 后端未确认'
+                  : ''}
+            ）
+          </span>
+        </label>
+        <p className="hint" role="status" data-testid="settings-memory-confirm-state" style={{ marginTop: 0 }}>
+          {memorySettingMeta.confirmationState === 'pending_confirm'
+            ? '正在等待服务端确认此次授权变更…'
+            : memorySettingMeta.confirmationState === 'confirmed'
+              ? `服务端已确认：当前${longTermMemoryEnabled ? '允许使用长期记忆' : '已关闭长期记忆'}${
+                  memorySettingMeta.lastConfirmedAt
+                    ? `（确认于 ${formatTime(memorySettingMeta.lastConfirmedAt)}）`
+                    : ''
+                }。关闭后后续请求立即遵守；已发往模型的历史请求数据不会被虚构撤回。`
+              : memorySettingMeta.confirmationState === 'failed'
+                ? '上次切换未获服务端确认，界面已保持服务端原授权状态，请重试。'
+                : memorySettingMeta.confirmationState === 'unverified'
+                  ? memorySettingMeta.syncError || '暂无法连接本地后端核实长期记忆设置。'
+                  : '正在同步服务端长期记忆设置…'}
+          {(memorySettingMeta.confirmationState === 'failed' ||
+            memorySettingMeta.confirmationState === 'unverified') && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => void memorySettingMeta.refresh()}
+              >
+                重新核实
+              </button>
+            </>
+          )}
+        </p>
+        {memorySettingMeta.error && (
+          <p className="error-msg" role="alert" style={{ marginTop: 4 }}>
+            {memorySettingMeta.error}
+          </p>
+        )}
+        <p className="hint" data-testid="settings-context-boundaries">
+          <strong>明确区分 5 类信息范围与服务端授权边界：</strong>
+          <br />
+          1. <strong>长期记忆</strong>：已确认的个人记忆（<code>memory:*</code>）及当前主题下的「已确认决定」。有效授权 = <strong>账户级全局总闸门 ∧ 单次请求开关 ∧ 场景策略</strong>。全局关闭或单轮携带 <code>useMemory: false</code> 时，服务端出站门禁强制拦截所有长期记忆（含主题已确认决定、记忆派生历史回传、工具检索与个性化研究），单次请求或研究模式无法扩大授权。
+          <br />
+          2. <strong>当前会话上下文</strong>：当前输入及正在进行的对话轮次；历史消息回传附带服务端签发的 HMAC 来源令牌，关闭记忆时含记忆派生或缺少可信令牌的历史由服务端自动扣留（界面历史保持完整显示）。
+          <br />
+          3. <strong>当前主题信息</strong>：普通聊天模式带主题仅读取主题基本信息；显式进入上下文讨论或规划时才读取计划进度、近期实践与未解问题等最新业务状态（关闭长期记忆时不含已确认决定）。
+          <br />
+          4. <strong>历史记录检索</strong>：按当前对话意图与场景检索的念头、实践、经验、计划原文与知识关联，独立于长期记忆开关；如需完全不调用外部 AI，请使用首页「直记念头（免 AI）」；如需只基于手动点选条目提问，请使用「手动勾选依据问记录」。
+          <br />
+          5. <strong>用户主动选中的资料</strong>：你在对话或资料页显式点选的 PDF、网页或记录，仅在你主动选择时附带。
+          <br />
+          <strong>服务端持久化说明</strong>：账户级全局长期记忆开关持久化于服务端数据库（<code>GET/PUT /api/settings/memory</code>，跨浏览器一致生效），不再依赖单浏览器本地偏好；单条记忆的「确认 / 停用 / 恢复 / 删除」同样直接持久化于服务端数据库。
+        </p>
+      </section>
+
+      <ToolsMcpSettingsSection />
+
+      <section className="section info-section" data-testid="settings-backup-boundary-section">
+        <h3>主密钥与数据备份边界</h3>
+        <p className="info-text">
+          API Key、GitHub Token 与 MCP 访问凭据均使用 AES-256-GCM 加密后保存在当前实例数据库中；主密钥独立存放于 <code>db/master.key</code>，不存入数据库。
+        </p>
+        <p className="hint break-all" data-testid="settings-master-key-status">
           主密钥路径：<code>{settings.masterKey.path}</code>
-          {settings.masterKey.exists ? '（文件已存在）' : '（尚未生成，首次保存 API Key 时创建）'}
+          {settings.masterKey.exists
+            ? '（文件已存在 · 缺失或更换将导致已加密密钥无法解密）'
+            : '（尚未生成 · 首次保存 API Key 时创建）'}
+        </p>
+        <p className="hint" data-testid="settings-backup-boundary-note">
+          <strong>正式完整灾备前提（停机 / 写入冻结）与普通 JSON 导出边界：</strong>
+          <br />
+          · <strong>正式完整灾备必须先停止服务及所有后台写入</strong>（或采用等价全局写入冻结），再在部署主机执行 <code>node scripts/backup-all.mjs --offline</code> 生成完整备份包，并使用 <code>scripts/restore-backup.mjs</code> 恢复到全新目录。
+          <br />
+          · <strong>文件完整性 ≠ 跨数据库一致性</strong>：控制库与业务库是两个独立 SQLite 文件，<strong>未冻结的在线独立快照（<code>--online</code>）可能产生跨库混合时点（<code>mixed-point-in-time</code>），不能作为全局一致恢复点</strong>；默认不带参数执行时若探针检测到写入活动将直接拒绝（退出码 2）。
+          <br />
+          · <strong>普通 JSON 导出 ≠ 完整灾备</strong>：浏览器中的「导出文本记录 (JSON)」（<code>/api/export</code>）仅导出业务文本记录快照，<strong>不包含上传的 PDF 原始附件与主密钥</strong>，不能替代完整灾备；早期单库或无附件旧包亦不能升级为完整灾备。
+          <br />
+          · <strong>主密钥独立保管</strong>：备份默认不包含明文主密钥（仅记指纹），请将 <code>db/master.key</code> 单独离线保管；恢复时若缺少匹配主密钥，业务数据与附件仍可恢复，但已加密的模型密钥与工具凭据无法解密，需重新配置。详见 <code>docs/backup-restore.md</code>。
         </p>
       </section>
 

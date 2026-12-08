@@ -4,6 +4,7 @@ import type {
   AiConfig,
   AiGeneration,
   AiModelsResponse,
+  DiscoverAiModelsResponse,
   AiSettings,
   AssistCaptureResponse,
   AiTestResult,
@@ -98,16 +99,111 @@ import type {
   PlanDraftStatus,
   PlanContent,
   PlanStep,
+  PlanStepView,
   PlanVersion,
   PlanDraft,
   PracticeAttempt,
   CreatePracticeInput,
+  WorkspaceAiIntentMode,
+  WorkspaceAiIntentResponse,
+  WorkspaceAiRespondInput,
+  WorkspaceAiRespondResponse,
+  WorkspaceAiContextInput,
+  WorkspaceAiContextResponse,
+  UpdatePracticeDetailsInput,
+  AttemptAiExperienceDraftResponse,
+  KnowledgeRelation,
+  KnowledgeRelationsResponse,
+  MemoryKind,
+  PersonalMemory,
+  MemoryStatus,
+  MemoryListResponse,
+  CreateMemoryInput,
+  CreateMemoryCandidateInput,
+  MemoryCandidateOutcome,
+  UpdateMemoryInput,
+  WorkspaceAiRecallResponse,
+  ResourceType,
+  ResourceExtractionStatus,
+  ExternalResource,
+  ResourceMutationOutcome,
+  ResourceListResponse,
+  ResourceSearchMatch,
+  ResourceAnalyzeResponse,
+  ExploreMode,
+  ExplorePublic,
+  ExploreListResponse,
+  ActiveConversationResponse,
+  CompanionIntent,
+  CompanionChatInput,
+  CompanionChatResponse,
+  Conversation,
+  ConversationContextPreview,
+  ConversationDetailResponse,
+  ConversationListQuery,
+  ConversationListResponse,
+  ConversationMessagePage,
+  ConversationStatusSnapshot,
+  ConversationStreamEvent,
+  ConversationTurnResponse,
+  CreateConversationInput,
+  RetryConversationTurnInput,
+  UpdateConversationInput,
+  ToolsListResponse,
+  McpServerItem,
+  ToolExecutionAuditItem,
+  ConfirmDiaryInput,
+  GenerateDiaryAiDraftInput,
+  GenerateDiaryAiDraftResponse,
+  GrowthDiaryRecordApi,
+  GrowthDiaryScopeApi,
+  GrowthDiarySourceInput,
+  GrowthDiaryStatusApi,
+  ImportLocalDiariesItemInput,
+  ImportLocalDiariesResponse,
+  SaveDiaryDraftInput,
 } from './types';
 
 const API_BASE = '/api';
 
 // 线上体验版（Qoder Site）不接后端，请求改为读写访问者浏览器里的 localStorage。
 const STANDALONE_MODE = import.meta.env.VITE_SHINIAN_STANDALONE === '1';
+
+export type ApiTransportMode = 'standalone' | 'same-origin';
+
+/**
+ * 传输模式判定（遵循 DESKTOP-001BC 契约 §7.1 修订 R5）：
+ *  - 桌面模式由 Electron 加载同源 Core Origin（http://127.0.0.1:<port>/），
+ *    令牌由主进程按 webContentsId 精确注入，因此桌面与 Web 共用同源相对路径 `/api/...`，
+ *    严禁在渲染进程拼接 port / baseUrl。
+ */
+export function resolveApiTransportMode(): ApiTransportMode {
+  return STANDALONE_MODE ? 'standalone' : 'same-origin';
+}
+
+async function standaloneTransport<T>(path: string, options?: RequestInit): Promise<T> {
+  const { localRequest } = await import('./standalone');
+  const { status, body } = await localRequest(path, options);
+  if (status >= 400) throw new ApiError(status, body);
+  return body as T;
+}
+
+async function sameOriginFetchTransport<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      // 无请求体时不要声明 JSON，避免服务端把空 body 当作非法 JSON
+      ...(options?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(options?.headers ?? {}),
+    },
+  });
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(res.status, body);
+  }
+  return body as T;
+}
 
 // 本地时间戳：shinian-export-YYYYMMDD-HHmmss.json
 function exportStamp(date = new Date()): string {
@@ -128,27 +224,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  if (STANDALONE_MODE) {
-    const { localRequest } = await import('./standalone');
-    const { status, body } = await localRequest(path, options);
-    if (status >= 400) throw new ApiError(status, body);
-    return body as T;
+  if (resolveApiTransportMode() === 'standalone') {
+    return standaloneTransport<T>(path, options);
   }
-
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      // 无请求体时不要声明 JSON，避免服务端把空 body 当作非法 JSON
-      ...(options?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(options?.headers ?? {}),
-    },
-  });
-
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(res.status, body);
-  }
-  return body as T;
+  return sameOriginFetchTransport<T>(path, options);
 }
 
 // ---------- 主题：集中适配层 ----------
@@ -728,9 +807,14 @@ export const api = {
   },
 
   // 知识网络（只读投影）
-  async getGraph(includeArchived = false) {
-    const qs = includeArchived ? '?archived=1' : '';
-    return request<GraphResponse>(`/graph${qs}`);
+  async getGraph(includeArchived = false, limit?: number) {
+    const params = new URLSearchParams();
+    if (includeArchived) params.set('archived', '1');
+    if (limit !== undefined && Number.isFinite(limit)) {
+      params.set('limit', String(Math.max(20, Math.min(600, Math.round(limit)))));
+    }
+    const qs = params.toString();
+    return request<GraphResponse>(`/graph${qs ? `?${qs}` : ''}`);
   },
 
   async searchGraph(
@@ -788,9 +872,17 @@ export const api = {
     return request<AiModelsResponse>('/settings/ai/models');
   },
 
+  async discoverAiModels(input: { baseUrl: string; apiKey?: string; allowLocal?: boolean }) {
+    return request<DiscoverAiModelsResponse>('/settings/ai/discover', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   async assistCapture(input: {
     message: string;
-    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    history?: Array<{ role: 'user' | 'assistant'; text: string; provenance?: string }>;
+    useMemory?: boolean;
   }) {
     return request<AssistCaptureResponse>('/ai/assist-capture', {
       method: 'POST',
@@ -801,7 +893,8 @@ export const api = {
   async assistCaptureStream(
     input: {
       message: string;
-      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      history?: Array<{ role: 'user' | 'assistant'; text: string; provenance?: string }>;
+      useMemory?: boolean;
     },
     callbacks: {
       onStart?: (info: { modelId: string; configName: string }) => void;
@@ -1500,6 +1593,7 @@ export const api = {
     originAttemptId: string | null;
     contextCaptureId: string | null;
     sourceKeys: string[];
+    expectedSourceRevision?: number;
     operationId: string;
   }) {
     return request<{ experience: ExperiencePublic; replayed: boolean }>('/experiences', {
@@ -2035,6 +2129,29 @@ export const api = {
     );
   },
 
+  async listPlanSteps(id: string): Promise<{ planId: string; revision: number; steps: PlanStepView[] }> {
+    return request<{ planId: string; revision: number; steps: PlanStepView[] }>(
+      `/plans/${encodeURIComponent(id)}/steps`
+    );
+  },
+
+  async decidePlanStep(
+    planId: string,
+    stepId: string,
+    input: {
+      decision: 'done' | 'skipped' | 'reopened';
+      revision: number;
+      operationId: string;
+      attemptId?: string;
+      note?: string;
+    }
+  ): Promise<{ step: PlanStepView; replayed: boolean }> {
+    return request<{ step: PlanStepView; replayed: boolean }>(
+      `/plans/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/decision`,
+      { method: 'POST', body: JSON.stringify(input) }
+    );
+  },
+
   async generatePlanDraft(
     input: {
       prompt: string;
@@ -2042,6 +2159,9 @@ export const api = {
       targetPlanId?: string;
       refs?: string[];
       operationId: string;
+      allowClarify?: boolean;
+      history?: Array<{ role: 'user' | 'assistant'; text: string; provenance?: string }>;
+      promptSource?: 'user' | 'discussion';
     },
     signal?: AbortSignal
   ): Promise<{ draft: PlanDraft; replayed: boolean }> {
@@ -2052,6 +2172,26 @@ export const api = {
     if (input.topicId !== undefined) body.topicId = input.topicId;
     if (input.targetPlanId) body.targetPlanId = input.targetPlanId;
     if (input.refs && input.refs.length > 0) body.refs = input.refs;
+    if (input.allowClarify !== undefined) body.allowClarify = input.allowClarify;
+    if (input.promptSource) body.promptSource = input.promptSource;
+    if (input.history && input.history.length > 0) {
+      // §4：自动历史与用户 prompt 分开传；未截断时保留服务端签发 HMAC provenance 令牌，
+      // 超过 8000 字不得不截断时不带已失效令牌（交由服务端按 unverified 安全处理）。
+      body.history = input.history
+        .map((h) => {
+          const trimmed = h.text.trim();
+          const truncated = trimmed.length > 8000;
+          const text = truncated ? trimmed.slice(0, 8000) : trimmed;
+          const entry: { role: 'user' | 'assistant'; text: string; provenance?: string } = {
+            role: h.role,
+            text,
+          };
+          if (!truncated && h.provenance) entry.provenance = h.provenance;
+          return entry;
+        })
+        .filter((h) => h.text.length > 0)
+        .slice(-6);
+    }
     return request<{ draft: PlanDraft; replayed: boolean }>('/ai/plan-drafts', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2159,6 +2299,97 @@ export const api = {
     });
   },
 
+  async updatePracticeDetails(
+    attemptId: string,
+    input: UpdatePracticeDetailsInput
+  ): Promise<{ attempt: PracticeAttempt }> {
+    return request<{ attempt: PracticeAttempt }>(
+      `/attempts/${encodeURIComponent(attemptId)}/details`,
+      { method: 'PATCH', body: JSON.stringify(input) }
+    );
+  },
+
+  async generateAttemptExperienceDraft(
+    attemptId: string,
+    signal?: AbortSignal
+  ): Promise<AttemptAiExperienceDraftResponse> {
+    return request<AttemptAiExperienceDraftResponse>(
+      `/attempts/${encodeURIComponent(attemptId)}/experience-draft`,
+      { method: 'POST', body: JSON.stringify({}), signal }
+    );
+  },
+
+  async listKnowledgeRelations(
+    options: {
+      node?: string;
+      topicId?: string;
+      type?: 'related' | 'supports' | 'contradicts' | 'depends_on' | 'contains' | 'references' | 'evidence';
+      status?: 'pending' | 'confirmed' | 'rejected';
+      from?: number;
+      to?: number;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<KnowledgeRelationsResponse> {
+    const params = new URLSearchParams();
+    if (options.node) params.set('node', options.node);
+    if (options.topicId) params.set('topicId', options.topicId);
+    if (options.type) params.set('type', options.type);
+    if (options.status) params.set('status', options.status);
+    if (options.from !== undefined && Number.isFinite(options.from)) {
+      params.set('from', String(Math.max(0, Math.floor(options.from))));
+    }
+    if (options.to !== undefined && Number.isFinite(options.to)) {
+      params.set('to', String(Math.max(0, Math.floor(options.to))));
+    }
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<KnowledgeRelationsResponse>(`/knowledge-relations${qs ? `?${qs}` : ''}`);
+  },
+
+  async getKnowledgeRelation(id: string): Promise<{ relation: KnowledgeRelation }> {
+    return request<{ relation: KnowledgeRelation }>(`/knowledge-relations/${encodeURIComponent(id)}`);
+  },
+
+  async createKnowledgeRelation(input: {
+    sourceRef: string;
+    targetRef: string;
+    type: 'related' | 'supports' | 'contradicts' | 'depends_on';
+    basis: string;
+  }): Promise<{ relation: KnowledgeRelation }> {
+    return request<{ relation: KnowledgeRelation }>('/knowledge-relations', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateKnowledgeRelation(
+    id: string,
+    input: {
+      revision: number;
+      status?: 'confirmed' | 'rejected';
+      type?: 'related' | 'supports' | 'contradicts' | 'depends_on';
+      basis?: string;
+    }
+  ): Promise<{ relation: KnowledgeRelation }> {
+    return request<{ relation: KnowledgeRelation }>(`/knowledge-relations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async suggestKnowledgeRelation(
+    input: { sourceRef: string; targetRef: string },
+    signal?: AbortSignal
+  ): Promise<{ relation: KnowledgeRelation | null }> {
+    return request<{ relation: KnowledgeRelation | null }>('/ai/knowledge-relations', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    });
+  },
+
   async createTopicFromCapture(
     captureId: string,
     input: {
@@ -2176,7 +2407,1033 @@ export const api = {
     });
     return { topic: normalizeTopic(data), replayed: Boolean(data?.replayed) };
   },
+
+  // ---------- 工作区 AI 意图判断、统一伙伴与多轮讨论（docs/workspace-api-contract.md & TASK-009A） ----------
+  async aiRouteIntent(
+    input: {
+      input: string;
+      mode?: WorkspaceAiIntentMode;
+      intent?: CompanionIntent;
+      page?: string;
+      topicId?: string;
+    },
+    signal?: AbortSignal
+  ): Promise<WorkspaceAiIntentResponse> {
+    const body: Record<string, unknown> = {
+      input: input.input.trim().slice(0, 4000),
+    };
+    if (input.mode) body.mode = input.mode;
+    if (input.intent) body.intent = input.intent;
+    if (input.page?.trim()) body.page = input.page.trim().slice(0, 40);
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim().slice(0, 200);
+    return request<WorkspaceAiIntentResponse>('/ai/intent', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  async companionChat(
+    input: CompanionChatInput,
+    signal?: AbortSignal
+  ): Promise<CompanionChatResponse> {
+    const body: Record<string, unknown> = {
+      input: input.input.trim().slice(0, 4000),
+    };
+    if (input.intent) body.intent = input.intent;
+    if (input.mode) body.mode = input.mode;
+    if (input.page?.trim()) body.page = input.page.trim().slice(0, 40);
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim().slice(0, 200);
+    if (input.planId?.trim()) body.planId = input.planId.trim().slice(0, 200);
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (input.conversationId?.trim()) body.conversationId = input.conversationId.trim().slice(0, 200);
+    if (input.partnerMode) body.partnerMode = input.partnerMode;
+    if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    return request<CompanionChatResponse>('/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  // ---- DESKTOP-003A：持久化连续对话 ----------------------------------------
+
+  async listConversations(
+    query: ConversationListQuery = {},
+    signal?: AbortSignal
+  ): Promise<ConversationListResponse> {
+    const params = new URLSearchParams();
+    if (query.status) params.set('status', query.status);
+    if (query.topicId) params.set('topicId', query.topicId);
+    if (query.q?.trim()) params.set('q', query.q.trim().slice(0, 120));
+    if (query.limit) params.set('limit', String(query.limit));
+    if (query.offset) params.set('offset', String(query.offset));
+    const suffix = params.toString();
+    return request<ConversationListResponse>(`/conversations${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+
+  async createConversation(
+    input: CreateConversationInput = {},
+    signal?: AbortSignal
+  ): Promise<{ conversation: Conversation }> {
+    return request<{ conversation: Conversation }>('/conversations', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    });
+  },
+
+  async getActiveConversation(
+    options: { beforeSeq?: number; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<ActiveConversationResponse> {
+    const params = new URLSearchParams();
+    if (options.beforeSeq !== undefined) params.set('beforeSeq', String(options.beforeSeq));
+    if (options.limit) params.set('limit', String(Math.min(100, Math.max(1, Math.trunc(options.limit)))));
+    const suffix = params.toString();
+    return request<ActiveConversationResponse>(`/conversations/active${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+
+  async setActiveConversation(
+    conversationId: string | null,
+    signal?: AbortSignal
+  ): Promise<{ conversation: Conversation | null }> {
+    return request<{ conversation: Conversation | null }>('/conversations/active', {
+      method: 'PUT',
+      body: JSON.stringify({ conversationId }),
+      signal,
+    });
+  },
+
+  async getConversationStatus(id: string, signal?: AbortSignal): Promise<ConversationStatusSnapshot> {
+    return request<ConversationStatusSnapshot>(`/conversations/${encodeURIComponent(id)}/status`, { signal });
+  },
+
+  async getConversation(
+    id: string,
+    options: { beforeSeq?: number; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<ConversationDetailResponse> {
+    const params = new URLSearchParams();
+    if (options.beforeSeq !== undefined) params.set('beforeSeq', String(options.beforeSeq));
+    if (options.limit) params.set('limit', String(Math.min(100, Math.max(1, Math.trunc(options.limit)))));
+    const suffix = params.toString();
+    return request<ConversationDetailResponse>(
+      `/conversations/${encodeURIComponent(id)}${suffix ? `?${suffix}` : ''}`,
+      { signal }
+    );
+  },
+
+  async listConversationMessages(
+    id: string,
+    options: { beforeSeq?: number; afterSeq?: number; limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<ConversationMessagePage> {
+    const params = new URLSearchParams();
+    if (options.beforeSeq !== undefined) params.set('beforeSeq', String(options.beforeSeq));
+    if (options.afterSeq !== undefined) params.set('afterSeq', String(options.afterSeq));
+    if (options.limit) params.set('limit', String(Math.min(100, Math.max(1, Math.trunc(options.limit)))));
+    if (options.offset) params.set('offset', String(options.offset));
+    const suffix = params.toString();
+    return request<ConversationMessagePage>(
+      `/conversations/${encodeURIComponent(id)}/messages${suffix ? `?${suffix}` : ''}`,
+      { signal }
+    );
+  },
+
+  /** 改名 / 关联主题 / 切换伙伴模式 / 归档。全部需要真实 revision（乐观锁）。 */
+  async updateConversation(
+    id: string,
+    input: UpdateConversationInput,
+    signal?: AbortSignal
+  ): Promise<{ conversation: Conversation }> {
+    return request<{ conversation: Conversation }>(`/conversations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+      signal,
+    });
+  },
+
+  async deleteConversation(id: string, revision: number, signal?: AbortSignal): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/conversations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+      signal,
+    });
+  },
+
+  /** 发送一条消息：用户原话与助手回答都由服务端落库，返回两侧完整消息。 */
+  async sendConversationMessage(
+    id: string,
+    input: CompanionChatInput,
+    signal?: AbortSignal
+  ): Promise<ConversationTurnResponse> {
+    const body: Record<string, unknown> = { input: input.input.trim().slice(0, 4000) };
+    if (input.intent) body.intent = input.intent;
+    if (input.mode) body.mode = input.mode;
+    if (input.page?.trim()) body.page = input.page.trim().slice(0, 40);
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim().slice(0, 200);
+    if (input.planId?.trim()) body.planId = input.planId.trim().slice(0, 200);
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (input.partnerMode) body.partnerMode = input.partnerMode;
+    if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    return request<ConversationTurnResponse>(`/conversations/${encodeURIComponent(id)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  /** 失败/中断后原地重试生成：复用已保存的用户原话，绝不重复插入用户消息。 */
+  async retryConversationTurn(
+    id: string,
+    input: RetryConversationTurnInput = {},
+    signal?: AbortSignal
+  ): Promise<ConversationTurnResponse> {
+    const body: Record<string, unknown> = {};
+    if (input.messageId?.trim()) body.messageId = input.messageId.trim();
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (input.partnerMode) body.partnerMode = input.partnerMode;
+    if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim();
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    return request<ConversationTurnResponse>(`/conversations/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  /** 流式重试生成（SSE），语义同 streamConversationMessage。 */
+  async streamRetryConversationTurn(
+    id: string,
+    input: RetryConversationTurnInput,
+    handlers: {
+      onStatus?: (data: Extract<ConversationStreamEvent, { event: 'status' }>['data']) => void;
+      onDelta?: (text: string) => void;
+      onDone?: (data: Extract<ConversationStreamEvent, { event: 'done' }>['data']) => void;
+      onError?: (data: Extract<ConversationStreamEvent, { event: 'error' }>['data']) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> {
+    const body: Record<string, unknown> = {};
+    if (input.messageId?.trim()) body.messageId = input.messageId.trim();
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (input.partnerMode) body.partnerMode = input.partnerMode;
+    if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim();
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/retry/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      const payload = await response.json().catch(() => ({}));
+      throw new ApiError(response.status, payload);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index = buffer.indexOf('\n\n');
+      while (index >= 0) {
+        const chunk = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
+        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
+        if (eventLine && dataLine) {
+          const event = eventLine[1]!.trim();
+          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
+          if (event === 'status') handlers.onStatus?.(data as never);
+          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+          else if (event === 'done') handlers.onDone?.(data as never);
+          else if (event === 'error') handlers.onError?.(data as never);
+        }
+        index = buffer.indexOf('\n\n');
+      }
+    }
+  },
+
+  /** 中断本轮：只有真在跑的那一轮能被中断；返回被中断的消息 id。 */
+  async cancelConversationTurn(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<{ cancelled: boolean; messageId: string | null }> {
+    return request<{ cancelled: boolean; messageId: string | null }>(
+      `/conversations/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', signal }
+    );
+  },
+
+  /** 预览这个会话会发送什么上下文、预算怎么分配（不调用模型）。 */
+  async previewConversationContext(
+    id: string,
+    input: { query: string; useMemory?: boolean; budgetChars?: number },
+    signal?: AbortSignal
+  ): Promise<ConversationContextPreview> {
+    const payload: Record<string, unknown> = { query: input.query.trim().slice(0, 4000) };
+    if (typeof input.useMemory === 'boolean') payload.useMemory = input.useMemory;
+    if (input.budgetChars) payload.budgetChars = input.budgetChars;
+    return request<ConversationContextPreview>(`/conversations/${encodeURIComponent(id)}/context`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    });
+  },
+
+  /**
+   * 流式发送一条消息（SSE）。事件：status / delta / done / error。
+   *
+   * 说明：`delta` 只推 `answer` 字段的可显示增量；最终以 `done.answer` 为准。
+   * 服务端在中断/失败时会发送 `error` 事件，并把消息落成 interrupted/failed ——
+   * 前端不得把半截文本当成完整回答。
+   */
+  async streamConversationMessage(
+    id: string,
+    input: CompanionChatInput,
+    handlers: {
+      onStatus?: (data: Extract<ConversationStreamEvent, { event: 'status' }>['data']) => void;
+      onDelta?: (text: string) => void;
+      onDone?: (data: Extract<ConversationStreamEvent, { event: 'done' }>['data']) => void;
+      onError?: (data: Extract<ConversationStreamEvent, { event: 'error' }>['data']) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> {
+    const body: Record<string, unknown> = { input: input.input.trim().slice(0, 4000) };
+    if (input.intent) body.intent = input.intent;
+    if (input.mode) body.mode = input.mode;
+    if (input.page?.trim()) body.page = input.page.trim().slice(0, 40);
+    if (input.topicId?.trim()) body.topicId = input.topicId.trim().slice(0, 200);
+    if (input.planId?.trim()) body.planId = input.planId.trim().slice(0, 200);
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (input.partnerMode) body.partnerMode = input.partnerMode;
+    if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      const payload = await response.json().catch(() => ({}));
+      throw new ApiError(response.status, payload);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // SSE 以空行分隔事件。
+      let index = buffer.indexOf('\n\n');
+      while (index >= 0) {
+        const chunk = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
+        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
+        if (eventLine && dataLine) {
+          const event = eventLine[1]!.trim();
+          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
+          if (event === 'status') handlers.onStatus?.(data as never);
+          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+          else if (event === 'done') handlers.onDone?.(data as never);
+          else if (event === 'error') handlers.onError?.(data as never);
+        }
+        index = buffer.indexOf('\n\n');
+      }
+    }
+  },
+
+  async getMemorySettings(signal?: AbortSignal): Promise<{
+    longTermMemoryEnabled: boolean;
+    source: 'server';
+  }> {
+    return request<{ longTermMemoryEnabled: boolean; source: 'server' }>('/settings/memory', {
+      signal,
+    });
+  },
+
+  async updateMemorySettings(
+    longTermMemoryEnabled: boolean
+  ): Promise<{ longTermMemoryEnabled: boolean; source: 'server' }> {
+    return request<{ longTermMemoryEnabled: boolean; source: 'server' }>('/settings/memory', {
+      method: 'PUT',
+      body: JSON.stringify({ longTermMemoryEnabled }),
+    });
+  },
+
+  async aiRespond(
+    input: WorkspaceAiRespondInput,
+    signal?: AbortSignal
+  ): Promise<WorkspaceAiRespondResponse> {
+    const body: Record<string, unknown> = {
+      mode: input.mode,
+      input: input.input,
+    };
+    if (input.topicId) body.topicId = input.topicId;
+    if (input.planId) body.planId = input.planId;
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (input.history && input.history.length > 0) {
+      // P0-01A：保留服务端签发的 provenance 令牌；若文本超过 800 字不得不截断，则不再携带失效令牌（由后端按 unverified 严格处理）
+      body.history = input.history
+        .slice(-6)
+        .map((h) => {
+          const trimmed = h.text.trim();
+          const clipped = trimmed.slice(0, 800);
+          const intact = clipped === trimmed;
+          const entry: { role: 'user' | 'assistant'; text: string; provenance?: string } = {
+            role: h.role,
+            text: clipped,
+          };
+          if (intact && h.provenance && h.provenance.trim()) {
+            entry.provenance = h.provenance.trim();
+          }
+          return entry;
+        })
+        .filter((h) => h.text.length > 0);
+    }
+    return request<WorkspaceAiRespondResponse>('/ai/respond', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  // ---------- 个人记忆与上下文召回（TASK-006：docs/memory-handoff.md） ----------
+  async listMemories(
+    options: {
+      kind?: MemoryKind;
+      q?: string;
+      enabled?: boolean;
+      status?: MemoryStatus;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<MemoryListResponse> {
+    const params = new URLSearchParams();
+    if (options.kind) params.set('kind', options.kind);
+    if (options.q?.trim()) params.set('q', options.q.trim());
+    if (options.enabled !== undefined) params.set('enabled', options.enabled ? 'true' : 'false');
+    if (options.status) params.set('status', options.status);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<MemoryListResponse>(`/memories${qs ? `?${qs}` : ''}`);
+  },
+
+  async getMemory(id: string): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>(`/memories/${encodeURIComponent(id)}`);
+  },
+
+  async createMemory(input: CreateMemoryInput): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>('/memories', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async createMemoryCandidate(input: CreateMemoryCandidateInput): Promise<MemoryCandidateOutcome> {
+    return request<MemoryCandidateOutcome>('/ai/memory-candidates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async confirmMemoryCandidate(
+    id: string,
+    input: { revision: number; supersedes?: string[] }
+  ): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>(`/memories/${encodeURIComponent(id)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async rejectMemoryCandidate(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/memories/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async disableMemory(id: string, revision: number): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>(`/memories/${encodeURIComponent(id)}/disable`, {
+      method: 'POST',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async enableMemory(id: string, revision: number): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>(`/memories/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async updateMemory(id: string, input: UpdateMemoryInput): Promise<{ memory: PersonalMemory }> {
+    return request<{ memory: PersonalMemory }>(`/memories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteMemory(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/memories/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async previewAiContext(
+    input: WorkspaceAiContextInput,
+    signal?: AbortSignal
+  ): Promise<WorkspaceAiContextResponse> {
+    const body: Record<string, unknown> = {
+      query: input.query.trim().slice(0, 4000),
+    };
+    if (input.mode) body.mode = input.mode;
+    if (input.scene) body.scene = input.scene;
+    if (input.topicId) body.topicId = input.topicId;
+    if (input.planId) body.planId = input.planId;
+    if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (typeof input.budgetChars === 'number') body.budgetChars = input.budgetChars;
+    return request<WorkspaceAiContextResponse>('/ai/context', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  async aiRecall(
+    input: { q: string; topicId?: string },
+    signal?: AbortSignal
+  ): Promise<WorkspaceAiRecallResponse> {
+    const params = new URLSearchParams();
+    params.set('q', input.q.trim().slice(0, 200));
+    if (input.topicId) params.set('topicId', input.topicId);
+    return request<WorkspaceAiRecallResponse>(`/ai/recall?${params.toString()}`, { signal });
+  },
+
+  async deleteKnowledgeRelation(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/knowledge-relations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  // ---------- 外部资料与知识探索（TASK-008A） ----------
+  async listResources(
+    options: {
+      q?: string;
+      resourceType?: ResourceType;
+      status?: ResourceExtractionStatus;
+      topicId?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+    signal?: AbortSignal
+  ): Promise<ResourceListResponse> {
+    const params = new URLSearchParams();
+    if (options.q?.trim()) params.set('q', options.q.trim().slice(0, 200));
+    if (options.resourceType) params.set('resourceType', options.resourceType);
+    if (options.status) params.set('status', options.status);
+    if (options.topicId) params.set('topicId', options.topicId);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<ResourceListResponse>(`/resources${qs ? `?${qs}` : ''}`, { signal });
+  },
+
+  async searchResourceChunks(
+    options: {
+      q: string;
+      resourceType?: ResourceType;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<{ matches: ResourceSearchMatch[] }> {
+    const params = new URLSearchParams();
+    params.set('q', options.q.trim().slice(0, 200));
+    if (options.resourceType) params.set('resourceType', options.resourceType);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    return request<{ matches: ResourceSearchMatch[] }>(`/resources/search?${params.toString()}`, {
+      signal,
+    });
+  },
+
+  async getResource(id: string, signal?: AbortSignal): Promise<{ resource: ExternalResource }> {
+    return request<{ resource: ExternalResource }>(`/resources/${encodeURIComponent(id)}`, {
+      signal,
+    });
+  },
+
+  async createTextResource(input: {
+    title: string;
+    text: string;
+    description?: string;
+    resourceType?: 'text' | 'doc' | 'paper';
+  }): Promise<ResourceMutationOutcome> {
+    const body: Record<string, unknown> = {
+      title: input.title.trim().slice(0, 300),
+      text: input.text.trim().slice(0, 200_000),
+    };
+    if (input.description?.trim()) body.description = input.description.trim().slice(0, 2000);
+    if (input.resourceType) body.resourceType = input.resourceType;
+    return request<ResourceMutationOutcome>('/resources', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async uploadPdfResource(input: {
+    filename: string;
+    contentBase64: string;
+    title?: string;
+    description?: string;
+  }): Promise<ResourceMutationOutcome> {
+    const body: Record<string, unknown> = {
+      filename: input.filename.trim().slice(0, 255),
+      contentBase64: input.contentBase64,
+    };
+    if (input.title?.trim()) body.title = input.title.trim().slice(0, 300);
+    if (input.description?.trim()) body.description = input.description.trim().slice(0, 2000);
+    return request<ResourceMutationOutcome>('/resources/upload', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async importUrlResource(input: {
+    url: string;
+    title?: string;
+    description?: string;
+    noFetch?: boolean;
+  }): Promise<ResourceMutationOutcome> {
+    const body: Record<string, unknown> = {
+      url: input.url.trim().slice(0, 2000),
+    };
+    if (input.title?.trim()) body.title = input.title.trim().slice(0, 300);
+    if (input.description?.trim()) body.description = input.description.trim().slice(0, 2000);
+    if (typeof input.noFetch === 'boolean') body.noFetch = input.noFetch;
+    return request<ResourceMutationOutcome>('/resources/import-url', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async editResource(
+    id: string,
+    input: { revision: number; title?: string; description?: string | null }
+  ): Promise<{ resource: ExternalResource }> {
+    const body: Record<string, unknown> = { revision: input.revision };
+    if (input.title !== undefined) body.title = input.title.trim().slice(0, 300);
+    if (input.description !== undefined) {
+      body.description = input.description === null ? null : input.description.trim().slice(0, 2000);
+    }
+    return request<{ resource: ExternalResource }>(`/resources/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async deleteResource(id: string, revision: number): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/resources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ revision }),
+    });
+  },
+
+  async retryResourceExtraction(
+    id: string,
+    revision: number
+  ): Promise<{ resource: ExternalResource }> {
+    return request<{ resource: ExternalResource }>(
+      `/resources/${encodeURIComponent(id)}/retry-extraction`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ revision }),
+      }
+    );
+  },
+
+  async analyzeResource(
+    id: string,
+    input: { question?: string; compareWith?: string[] } = {},
+    signal?: AbortSignal
+  ): Promise<ResourceAnalyzeResponse> {
+    const body: Record<string, unknown> = {};
+    if (input.question?.trim()) body.question = input.question.trim().slice(0, 1000);
+    if (input.compareWith && input.compareWith.length > 0) {
+      body.compareWith = input.compareWith.slice(0, 3);
+    }
+    return request<ResourceAnalyzeResponse>(`/resources/${encodeURIComponent(id)}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  // ---------- 外部探索与研究（TASK-008B） ----------
+  async createExplore(
+    input: {
+      question: string;
+      mode?: ExploreMode;
+      usePersonalContext?: boolean;
+      topicId?: string | null;
+      operationId: string;
+    },
+    signal?: AbortSignal
+  ): Promise<{ explore: ExplorePublic }> {
+    // P0-01C：个性化研究模式与个人上下文开关保持独立；原样传递真实 mode 与 usePersonalContext，最终授权由服务端权威裁决
+    const body: Record<string, unknown> = {
+      question: input.question.trim().slice(0, 1000),
+      mode: input.mode ?? 'general',
+      usePersonalContext: Boolean(input.usePersonalContext),
+      operationId: input.operationId.trim().slice(0, 120),
+    };
+    if (input.topicId?.trim()) {
+      body.topicId = input.topicId.trim().slice(0, 200);
+    }
+    return request<{ explore: ExplorePublic }>('/research/explore', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  async listExplores(
+    options: { limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<ExploreListResponse> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<ExploreListResponse>(`/research/explore${qs ? `?${qs}` : ''}`, { signal });
+  },
+
+  async getExplore(id: string, signal?: AbortSignal): Promise<{ explore: ExplorePublic }> {
+    return request<{ explore: ExplorePublic }>(`/research/explore/${encodeURIComponent(id)}`, {
+      signal,
+    });
+  },
+
+  async cancelExplore(id: string): Promise<{ explore: ExplorePublic }> {
+    return request<{ explore: ExplorePublic }>(
+      `/research/explore/${encodeURIComponent(id)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+
+  // ---------- 工具注册表与外部 MCP 管理（TASK-008C） ----------
+  async listTools(signal?: AbortSignal): Promise<ToolsListResponse> {
+    return request<ToolsListResponse>('/tools', { signal });
+  },
+
+  async listToolExecutions(
+    options: { limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<WorkspacePage<ToolExecutionAuditItem>> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    return request<WorkspacePage<ToolExecutionAuditItem>>(
+      `/tool-executions${qs ? `?${qs}` : ''}`,
+      { signal }
+    );
+  },
+
+  async listMcpServers(signal?: AbortSignal): Promise<{ servers: McpServerItem[] }> {
+    return request<{ servers: McpServerItem[] }>('/mcp/servers', { signal });
+  },
+
+  async createMcpServer(input: {
+    name: string;
+    endpoint: string;
+    token?: string;
+    enabled?: boolean;
+  }): Promise<{ server: McpServerItem }> {
+    const body: Record<string, unknown> = {
+      name: input.name.trim().slice(0, 100),
+      endpoint: input.endpoint.trim().slice(0, 2000),
+    };
+    if (input.token?.trim()) body.token = input.token.trim();
+    if (typeof input.enabled === 'boolean') body.enabled = input.enabled;
+    return request<{ server: McpServerItem }>('/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async updateMcpServer(
+    id: string,
+    input: { name?: string; endpoint?: string; enabled?: boolean; token?: string | null }
+  ): Promise<{ server: McpServerItem }> {
+    return request<{ server: McpServerItem }>(`/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteMcpServer(id: string): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async testMcpServer(id: string): Promise<{ server: McpServerItem; tools: unknown[] }> {
+    return request<{ server: McpServerItem; tools: unknown[] }>(
+      `/mcp/servers/${encodeURIComponent(id)}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+
+  async toggleMcpServerTool(
+    serverId: string,
+    toolName: string,
+    enabled: boolean
+  ): Promise<{ ok: true; disabledTools: string[] }> {
+    const action = enabled ? 'enable' : 'disable';
+    return request<{ ok: true; disabledTools: string[] }>(
+      `/mcp/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolName)}/${action}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+
+  async getScheduleAvailability(
+    params: {
+      from: string;
+      to: string;
+      timezone: string;
+      minMinutes?: number;
+      dayStart?: string;
+      dayEnd?: string;
+    },
+    signal?: AbortSignal
+  ): Promise<{
+    candidates: Array<{
+      date: string;
+      startsAt: number;
+      endsAt: number;
+      minutes: number;
+    }>;
+  }> {
+    const q = new URLSearchParams({
+      from: params.from,
+      to: params.to,
+      timezone: params.timezone,
+    });
+    if (params.minMinutes !== undefined) q.set('minMinutes', String(params.minMinutes));
+    if (params.dayStart) q.set('dayStart', params.dayStart);
+    if (params.dayEnd) q.set('dayEnd', params.dayEnd);
+    return request(`/schedules/availability?${q.toString()}`, { signal });
+  },
+
+  // ---------- 成长日记持久化 API（GROWTH-DIARY-001）----------
+  async listDiaries(
+    options?: {
+      scopeType?: GrowthDiaryScopeApi;
+      from?: string;
+      to?: string;
+      topicId?: string;
+      status?: GrowthDiaryStatusApi;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<{ items: GrowthDiaryRecordApi[]; limit: number; offset: number; nextOffset: number | null }> {
+    const q = new URLSearchParams();
+    if (options?.scopeType) q.set('scopeType', options.scopeType);
+    if (options?.from) q.set('from', options.from);
+    if (options?.to) q.set('to', options.to);
+    if (options?.topicId) q.set('topicId', options.topicId);
+    if (options?.status) q.set('status', options.status);
+    if (options?.limit !== undefined) q.set('limit', String(options.limit));
+    if (options?.offset !== undefined) q.set('offset', String(options.offset));
+    const qs = q.toString();
+    return request<{ items: GrowthDiaryRecordApi[]; limit: number; offset: number; nextOffset: number | null }>(
+      `/diaries${qs ? `?${qs}` : ''}`,
+      { signal }
+    );
+  },
+
+  async getDiary(
+    dateKey: string,
+    signal?: AbortSignal
+  ): Promise<{ diary: GrowthDiaryRecordApi | null }> {
+    return request<{ diary: GrowthDiaryRecordApi | null }>(
+      `/diaries/${encodeURIComponent(dateKey)}`,
+      { signal }
+    );
+  },
+
+  async saveDiaryDraft(
+    dateKey: string,
+    input: SaveDiaryDraftInput
+  ): Promise<{ diary: GrowthDiaryRecordApi }> {
+    const body: Record<string, unknown> = {
+      bodyMarkdown: input.bodyMarkdown,
+    };
+    if (input.timezone) body.timezone = input.timezone;
+    if (input.userReflection !== undefined) body.userReflection = input.userReflection;
+    if (input.origin) body.origin = input.origin;
+    if (input.sources !== undefined) body.sources = sanitizeDiarySources(input.sources);
+    if (input.syncedCaptureId !== undefined) body.syncedCaptureId = input.syncedCaptureId;
+    if (input.expectedLockVersion !== undefined) body.expectedLockVersion = input.expectedLockVersion;
+    if (input.operationId) body.operationId = input.operationId;
+    return request<{ diary: GrowthDiaryRecordApi }>(
+      `/diaries/${encodeURIComponent(dateKey)}/draft`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    );
+  },
+
+  async confirmDiary(
+    dateKey: string,
+    input: ConfirmDiaryInput
+  ): Promise<{ diary: GrowthDiaryRecordApi }> {
+    const body: Record<string, unknown> = {
+      bodyMarkdown: input.bodyMarkdown,
+    };
+    if (input.timezone) body.timezone = input.timezone;
+    if (input.userReflection !== undefined) body.userReflection = input.userReflection;
+    if (input.origin) body.origin = input.origin;
+    if (input.sources !== undefined) body.sources = sanitizeDiarySources(input.sources);
+    if (input.note !== undefined) body.note = input.note;
+    if (input.syncedCaptureId !== undefined) body.syncedCaptureId = input.syncedCaptureId;
+    if (input.expectedLockVersion !== undefined) body.expectedLockVersion = input.expectedLockVersion;
+    if (input.operationId) body.operationId = input.operationId;
+    return request<{ diary: GrowthDiaryRecordApi }>(
+      `/diaries/${encodeURIComponent(dateKey)}/confirm`,
+      { method: 'POST', body: JSON.stringify(body) }
+    );
+  },
+
+  async generateDiaryAiDraft(
+    dateKey: string,
+    input?: GenerateDiaryAiDraftInput,
+    signal?: AbortSignal
+  ): Promise<GenerateDiaryAiDraftResponse> {
+    const body: Record<string, unknown> = {};
+    if (input?.timezone) body.timezone = input.timezone;
+    if (typeof input?.useMemory === 'boolean') body.useMemory = input.useMemory;
+    if (input?.operationId) body.operationId = input.operationId;
+    return request<GenerateDiaryAiDraftResponse>(
+      `/diaries/${encodeURIComponent(dateKey)}/ai-draft`,
+      { method: 'POST', body: JSON.stringify(body), signal }
+    );
+  },
+
+  async dismissDiaryAiDraft(dateKey: string): Promise<{ diary: GrowthDiaryRecordApi }> {
+    return request<{ diary: GrowthDiaryRecordApi }>(
+      `/diaries/${encodeURIComponent(dateKey)}/ai-draft/dismiss`,
+      { method: 'POST' }
+    );
+  },
+
+  async refreshDiarySources(dateKey: string): Promise<{ diary: GrowthDiaryRecordApi }> {
+    return request<{ diary: GrowthDiaryRecordApi }>(
+      `/diaries/${encodeURIComponent(dateKey)}/refresh-sources`,
+      { method: 'POST' }
+    );
+  },
+
+  async linkDiarySyncedCapture(
+    dateKey: string,
+    captureId: string | null
+  ): Promise<{ diary: GrowthDiaryRecordApi }> {
+    return request<{ diary: GrowthDiaryRecordApi }>(
+      `/diaries/${encodeURIComponent(dateKey)}/synced-capture`,
+      { method: 'PATCH', body: JSON.stringify({ captureId }) }
+    );
+  },
+
+  async deleteDiary(
+    dateKey: string,
+    expectedLockVersion?: number
+  ): Promise<{ deleted: true; dateKey: string }> {
+    const options: RequestInit = { method: 'DELETE' };
+    if (expectedLockVersion !== undefined) {
+      options.body = JSON.stringify({ expectedLockVersion });
+    }
+    return request<{ deleted: true; dateKey: string }>(
+      `/diaries/${encodeURIComponent(dateKey)}`,
+      options
+    );
+  },
+
+  async importLocalDiaries(
+    items: ImportLocalDiariesItemInput[]
+  ): Promise<ImportLocalDiariesResponse> {
+    return request<ImportLocalDiariesResponse>('/diaries/import-local', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    });
+  },
 };
+
+function sanitizeDiarySources(sources: readonly GrowthDiarySourceInput[]): GrowthDiarySourceInput[] {
+  const out: GrowthDiarySourceInput[] = [];
+  const seen = new Set<string>();
+  for (const s of sources) {
+    const ref = s.sourceRef?.trim();
+    if (!ref || !/^[a-z_]+:[a-zA-Z0-9_-]{1,200}$/.test(ref) || seen.has(ref)) continue;
+    seen.add(ref);
+    const clean: GrowthDiarySourceInput = { sourceRef: ref };
+    if (s.sourceRevision !== undefined) clean.sourceRevision = s.sourceRevision;
+    if (s.epistemicKind) clean.epistemicKind = s.epistemicKind;
+    if (s.excerptSnapshot !== undefined) {
+      clean.excerptSnapshot = s.excerptSnapshot === null ? null : s.excerptSnapshot.slice(0, 400);
+    }
+    if (s.title) clean.title = s.title.slice(0, 240);
+    if (s.href !== undefined) clean.href = s.href === null ? null : s.href.slice(0, 240);
+    out.push(clean);
+    if (out.length >= 60) break;
+  }
+  return out;
+}
+
+/** 将浏览器 File 读取为纯 Base64 字符串（大文件安全，不爆调用栈）。 */
+export async function readFileAsBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
 
 /** 清理 PlanContent，严格匹配后端 z.strictObject 约束，过滤空字符串与悬空依赖。 */
 export function sanitizePlanContent(raw: PlanContent): PlanContent {

@@ -93,7 +93,6 @@ function customStyleForTone(tone: CellTone): CSSProperties | undefined {
   return {
     backgroundColor: tone.color,
     borderColor: tone.color,
-    boxShadow: `0 0 8px ${tone.color}55`,
   };
 }
 
@@ -362,7 +361,7 @@ export default function ReviewInsightsPanel({
           { label: '没念头', tone: { kind: 'idle' } },
           { label: '有念头', tone: { kind: 'custom', color: calendarColor } },
         ]}
-        actionLink={{ to: '/settings/ai#calendar-color', label: '自定义颜色 →' }}
+        actionLink={{ to: '/settings?section=appearance', label: '自定义颜色 →' }}
         weeks={weeks}
         today={daily.today}
         selectedDate={selectedCalDay}

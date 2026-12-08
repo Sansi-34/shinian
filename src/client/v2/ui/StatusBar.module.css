@@ -6,11 +6,18 @@
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: 0 var(--sp-4) 0 calc(var(--rail) + var(--sp-4));
+  padding: 0 var(--sp-4) 0 calc(var(--sidebar-w, var(--rail)) + var(--sp-4));
   background: var(--panel);
   border-top: 1px solid var(--line);
   font-size: var(--fs-meta);
   color: var(--ink-3);
+  transition: padding-left 180ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    transition: none;
+  }
 }
 
 .left {
@@ -25,11 +32,24 @@
 
 .left::before {
   content: '';
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
-  background: var(--st-done);
+  background: var(--ink-3);
   flex: none;
+}
+
+.tone_ok::before {
+  background: var(--st-done);
+}
+.tone_warn::before {
+  background: var(--st-partial);
+}
+.tone_error::before {
+  background: var(--st-fail);
+}
+.tone_neutral::before {
+  background: var(--ink-3);
 }
 
 .right {

@@ -294,15 +294,11 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  background: var(--accent, #002fa7);
-  color: #ffffff;
-  border-radius: 12px;
-  font-size: 22px;
-  font-weight: 700;
+  width: 48px;
+  height: 48px;
+  background: transparent;
+  border-radius: 10px;
   margin-bottom: 12px;
-  box-shadow: 0 4px 12px rgba(0, 47, 167, 0.25);
 }
 .login-title {
   margin: 0;
