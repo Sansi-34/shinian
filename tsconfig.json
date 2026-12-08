@@ -15,15 +15,9 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": false,
-    "baseUrl": ".",
-    "paths": {
-      "@/*": ["src/*"],
-      "@/server/*": ["src/server/*"],
-      "@/client/*": ["src/client/*"],
-      "@/lib/*": ["src/lib/*"]
-    }
+    "noUnusedParameters": false
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"],
-  "exclude": ["node_modules", "dist", "build"]
+  // desktop/** 属于 Electron 桌面侧独立工程（desktop/tsconfig.json），不进入 Web 侧 npm run typecheck。
+  "exclude": ["node_modules", "dist", "build", "desktop", "release", "output"]
 }

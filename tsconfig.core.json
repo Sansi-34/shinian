@@ -1,0 +1,36 @@
+// 拾念 SHINIAN · DESKTOP-001A · Core 子进程构建工程（SHELL 工作流，Lead 授权新增）
+//
+// 目的：把 CORE 工作流的 `src/core/desktopCoreEntry.ts` 编译成 Electron `utilityProcess.fork()`
+// 可直接加载的入口产物。**真实落点由 `rootDir`/`outDir` 共同决定**：
+//   rootDir="src" + outDir="dist/core"  ⇒  入口实际产出 `<repo>/dist/core/core/desktopCoreEntry.js`
+// （少一层 `core/` 是 DESKTOP-BOOT-001 发现的历史错配：`desktop/main.ts` 曾只查
+//  `dist/core/desktopCoreEntry.js`，因此即使 build:core 成功也会误报 core_entry_missing。
+//  main.ts 现已按 4 个候选路径解析，本注释仅用于对齐口径，勿再删掉那层 `core/`。）
+//
+// 纪律（Lead 裁决，不得放宽）：
+//  - `extends` 根 `tsconfig.json`：**不覆盖** `module` / `moduleResolution` / 任何 strict 开关；
+//  - 只覆盖 `noEmit`、`outDir`、`rootDir` 与 `include`/`exclude`；
+//  - `include` 只收服务端/Core/数据层（`src/server`、`src/core`、`src/db`）的 `.ts`；
+//    **不得**再用 `src/**/*.ts`：该写法会把 `src/client/**` 下的纯 `.ts`
+//    （api/types/desktop/v2/*.ts）一并编进 dist/core，且使 Core 静态门禁
+//    被客户端代码（如 `src/client/v2/diary/diaryProjection.ts`）的红灯污染
+//    （DESKTOP-006 §4 证据：20:14:05 基线 core tsc 的 4 条错误全部来自该客户端文件）；
+//  - 本轮**不执行 emit**（`npm run build:core` 未运行），只用
+//    `npx tsc -p tsconfig.core.json --noEmit` 证明「检查与 emit 同源」。
+//
+// 已知风险（UNVERIFIED，必须在报告中保留）：根工程是
+// `module: ESNext` + `moduleResolution: bundler`，TypeScript 不会给相对导入补 `.js` 后缀，
+// 因此产物里的 `import ... from './runtimeState'` 在 Node ESM 下**可能无法解析**
+// （需 `moduleResolution: NodeNext` 或经打包器产出，见 shell-workstream.md「最高风险点」）。
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist/core",
+    "rootDir": "src",
+    "declaration": false,
+    "sourceMap": false
+  },
+  "include": ["src/server/**/*.ts", "src/core/**/*.ts", "src/db/**/*.ts"],
+  "exclude": ["node_modules", "dist", "build", "desktop", "release", "output"]
+}

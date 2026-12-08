@@ -1,0 +1,120 @@
+# 拾念 SHINIAN · Electron 打包配置（Windows x64 首发）
+# 契约依据：docs/DESKTOP-001A-CONTRACT.md §4.1 / §4.4；docs/DESKTOP-001BC-CONTRACT.md；
+#          docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md §9.3-7。
+#
+# 关键约束：
+#   1. `productName` / `win.executableName` 保持 ASCII，用户可见名称由 `nsis.shortcutName` 承担，
+#      避免 Windows 中文/空格安装路径与单实例锁比较中的编码问题；
+#   2. `buildResources` 指向受 Git 跟踪的 `build-resources/`（避免 `build/` 被 .gitignore 忽略导致换机/CI 丢图标）；
+#   3. `files` 显式排除构建工具（`desktop/tools/**`）与仅开发期使用的 `tsx`/`esbuild` 二进制，减小 `app.asar` 体积。
+
+appId: com.shinian.desktop
+
+# 安装目录与可执行文件名一律用 ASCII：Windows 上安装路径常含空格与中文
+# （例如 `C:\Users\张三\AppData\Local\Programs\...`），把 `productName` / `executableName`
+# 保持 ASCII 可规避快捷方式、注册表、进程路径与 single-instance 锁比较中的编码问题。
+# 用户可见的名字由 `nsis.shortcutName`（中文）承担，两者分离是刻意设计。
+productName: Shinian
+
+directories:
+  output: release
+  buildResources: build-resources
+
+# 桌面主进程入口。
+# DESKTOP-BOOT-001 变更：根 package.json **已新增** `"main": "desktop/dist/main.js"`。
+# 原因：`electron .` 必须靠 `main` 找入口，而 `dev:desktop` 改用 `electron .`
+# 才能让 `app.getAppPath()` 等于仓库根（否则解析出的 dist/client、drizzle、Core 入口全部错位）。
+# 该字段对 Web 端无影响（`npm run serve` 走 `tsx src/server/index.ts`，不读 `main`）。
+# `extraMetadata` 保留为**打包期显式覆盖**（幂等，防止将来有人改根 `main` 时静默改变打包入口）。
+extraMetadata:
+  main: desktop/dist/main.js
+
+asar: true
+
+# 必须解包的东西（DESKTOP-BOOT-002 §07 修正）：
+#  1. better-sqlite3 的 `.node` 无法从 asar 内 dlopen → 整包解包。
+#     注意 `better_sqlite3.node` 这条旧规则是**死规则**（本版本产物在 `prebuilds/win32-x64.node`，
+#     并没有 `build/Release/better_sqlite3.node`），已删除；靠下面整包解包兜住。
+#  2. drizzle 迁移文件由 CORE 运行时按真实路径读取 → 必须解包。
+#  3. **`dist/core/**` 已从解包列表移除**（本轮关键修复）：
+#     一旦把 Core 产物解包到 `app.asar.unpacked/`，Node 的模块解析从该目录向上查找时
+#     **永远进不到 `app.asar` 内的 `node_modules/`**，`import 'fastify'`、`'better-sqlite3'`、
+#     `'drizzle-orm'` 会全部解析失败（BOOT-001 审计 B-C3）。留在 asar 内才能复用正常解析链。
+#     ⚠️ 该项**尚未用真实打包产物验证**（本轮不做打包）；下一阶段必须以 `release/win-unpacked`
+#     实跑一次 Core 启动来确认，不得仅凭静态路径声称已解决。
+asarUnpack:
+  - "**/node_modules/better-sqlite3/**"
+  - "drizzle/**"
+
+files:
+  - "package.json"
+  - "dist/**"
+  - "!dist/site/**"
+  - "desktop/dist/**"
+  - "drizzle/**"
+  - "node_modules/**"
+  # —— 排除项 ——
+  - "!**/*.map"
+  - "!**/*.ts"
+  - "!**/*.tsbuildinfo"
+  - "!**/node_modules/.cache/**"
+  - "!**/node_modules/**/{test,tests,__tests__,spec,specs}/**"
+  - "!**/*.{test,spec}.{js,mjs,cjs,ts,tsx}"
+  - "!**/{test,tests,__tests__,spec,specs,fixtures}/**"
+  - "!scripts/**"
+  # DESKTOP-001BC：构建期工具绝不能进包（fixEsmSpecifiers 只作用于产物，运行时不需要）。
+  - "!desktop/tools/**"
+  # 打包态 Core 已预编译为纯 JS，不依赖开发期 TS 运行器 tsx / esbuild 二进制，剔除以减小 app.asar 体积。
+  - "!node_modules/tsx/**"
+  - "!node_modules/esbuild/**"
+  - "!node_modules/@esbuild/**"
+  - "!node_modules/@esbuild-kit/**"
+  - "!node_modules/get-tsconfig/**"
+  - "!build-resources/**"
+  - "!output/**"
+  - "!docs/**"
+  - "!backups/**"
+  - "!db/**"
+  - "!ci/**"
+  - "!.github/**"
+  - "!drizzle/**/*.ts"
+  - "!.env*"
+
+# 原生依赖（better-sqlite3）的 ABI 重建由 `npm run rebuild:native`（@electron/rebuild）显式执行；
+# 关闭打包期自动 rebuild，避免在离线环境下静默联网下载预编译包或触发意外重建。
+# 当前锁定基线：electron@45.5.0（Node-API ≥ 10）+ better-sqlite3@13.1.1。
+# 最终用户安装 NSIS / Portable 包后无需安装系统 Node.js、npm 或命令行工具。
+npmRebuild: false
+
+win:
+  icon: build-resources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  # ASCII 可执行名：见文件头关于中文/空格安装路径的说明。
+  executableName: shinian
+  # 正式发行需要代码签名（Phase 3，尚未采购证书）：此处不配置证书，产物为未签名包（UNVERIFIED）。
+  artifactName: "Shinian-${version}-win-${arch}-${target}.${ext}"
+
+nsis:
+  # 方案 B（一体式安装文件夹）：
+  #  - oneClick=false + allowToChangeInstallationDirectory=true：安装向导允许用户自选路径并在其中建立 `Shinian` 文件夹；
+  #  - perMachine=false + allowElevation=false：每用户安装、免管理员权限，确保安装目录默认可写，程序与 data/app-data 共存于同一目录；
+  #  - include=desktop/installer.nsh：安装时自动创建 data 与 app-data 目录；覆盖升级与卸载时保护 data / app-data 不被删除。
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 拾念 SHINIAN
+  deleteAppDataOnUninstall: false
+  include: desktop/installer.nsh
+  artifactName: "Shinian-${version}-win-${arch}-setup.${ext}"
+
+portable:
+  artifactName: "Shinian-${version}-win-${arch}-portable.${ext}"

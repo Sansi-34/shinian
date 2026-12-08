@@ -1,0 +1,44 @@
+// 拾念 SHINIAN · DESKTOP-001A · Electron 桌面侧独立 typecheck / 构建工程（SHELL 工作流独占）。
+//
+// 模块体系：`module`/`moduleResolution` 与根工程保持同一 ESM 体系（NodeNext）；
+// 根 `package.json` 为 `"type": "module"`，因此 `.ts` 编译产物是 ESM（`desktop/dist/main.js` 等），
+// `.cts` 编译产物是 CommonJS（`desktop/dist/preload.cjs` —— Electron 沙箱预加载要求 CJS）。
+//
+// 构建：`tsc -p desktop/tsconfig.json`（emit 到 desktop/dist/）；
+// 仅检查：`tsc -p desktop/tsconfig.json --noEmit`（契约 §6 要求 exit 0）。
+// 未安装 electron 时靠 `desktop/types/electron-shim.d.ts` 提供最小声明（UNVERIFIED）。
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "useUnknownInCatchVariables": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+
+    "rootDir": ".",
+    "outDir": "dist",
+    "declaration": false,
+    "sourceMap": false,
+    "noEmitOnError": true
+  },
+  "include": [
+    // DESKTOP-001BC：改为 glob，避免新增模块（coreLifecycle / migrationGate / recoveryKey）
+    // 因漏登记而逃过类型检查。`.cts` 仍需显式列出（沙箱预加载必须是 CJS）。
+    "*.ts",
+    "preload.cts",
+    "types/**/*.d.ts"
+  ],
+  "exclude": ["dist", "node_modules"]
+}
