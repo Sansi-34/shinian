@@ -1729,11 +1729,11 @@ export default function HomeV2Page() {
       if (chatRes.status === 'needs_confirmation' && chatRes.question) return;
 
       const finalIntent = String(chatRes.intent?.intent || detectedIntent || 'chat');
-      // 仅在用户显式指定「共同规划（plan）」意图时自动生成长周期规划草案；
-      // 普通自然对话里聊需求/排优先级时不再背着用户多发一次额外模型调用，由用户聊完按需点击「提炼今日时段规划」或「生成规划草案」。
+      const explicitDraftAsk =
+        /规划草案|规划方案|行动计划|制定.*计划|生成.*计划|做个.*计划|排个.*计划|拆解.*计划/.test(promptText);
+      // 显式「共同规划（plan）」模式，或在对话中明确要求生成规划草案/计划方案时，自动弹出可编辑规划草案卡。
       const shouldProposePlan =
-        explicitForTurn === 'plan' &&
-        finalIntent === 'plan' &&
+        (explicitForTurn === 'plan' || (finalIntent === 'plan' && explicitDraftAsk)) &&
         chatRes.degraded === 'none' &&
         (chatRes.policy?.behaviors ?? []).includes('propose');
 
@@ -1830,6 +1830,7 @@ export default function HomeV2Page() {
         const draftRes = await api.generatePlanDraft({
           prompt: promptText,
           topicId: topicIdForTurn ?? undefined,
+          conversationId: persisted.conversation?.id ?? convSnap.activeConversationId ?? undefined,
           refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 6) : undefined,
           operationId: currentDraftOpId,
           promptSource: 'user',
@@ -1938,16 +1939,13 @@ export default function HomeV2Page() {
     const controller = new AbortController();
     assistAbortRef.current = controller;
     setSubmitting(true);
-    // 009C-01C §1/§2：严禁把此前助手回答拼接到用户 prompt；
-    // 当前用户主动输入单独放进 prompt（promptSource='user'），助手回答放进独立 history[] 由服务端按可信来源机制裁决。
-    const separatedHistory: AssistHistoryEntry[] = [];
-    if (turn.answer) {
-      separatedHistory.push({ role: 'assistant', text: turn.answer });
-    }
-    setTurns((prev) =>
+    // 每次手动点击生成使用全新 operationId 防止重试触发 operation_id_conflict，
+    // 并通过 conversationId 由服务端安全读取当前持久化会话的非记忆对话作为上下文。
+    const freshOpId = newOperationId();
+    replaceVaultTurns(vaultId, (prev) =>
       prev.map((t) =>
-        t.id === turn.id && t.kind === 'companion'
-          ? { ...t, draftLoading: true, stage: 'generating_plan_draft', error: null }
+        t.id === turn.id
+          ? { ...t, draftLoading: true, stage: 'generating_plan_draft', planDraftOpId: freshOpId, error: null, errorCode: null }
           : t
       )
     );
@@ -1956,17 +1954,27 @@ export default function HomeV2Page() {
         {
           prompt: turn.userText.slice(0, 3800),
           topicId: turn.topicId ?? activeTopicId ?? undefined,
-          operationId: turn.planDraftOpId,
+          conversationId: turn.conversationId ?? convSnap.activeConversationId ?? undefined,
+          operationId: freshOpId,
           promptSource: 'user',
-          history: separatedHistory.length > 0 ? separatedHistory : undefined,
         },
         controller.signal
       );
       if (sessionToken !== chatSessionRef.current) return;
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turn.id && t.kind === 'companion'
-            ? { ...t, draftLoading: false, planDraft: res.draft, error: null }
+          t.id === turn.id
+            ? {
+                ...t,
+                draftLoading: false,
+                planDraft: res.draft,
+                error: res.draft
+                  ? null
+                  : res.questions && res.questions.length > 0
+                    ? `AI 建议先补充：${res.questions.join('；')}`
+                    : '未能生成完整草案，请补充目标后重试。',
+                errorCode: null,
+              }
             : t
         )
       );
@@ -1978,9 +1986,9 @@ export default function HomeV2Page() {
         e instanceof ApiError
           ? workspacePlanErrorText(code, e.body?.message || '生成规划草案失败，请重试。')
           : errText(e, '网络异常，未能生成规划草案，请重试。');
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turn.id && t.kind === 'companion'
+          t.id === turn.id
             ? { ...t, draftLoading: false, error: msg, errorCode: code || null }
             : t
         )
@@ -1994,18 +2002,18 @@ export default function HomeV2Page() {
   }
 
   async function saveCompanionPlanDraft(turnId: string, draft: PlanDraft, content: PlanContent) {
-    setTurns((prev) =>
+    replaceVaultTurns(vaultId, (prev) =>
       prev.map((t) =>
-        t.id === turnId && t.kind === 'companion'
+        t.id === turnId
           ? { ...t, planBusy: true, planBusyAction: 'save', error: null, planConflictReload: false }
           : t
       )
     );
     try {
       const res = await api.editPlanDraft(draft.id, { content, revision: draft.revision });
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2019,9 +2027,9 @@ export default function HomeV2Page() {
       void loadSidebar();
     } catch (e) {
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2044,9 +2052,9 @@ export default function HomeV2Page() {
     content: PlanContent,
     dirty: boolean
   ) {
-    setTurns((prev) =>
+    replaceVaultTurns(vaultId, (prev) =>
       prev.map((t) =>
-        t.id === turnId && t.kind === 'companion'
+        t.id === turnId
           ? { ...t, planBusy: true, planBusyAction: 'defer', error: null, planConflictReload: false }
           : t
       )
@@ -2061,9 +2069,9 @@ export default function HomeV2Page() {
         revision: current.revision,
         operationId: newOperationId(),
       });
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2077,9 +2085,9 @@ export default function HomeV2Page() {
       void loadSidebar();
     } catch (e) {
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2097,9 +2105,9 @@ export default function HomeV2Page() {
   }
 
   async function rejectCompanionPlanDraft(turnId: string, draft: PlanDraft) {
-    setTurns((prev) =>
+    replaceVaultTurns(vaultId, (prev) =>
       prev.map((t) =>
-        t.id === turnId && t.kind === 'companion'
+        t.id === turnId
           ? { ...t, planBusy: true, planBusyAction: 'reject', error: null, planConflictReload: false }
           : t
       )
@@ -2109,9 +2117,9 @@ export default function HomeV2Page() {
         revision: draft.revision,
         operationId: newOperationId(),
       });
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2125,9 +2133,9 @@ export default function HomeV2Page() {
       void loadSidebar();
     } catch (e) {
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2145,18 +2153,18 @@ export default function HomeV2Page() {
   }
 
   async function reloadCompanionPlanDraft(turnId: string, draftId: string) {
-    setTurns((prev) =>
+    replaceVaultTurns(vaultId, (prev) =>
       prev.map((t) =>
-        t.id === turnId && t.kind === 'companion'
+        t.id === turnId
           ? { ...t, planBusy: true, planBusyAction: 'save', error: null }
           : t
       )
     );
     try {
       const res = await api.getPlanDraft(draftId);
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? {
                 ...t,
                 planBusy: false,
@@ -2169,9 +2177,9 @@ export default function HomeV2Page() {
         )
       );
     } catch (e) {
-      setTurns((prev) =>
+      replaceVaultTurns(vaultId, (prev) =>
         prev.map((t) =>
-          t.id === turnId && t.kind === 'companion'
+          t.id === turnId
             ? { ...t, planBusy: false, planBusyAction: null, error: errText(e, '拉取最新草案失败。') }
             : t
         )

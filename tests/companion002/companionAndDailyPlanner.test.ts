@@ -441,3 +441,48 @@ test('C10 生成规划方案 AI 输出宽容归一化（多余字段/null/中文
   const invalidNormalized = workspaceAiMod.normalizeAiPlanDraftPayload({ title: '空壳', steps: [] }, false);
   assert.throws(() => planServiceMod.planContent.parse(invalidNormalized));
 });
+
+test('C11 Markdown 规划零编造兜底解析（规划草案 + 今日时段规划均免疫非 JSON 输出，纯废话仍 fail-closed）', () => {
+  // 1) 模型直接输出 Markdown 规划而非 JSON 时，应准确提取出真实标题、目标与步骤
+  const mdPlan = [
+    '<think>先按三步拆分学习计划</think>',
+    '## 一周掌握 Rust 所有权计划',
+    '目标：独立写出无编译警告的命令行工具',
+    '1. 精读所有权与借用章节（45分钟）：完成官方书第 4 章练习',
+    '2. 动手写一个 CLI 文件搜索器（1.5小时）：实践 Result 与生命周期',
+    '3. 复盘常见借用检查报错（30分钟）：沉淀为拾念经验笔记',
+  ].join('\n');
+
+  const extracted = workspaceAiMod.parseMarkdownPlanFallback(mdPlan, false, '帮我做 Rust 计划');
+  assert.ok(extracted);
+  const validPlan = planServiceMod.planContent.parse(extracted);
+  assert.equal(validPlan.title, '一周掌握 Rust 所有权计划');
+  assert.equal(validPlan.goal, '独立写出无编译警告的命令行工具');
+  assert.equal(validPlan.steps.length, 3);
+  assert.equal(validPlan.steps[0]?.estimatedMinutes, 45);
+  assert.equal(validPlan.steps[1]?.estimatedMinutes, 90);
+
+  // 2) 模型只回了普通闲聊/拒绝说明（不足 2 条步骤）绝不编造，返回 null
+  assert.equal(workspaceAiMod.parseMarkdownPlanFallback('抱歉，请告诉我你想规划什么主题。', false), null);
+
+  // 3) 今日时段规划同时免疫尾逗号 + 字符串耗时 + Markdown 兜底
+  const dailyMeta = {
+    dateKey: '2026-12-09',
+    weekday: '星期三',
+    timezone: 'Asia/Shanghai',
+    modelId: 'glm-4.1-flash',
+    durationMs: 420,
+  };
+  const trailingCommaJson = '{"summary":"聚焦核心","tasks":[{"title":"联调同步接口","bucket":"上午","priority":"P0","duration":"45分钟",},],}';
+  const dailyFromJson = dailyMod.parseDailyPlanOutput(trailingCommaJson, dailyMeta);
+  assert.equal(dailyFromJson.items.length, 1);
+  assert.equal(dailyFromJson.items[0]?.bucket, 'morning');
+  assert.equal(dailyFromJson.items[0]?.estimatedMinutes, 45);
+
+  const dailyMd = '### 上午必做\n- [ ] P0 修复规划草案返回格式\n### 下午推进\n- 联调 Hob MCP 外脑';
+  const dailyFromMd = dailyMod.parseDailyPlanOutput(dailyMd, dailyMeta);
+  assert.equal(dailyFromMd.items.length, 2);
+  assert.equal(dailyFromMd.items[0]?.bucket, 'morning');
+  assert.equal(dailyFromMd.items[0]?.priority, 'P0');
+  assert.equal(dailyFromMd.items[1]?.bucket, 'afternoon');
+});

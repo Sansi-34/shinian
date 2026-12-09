@@ -2280,6 +2280,7 @@ export const api = {
       prompt: string;
       topicId?: string | null;
       targetPlanId?: string;
+      conversationId?: string;
       refs?: string[];
       operationId: string;
       allowClarify?: boolean;
@@ -2287,13 +2288,14 @@ export const api = {
       promptSource?: 'user' | 'discussion';
     },
     signal?: AbortSignal
-  ): Promise<{ draft: PlanDraft; replayed: boolean }> {
+  ): Promise<{ draft: PlanDraft | null; questions?: string[] | null; replayed: boolean }> {
     const body: Record<string, unknown> = {
       prompt: input.prompt,
       operationId: input.operationId,
     };
     if (input.topicId !== undefined) body.topicId = input.topicId;
     if (input.targetPlanId) body.targetPlanId = input.targetPlanId;
+    if (input.conversationId) body.conversationId = input.conversationId;
     if (input.refs && input.refs.length > 0) body.refs = input.refs;
     if (input.allowClarify !== undefined) body.allowClarify = input.allowClarify;
     if (input.promptSource) body.promptSource = input.promptSource;
@@ -2315,7 +2317,7 @@ export const api = {
         .filter((h) => h.text.length > 0)
         .slice(-6);
     }
-    return request<{ draft: PlanDraft; replayed: boolean }>('/ai/plan-drafts', {
+    return request<{ draft: PlanDraft | null; questions?: string[] | null; replayed: boolean }>('/ai/plan-drafts', {
       method: 'POST',
       body: JSON.stringify(body),
       signal,

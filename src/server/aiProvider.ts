@@ -146,11 +146,16 @@ export function stripThinkTagsStreaming(raw: string): string {
   return text.trimStart();
 }
 
-/** 剥掉 `<think>` 推理标签与 ```json 围栏，取第一个 { 到最后一个 } 之间的内容。 */
+/** 剥掉 `<think>` 推理标签与 json 代码围栏（兼容未闭合围栏），提取最外层 JSON 对象文本。 */
 export function extractJsonText(raw: string): string {
   let text = stripThinkTags(raw);
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence && fence[1]) text = fence[1].trim();
+  const closedFence = text.match(/\x60{3}(?:json)?\s*([\s\S]*?)\x60{3}/i);
+  if (closedFence && closedFence[1]) {
+    text = closedFence[1].trim();
+  } else {
+    // 兼容部分模型输出了开头 ```json 但末尾漏闭合围栏
+    text = text.replace(/^\s*\x60{3}(?:json)?\s*/i, '').replace(/\x60{3}\s*$/, '').trim();
+  }
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) {
@@ -391,10 +396,13 @@ export async function callModel(
   const model = provider.chatModel(config.modelId);
   const controller = new AbortController();
   let timedOut = false;
+  // 非流式生成（如规划草案/今日规划）遇思考模型时可能需要较长时间思考后再输出，放宽至至少 90s（不影响短超时测试）
+  const effectiveTimeoutMs =
+    options.timeoutMs >= 30_000 ? Math.max(options.timeoutMs, 90_000) : options.timeoutMs;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, options.timeoutMs);
+  }, effectiveTimeoutMs);
   const onAbort = () => controller.abort();
   if (options.signal) {
     if (options.signal.aborted) controller.abort();
@@ -411,15 +419,21 @@ export async function callModel(
       maxRetries: 0,
       abortSignal: controller.signal,
     });
-    const text = result.text ?? '';
-    if (!text.trim()) {
-      throw invalidResponse('模型返回了空文本。');
+    const rawText = (result.text ?? '').trim();
+    // 兼容部分思考模型或中转站把输出放进 reasoningText 导致 result.text 为空
+    const fallbackReasoning =
+      typeof (result as { reasoningText?: unknown }).reasoningText === 'string'
+        ? ((result as { reasoningText?: string }).reasoningText ?? '').trim()
+        : '';
+    const text = rawText || fallbackReasoning;
+    if (!text) {
+      throw invalidResponse('模型返回了空文本（可能是思考过程耗尽输出长度或上游模型无响应）。');
     }
     return { text, usage: mapUsage(result.usage), durationMs: Date.now() - startedAt, outbound: ledger };
   } catch (error) {
     // 超时优先于取消判断：超时也通过 abort 触发，但必须归类为 timeout。
     if (timedOut) {
-      throw new AiError('timeout', '请求超时。', `请求超过 ${options.timeoutMs}ms 未完成。`);
+      throw new AiError('timeout', '请求超时。', `请求超过 ${effectiveTimeoutMs}ms 未完成。`);
     }
     if (options.signal?.aborted) {
       throw new AiError('cancelled', '已取消本次生成。', '用户已取消本次生成。');

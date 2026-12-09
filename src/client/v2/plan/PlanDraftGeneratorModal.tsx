@@ -80,6 +80,14 @@ export default function PlanDraftGeneratorModal({
         },
         controller.signal
       );
+      if (!res.draft) {
+        if (res.questions && res.questions.length > 0) {
+          setError(`AI 需要补充说明后再生成草案：${res.questions.join('；')}`);
+        } else {
+          setError('AI 暂未生成完整草案，请补充更明确的目标或重试。');
+        }
+        return;
+      }
       onDraftGenerated(res.draft);
     } catch (e) {
       if ((e as { name?: string })?.name === 'AbortError') {

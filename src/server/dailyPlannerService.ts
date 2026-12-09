@@ -12,7 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
-import { callModel, extractJsonText } from './aiProvider';
+import { callModel, extractJsonText, stripThinkTags } from './aiProvider';
 import { decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import { conversationHistory } from './conversationService';
 import {
@@ -192,30 +192,105 @@ function normalizeHm(raw: unknown): string | null {
 }
 
 function normalizeMinutes(raw: unknown): number | null {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  const rounded = Math.round(raw);
-  if (rounded < 5) return 15;
-  if (rounded > 480) return 480;
-  return rounded;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const rounded = Math.round(raw);
+    if (rounded < 5) return 15;
+    if (rounded > 480) return 480;
+    return rounded;
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    const hr = /^(\d+(?:\.\d+)?)\s*(?:h|hr|hour|hours|小时|时)$/i.exec(s);
+    if (hr) {
+      const m = Math.round(Number(hr[1]) * 60);
+      return Math.max(5, Math.min(480, m));
+    }
+    const num = /(\d+(?:\.\d+)?)/.exec(s);
+    if (num) {
+      const m = Math.round(Number(num[1]));
+      return Math.max(5, Math.min(480, m));
+    }
+  }
+  return null;
 }
 
-/** 健壮解析模型生成的今日规划 JSON，容忍中文时段别名、小写优先级等小偏差。 */
+/** 健壮解析模型生成的今日规划 JSON，容忍尾逗号、字段别名、中文时段别名、字符串耗时与 Markdown 列表兜底。 */
 export function parseDailyPlanOutput(
   rawText: string,
   meta: { dateKey: string; weekday: string; timezone: string; modelId: string; durationMs: number },
 ): DailyPlanProposal {
-  const jsonText = extractJsonText(rawText);
-  let rawObj: Record<string, unknown>;
+  let rawObj: Record<string, unknown> | null = null;
   try {
-    const parsed = JSON.parse(jsonText) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not_object');
+    const jsonText = extractJsonText(rawText);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      parsed = JSON.parse(jsonText.replace(/,\s*([}\]])/g, '$1'));
     }
-    rawObj = parsed as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      rawObj = parsed as Record<string, unknown>;
+    }
   } catch {
-    throw new WorkspaceError(502, 'daily_plan_invalid_json', {
-      message: '模型返回的规划格式无法解析，请重试一次。',
-    });
+    rawObj = null;
+  }
+
+  // 若模型无视 JSON 要求直接输出了清晰的 Markdown 列表，零编造提取行动项
+  if (!rawObj) {
+    const cleanMd = stripThinkTags(rawText).replace(/\x60{3}[\s\S]*?\x60{3}/g, '').trim();
+    const lines = cleanMd.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let currentBucket: TimeBucket = 'afternoon';
+    const fallbackItems: DailyPlanItem[] = [];
+    for (const line of lines) {
+      if (/上午|早上|早间|morning/i.test(line) && /^#|^\*\*|^[【\[]/.test(line)) {
+        currentBucket = 'morning';
+        continue;
+      }
+      if (/下午|午后|afternoon/i.test(line) && /^#|^\*\*|^[【\[]/.test(line)) {
+        currentBucket = 'afternoon';
+        continue;
+      }
+      if (/晚上|晚间|夜|evening/i.test(line) && /^#|^\*\*|^[【\[]/.test(line)) {
+        currentBucket = 'evening';
+        continue;
+      }
+      if (/暂缓|备选|以后|later/i.test(line) && /^#|^\*\*|^[【\[]/.test(line)) {
+        currentBucket = 'later';
+        continue;
+      }
+      const m = /^(?:(?:\d{1,2}[.、)）])|(?:[-*•]\s*(?:\[[ xX]\]\s*)?))\s*(.+)$/.exec(line);
+      if (!m) continue;
+      const text = m[1]!.replace(/\*\*/g, '').replace(/\x60/g, '').trim();
+      if (text.length < 2) continue;
+      const prio: PlanPriority = /P0|必做|紧急/i.test(text) ? 'P0' : /P2|低优|备选/i.test(text) ? 'P2' : 'P1';
+      fallbackItems.push({
+        id: `item-${fallbackItems.length + 1}`,
+        title: text.slice(0, 180),
+        bucket: currentBucket,
+        priority: prio,
+        estimatedMinutes: 30,
+        why: '',
+        suggestedStartTime: null,
+        suggestedEndTime: null,
+        scheduleByDefault: false,
+      });
+      if (fallbackItems.length >= 10) break;
+    }
+    if (fallbackItems.length === 0) {
+      throw new WorkspaceError(502, 'daily_plan_invalid_json', {
+        message: '模型返回的规划格式无法解析，请重试一次。',
+      });
+    }
+    return {
+      dateKey: meta.dateKey,
+      weekday: meta.weekday,
+      timezone: meta.timezone,
+      summary: '已从模型回复中为你提取可执行行动项，勾选确认后再写入工作空间。',
+      requirements: [],
+      items: fallbackItems,
+      modelId: meta.modelId,
+      durationMs: meta.durationMs,
+    };
   }
 
   const summary = typeof rawObj.summary === 'string' && rawObj.summary.trim()
@@ -239,26 +314,50 @@ export function parseDailyPlanOutput(
     });
   }
 
-  const rawItems = Array.isArray(rawObj.items) ? rawObj.items : [];
+  const rawItemsSource = Array.isArray(rawObj.items)
+    ? rawObj.items
+    : Array.isArray(rawObj.tasks)
+      ? rawObj.tasks
+      : Array.isArray(rawObj.steps)
+        ? rawObj.steps
+        : [];
   const items: DailyPlanItem[] = [];
-  for (let i = 0; i < rawItems.length && items.length < 10; i += 1) {
-    const entry = rawItems[i];
+  for (let i = 0; i < rawItemsSource.length && items.length < 10; i += 1) {
+    const entry = rawItemsSource[i];
+    if (typeof entry === 'string' && entry.trim()) {
+      items.push({
+        id: `item-${items.length + 1}`,
+        title: entry.trim().slice(0, 200),
+        bucket: 'afternoon',
+        priority: 'P1',
+        estimatedMinutes: 30,
+        why: '',
+        suggestedStartTime: null,
+        suggestedEndTime: null,
+        scheduleByDefault: false,
+      });
+      continue;
+    }
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
-    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 200) : '';
+    const title = typeof (rec.title ?? rec.name ?? rec.task ?? rec.step) === 'string'
+      ? String(rec.title ?? rec.name ?? rec.task ?? rec.step).trim().slice(0, 200)
+      : '';
     if (!title) continue;
-    const bucket = normalizeBucket(rec.bucket);
+    const bucket = normalizeBucket(rec.bucket ?? rec.period ?? rec.timeSlot);
     const priority = normalizePriority(rec.priority);
-    const suggestedStartTime = normalizeHm(rec.suggestedStartTime);
-    const suggestedEndTime = normalizeHm(rec.suggestedEndTime);
+    const suggestedStartTime = normalizeHm(rec.suggestedStartTime ?? rec.startTime);
+    const suggestedEndTime = normalizeHm(rec.suggestedEndTime ?? rec.endTime);
     const validSpan = Boolean(suggestedStartTime && suggestedEndTime && suggestedEndTime > suggestedStartTime);
     items.push({
-      id: `item-${i + 1}`,
+      id: `item-${items.length + 1}`,
       title,
       bucket,
       priority,
-      estimatedMinutes: normalizeMinutes(rec.estimatedMinutes),
-      why: typeof rec.why === 'string' ? rec.why.trim().slice(0, 240) : '',
+      estimatedMinutes: normalizeMinutes(rec.estimatedMinutes ?? rec.duration ?? rec.minutes),
+      why: typeof (rec.why ?? rec.reason ?? rec.description) === 'string'
+        ? String(rec.why ?? rec.reason ?? rec.description).trim().slice(0, 240)
+        : '',
       suggestedStartTime: validSpan ? suggestedStartTime : null,
       suggestedEndTime: validSpan ? suggestedEndTime : null,
       scheduleByDefault: false,

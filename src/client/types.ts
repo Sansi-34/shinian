@@ -3348,6 +3348,9 @@ export function workspacePlanErrorText(code?: string, fallback = '操作失败�
     case 'context_too_large':
       return '附带的上下文资料过长，请精简描述或减少引用条目。';
     case 'invalid_response':
+      if (fallback && fallback !== '生成规划草案失败，请重试。' && fallback !== 'AI 伙伴暂时未能完成响应，请稍后重试。') {
+        return fallback;
+      }
       return 'AI 返回的结构不完整，未写入任何正式记录，请重试或改为手动编辑。';
     case 'timeout':
       return 'AI 响应超时，请稍后重试。';
