@@ -127,7 +127,27 @@ type ChatMode =
   | 'ask';
 
 const MAX_PICK = 8;
+const HOME_USE_WEB_KEY = 'shinian.home-use-web.v1';
 const makeOpId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+function readStoredUseWebPref(offlineLocked: boolean): boolean {
+  if (offlineLocked) return false;
+  try {
+    const raw = localStorage.getItem(HOME_USE_WEB_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function writeStoredUseWebPref(enabled: boolean): void {
+  try {
+    localStorage.setItem(HOME_USE_WEB_KEY, enabled ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
+}
 
 function errText(e: unknown, fallback: string) {
   const anyErr = e as { status?: number; body?: { message?: string; error?: string }; message?: string };
@@ -396,7 +416,7 @@ export default function HomeV2Page() {
   const [serverMcpExecutionEnabled, setServerMcpExecutionEnabled] = useState(false);
   const [useMemoryForTurn, setUseMemoryForTurn] = useState(true);
   const [webAccessAllowed, setWebAccessAllowed] = useState(!offlineLocked);
-  const [useWebForTurn, setUseWebForTurn] = useState(false);
+  const [useWebForTurn, setUseWebForTurn] = useState(() => readStoredUseWebPref(offlineLocked));
   const [webToggleBusy, setWebToggleBusy] = useState(false);
   const [allowHistoryRetrieval, setAllowHistoryRetrieval] = useState(true);
   const [inflightRevocationNote, setInflightRevocationNote] = useState<string | null>(null);
@@ -407,7 +427,11 @@ export default function HomeV2Page() {
     void api
       .getNetworkSettings()
       .then((view) => {
-        if (alive) setWebAccessAllowed(view.effectiveAllowed);
+        if (!alive) return;
+        setWebAccessAllowed(view.effectiveAllowed);
+        if (!view.effectiveAllowed) {
+          setUseWebForTurn(false);
+        }
       })
       .catch(() => {
         /* ignore */
@@ -421,6 +445,7 @@ export default function HomeV2Page() {
     if (offlineLocked || webToggleBusy) return;
     if (useWebForTurn) {
       setUseWebForTurn(false);
+      writeStoredUseWebPref(false);
       return;
     }
     if (!webAccessAllowed) {
@@ -430,6 +455,7 @@ export default function HomeV2Page() {
         setWebAccessAllowed(updated.effectiveAllowed);
         if (updated.effectiveAllowed) {
           setUseWebForTurn(true);
+          writeStoredUseWebPref(true);
         }
       } catch {
         /* ignore */
@@ -439,6 +465,7 @@ export default function HomeV2Page() {
       return;
     }
     setUseWebForTurn(true);
+    writeStoredUseWebPref(true);
   }
 
   // 真实主题上下文标识（支持从主题页 ?topicId=... 传入或手动切换历史主题）
@@ -3699,6 +3726,7 @@ export default function HomeV2Page() {
         input: {
           useMemory: effectiveUseMemory,
           useMcp: serverMcpExecutionEnabled && mcpToolsEnabled,
+          useWeb: useWebForTurn && webAccessAllowed && !offlineLocked,
           resolveHistory: allowHistoryRetrieval,
           topicId: turn.topicId ?? activeTopicId ?? undefined,
           refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 8) : undefined,

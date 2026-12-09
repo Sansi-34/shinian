@@ -2573,6 +2573,7 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.conversationId?.trim()) body.conversationId = input.conversationId.trim().slice(0, 200);
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
@@ -2705,6 +2706,7 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
@@ -2726,6 +2728,7 @@ export const api = {
     if (input.messageId?.trim()) body.messageId = input.messageId.trim();
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.topicId?.trim()) body.topicId = input.topicId.trim();
@@ -2754,6 +2757,7 @@ export const api = {
     if (input.messageId?.trim()) body.messageId = input.messageId.trim();
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.topicId?.trim()) body.topicId = input.topicId.trim();
@@ -2849,6 +2853,7 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);

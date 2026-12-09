@@ -478,7 +478,10 @@ export async function respond(
   // 将外部不可信资料通过标准 toolResults 纳入上下文与 P0-01 出站账本。
   const webToolResults: ToolResultEntry[] = [];
   const webSteps: Array<{ toolId: string; permissionStatus: string; executionStatus: string }> = [];
-  if (input.useWeb === true) {
+  const isPureGreeting = /^(?:你好|您好|嗨|哈喽|早安|晚安|hi|hello|hey|谢谢|感谢|多谢|好的|好呀|收到|明白|ok|okay|嗯|哦|哈哈|再见|拜拜)[！!。.~～\s]*$/i.test(
+    input.input.trim(),
+  );
+  if (input.useWeb === true && !isPureGreeting) {
     const webGate = isWebAccessAllowedNow();
     if (!webGate.ok) {
       webSteps.push({
@@ -566,14 +569,19 @@ export async function respond(
   }
 
   // 预算必须算全（§06）：系统提示与工具描述先占位，剩余额度才给来源。
-  const effectiveScene = webToolResults.length > 0 && policy.scene === 'general' ? 'discussion' : policy.scene;
+  const effectiveScene =
+    webToolResults.length > 0 && (policy.scene === 'general' || policy.scene === 'review')
+      ? 'discussion'
+      : policy.scene;
   const systemPrompt = `${buildSystemPrompt(policy, resolution, usable.map((tool) => tool.id))}\n\n`
     + `${partnerPromptLayer(partner)}\n\n`
     + [
       '【输出格式要求】',
       '- 直接用清晰、自然的中文 Markdown 回复正文，严禁把回答包进 JSON 对象或代码块外壳里。',
       ...(webToolResults.length > 0
-        ? ['- 本轮已为你提供实时联网检索/网页正文（位于 `context.toolResults`）：请结合真实网页内容作答，并在正文中用 Markdown 链接 `[标题](URL)` 标注参考出处；严禁编造未在结果中出现的网址或事实。']
+        ? [
+          '- 本轮系统已完成实时联网检索/网页正文抓取，真实外部资料已直接提供在 `context.toolResults` 中：请直接基于这些真实结果分析回答（不要说“我无法联网”），并在正文中用 Markdown 链接 `[标题](URL)` 标注参考出处；严禁编造未在结果中出现的仓库、网址或事实。',
+        ]
         : []),
       '- 如果正文确实参考了上下文 `sources` 中的某条记录，只需在全部回答的**最末尾**另起一行附上且仅附上一个轻量引用标记：`<shinian_refs>["来源ref"]</shinian_refs>`（ref 必须严格来自 `sources[].ref`）；没有引用来源则不要输出该标签。',
       '- 不要在正文中直接暴露内部 ID（如 capture:xxx）。',

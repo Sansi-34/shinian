@@ -477,6 +477,7 @@ export async function retryTurn(
     ...(options.refs ? { refs: options.refs } : {}),
     ...(typeof options.useMemory === 'boolean' ? { useMemory: options.useMemory } : {}),
     ...(typeof options.useMcp === 'boolean' ? { useMcp: options.useMcp } : {}),
+    ...(typeof options.useWeb === 'boolean' ? { useWeb: options.useWeb } : {}),
     ...(options.partnerMode ? { partnerMode: options.partnerMode } : {}),
     ...(typeof options.resolveHistory === 'boolean' ? { resolveHistory: options.resolveHistory } : {}),
     ...(options.operationId ? { operationId: options.operationId } : {}),

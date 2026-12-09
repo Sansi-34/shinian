@@ -257,6 +257,119 @@ async function searchCustomEndpoint(
     }));
 }
 
+export interface GithubSearchPlan {
+  shouldSearch: boolean;
+  preferGithub: boolean;
+  searchQuery: string;
+  exactRepoName: string | null;
+}
+
+/**
+ * 判断用户输入是否适合并行检索 GitHub 公开仓库，并提取干净核心搜索词：
+ *  - 识别 `owner/repo` 精确仓库写法（如 `FFatTiger/hob`）；
+ *  - 识别 `GitHub有一个项目是hob` 等口语提问，剥离填充词后提取核心仓库名并用 `in:name` 精准命中；
+ *  - 对普通生活/时事提问返回 `shouldSearch: false`，节省 GitHub 匿名速率配额。
+ */
+export function extractGithubSearchQuery(rawQuery: string): GithubSearchPlan {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) {
+    return { shouldSearch: false, preferGithub: false, searchQuery: '', exactRepoName: null };
+  }
+
+  const withoutUrls = trimmed.replace(/https?:\/\/\S+/gi, ' ');
+  const slugMatch = /\b([A-Za-z0-9_.-]{1,39})\/([A-Za-z0-9_.-]{1,100})\b/.exec(withoutUrls);
+  if (slugMatch && !/^\d+\/\d+$/.test(slugMatch[0])) {
+    const owner = slugMatch[1]!;
+    const repo = slugMatch[2]!;
+    return {
+      shouldSearch: true,
+      preferGithub: true,
+      searchQuery: `${owner}/${repo}`,
+      exactRepoName: repo.toLowerCase(),
+    };
+  }
+
+  const explicitGithub = /\bgithub\b|\bgit\s*hub\b|开源仓库|开源项目|\brepo(?:sitory)?\b|代码仓库|代码库/i.test(withoutUrls);
+  const softTechRepo = /开源|仓库|项目|框架|插件|工具|源码|\b(?:mcp|agent|cli|sdk|plugin|ros2?|llm)\b/i.test(withoutUrls);
+  if (!explicitGithub && !softTechRepo) {
+    return { shouldSearch: false, preferGithub: false, searchQuery: '', exactRepoName: null };
+  }
+
+  const stripped = withoutUrls
+    .replace(/\b(?:github|git\s*hub|repo|repository)\b/gi, ' ')
+    .replace(
+      /(?:请问|请帮我|帮我|帮忙|麻烦|我想|我要|你能|能不能|可以|查一下|搜一下|找一下|搜索|查找|检索|了解一下|介绍一下|研究一下|看看|看一下|是什么|是干嘛的|是做什么的|怎么样|好用吗|怎么用|如何接入|如何安装|有没有|有一个|有个|一个|上面|上有|上的|里的|里面|开源项目|开源仓库|代码仓库|代码库|开源的|开源|项目|仓库|名叫|名字叫|叫做|叫|的是|是|的|吗|呢|呀|吧|啊)/g,
+      ' ',
+    )
+    .replace(/[，。！？、；：“”"'‘’（）()【】\[\]{}<>《》?,!;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const core = stripped || withoutUrls.replace(/\bgithub\b/gi, ' ').trim();
+  if (!core) {
+    return { shouldSearch: false, preferGithub: false, searchQuery: '', exactRepoName: null };
+  }
+
+  const singleAsciiToken = /^[A-Za-z0-9][A-Za-z0-9._-]{1,48}$/.test(core);
+  if (singleAsciiToken) {
+    return {
+      shouldSearch: true,
+      preferGithub: true,
+      searchQuery: `${core} in:name`,
+      exactRepoName: core.toLowerCase(),
+    };
+  }
+
+  return {
+    shouldSearch: true,
+    preferGithub: explicitGithub,
+    searchQuery: core.slice(0, 120),
+    exactRepoName: null,
+  };
+}
+
+interface GithubRepoItem {
+  name?: string;
+  full_name?: string;
+  html_url?: string;
+  description?: string | null;
+  stargazers_count?: number;
+  language?: string | null;
+  topics?: string[];
+  pushed_at?: string | null;
+}
+
+function formatGithubRepoHits(items: GithubRepoItem[], exactRepoName: string | null, limit: number): WebSearchHit[] {
+  const valid = items.filter((item) => typeof item.full_name === 'string' && typeof item.html_url === 'string');
+  const sorted = exactRepoName
+    ? [...valid].sort((a, b) => {
+        const aExact = (a.name ?? '').toLowerCase() === exactRepoName ? 1 : 0;
+        const bExact = (b.name ?? '').toLowerCase() === exactRepoName ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        return (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0);
+      })
+    : valid;
+
+  return sorted.slice(0, limit).map((item) => {
+    const stars = Number.isFinite(item.stargazers_count) ? Number(item.stargazers_count) : 0;
+    const lang = item.language ? ` · ${item.language}` : '';
+    const desc = (item.description ?? '').trim() || '暂无仓库简介';
+    const topics = Array.isArray(item.topics) && item.topics.length > 0
+      ? ` | 标签: ${item.topics.slice(0, 5).join(', ')}`
+      : '';
+    const pushed = typeof item.pushed_at === 'string' && item.pushed_at.length >= 10
+      ? ` | 最近更新: ${item.pushed_at.slice(0, 10)}`
+      : '';
+    return {
+      title: `${item.full_name}（GitHub ★${stars}${lang}）`.slice(0, 180),
+      url: String(item.html_url),
+      snippet: `${desc}${topics}${pushed}`.slice(0, 600),
+      engine: 'github',
+      ...(item.pushed_at ? { publishedAt: item.pushed_at } : {}),
+    };
+  });
+}
+
 /**
  * 执行实时公开网页检索（强受 L3 联网策略与 SSRF 防护门禁约束）。
  */
@@ -287,16 +400,51 @@ export async function searchWebNow(
     };
   }
 
-  // 2) 内置免 Key 多源公开聚合检索（并行查询：实时新闻 RSS + 百科摘要 + DuckDuckGo Instant Answer）
-  //    兼顾国内直连与海外代理环境，零广告且中英文均精准。
+  // 2) 内置免 Key 多源公开聚合检索（并行查询：GitHub 公开仓库 + 实时新闻 RSS + 百科摘要 + DuckDuckGo Instant Answer）
+  //    兼顾国内直连与海外代理环境，零广告且中英文与开源项目均精准。
   const guarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
   const errors: string[] = [];
   const hasCjk = /[\u4e00-\u9fff]/.test(query);
+  const ghPlan = extractGithubSearchQuery(query);
 
   const mkSig = (ms: number) =>
     options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 
+  const fetchGithubRepos = async (ghQuery: string): Promise<GithubRepoItem[]> => {
+    const ghUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(ghQuery)}&per_page=${Math.min(8, Math.max(5, limit))}`;
+    const res = await guarded(ghUrl, {
+      method: 'GET',
+      headers: {
+        'user-agent': 'ShinianKnowledgeBrain/0.2 (+https://github.com/Sansi-34/shinian)',
+        accept: 'application/vnd.github+json',
+      },
+      signal: mkSig(7_000),
+    });
+    if (!res.ok) {
+      errors.push(`github_http_${res.status}`);
+      return [];
+    }
+    const data = (await res.json()) as { items?: GithubRepoItem[] };
+    return Array.isArray(data.items) ? data.items : [];
+  };
+
   const tasks: Array<Promise<WebSearchHit[]>> = [
+    // 源 E（条件触发）：GitHub 公开仓库检索（精准命中开源仓库、Star 数、语言、简介与最近更新）
+    (async () => {
+      if (!ghPlan.shouldSearch || !ghPlan.searchQuery) return [];
+      try {
+        let items = await fetchGithubRepos(ghPlan.searchQuery);
+        if (items.length === 0 && ghPlan.searchQuery.endsWith(' in:name')) {
+          const fallbackQuery = ghPlan.searchQuery.replace(/\s+in:name$/, '');
+          items = await fetchGithubRepos(fallbackQuery);
+        }
+        return formatGithubRepoHits(items, ghPlan.exactRepoName, limit);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'github_failed');
+        return [];
+      }
+    })(),
+
     // 源 A：Google News RSS（中英文实时资讯极其干净，无游戏广告）
     (async () => {
       try {
@@ -412,8 +560,8 @@ export async function searchWebNow(
     })(),
   ];
 
-  const [gnewsHits, wikiHits, bingNewsHits, ddgHits] = await Promise.all(tasks);
-  // 交错合并：先给 1~2 条百科/权威定义，再交替补实时资讯，去重 URL
+  const [githubHits, gnewsHits, wikiHits, bingNewsHits, ddgHits] = await Promise.all(tasks);
+  // 交错合并：明确查开源项目/GitHub 仓库时优先返回真实仓库列表，其余按资讯/百科交替补充并去重 URL
   const merged: WebSearchHit[] = [];
   const seenUrls = new Set<string>();
   const pushHit = (hit: WebSearchHit) => {
@@ -425,17 +573,26 @@ export async function searchWebNow(
   };
 
   const preferNews = /最新|新闻|动态|今日|今天|最近|发布|上线|news|latest|today|2025|2026/i.test(query);
-  if (preferNews) {
+  if (ghPlan.preferGithub && githubHits.length > 0) {
+    for (const h of githubHits.slice(0, limit)) pushHit(h);
+    for (const h of ddgHits.slice(0, 1)) pushHit(h);
+    for (const h of gnewsHits.slice(0, 2)) pushHit(h);
+    for (const h of wikiHits.slice(0, 2)) pushHit(h);
+    for (const h of bingNewsHits.slice(0, 2)) pushHit(h);
+  } else if (preferNews) {
     for (const h of gnewsHits.slice(0, limit)) pushHit(h);
     for (const h of bingNewsHits.slice(0, limit)) pushHit(h);
+    for (const h of githubHits.slice(0, 2)) pushHit(h);
     for (const h of ddgHits.slice(0, 1)) pushHit(h);
     for (const h of wikiHits.slice(0, 2)) pushHit(h);
   } else {
+    for (const h of githubHits.slice(0, 2)) pushHit(h);
     for (const h of ddgHits.slice(0, 1)) pushHit(h);
     for (const h of gnewsHits.slice(0, Math.ceil(limit / 2))) pushHit(h);
     for (const h of wikiHits.slice(0, 2)) pushHit(h);
     for (const h of gnewsHits.slice(Math.ceil(limit / 2), limit)) pushHit(h);
     for (const h of bingNewsHits.slice(0, limit)) pushHit(h);
+    for (const h of githubHits.slice(2)) pushHit(h);
     for (const h of wikiHits.slice(2)) pushHit(h);
     for (const h of ddgHits.slice(1)) pushHit(h);
   }
@@ -544,7 +701,7 @@ export async function fetchWebPageText(
 
 /** 从用户输入中提取显式贴出的公网 URL（最多 2 个），便于对话中直接抓取阅读。 */
 export function extractUrlsFromText(text: string, maxCount = 2): string[] {
-  const matches = text.match(/https?:\/\/[^\s<>"{}|\\^`[\]）)】。，；！？]+/gi) ?? [];
+  const matches = text.match(/https?:\/\/[^\s<>"{}|\\^\x60[\]）)】。，；！？]+/gi) ?? [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of matches) {

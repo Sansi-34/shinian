@@ -511,3 +511,101 @@ test('A07 & A08 REST API、OpenAPI 3.1 Schema、审计日志与部署文件完�
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'scripts/shinian-mcp-stdio.mjs')), true);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs/deploy-docker-mcp.md')), true);
 });
+
+test('A09 GitHub 公开仓库搜索词提炼与 useWeb 全链路透传防回归护栏', async () => {
+  // 1) 口语提问“GitHub有一个项目是hob”必须提炼出精确仓库名搜索 `hob in:name`
+  const hobPlan = webAccess.extractGithubSearchQuery('GitHub有一个项目是hob');
+  assert.equal(hobPlan.shouldSearch, true);
+  assert.equal(hobPlan.preferGithub, true);
+  assert.equal(hobPlan.searchQuery, 'hob in:name');
+  assert.equal(hobPlan.exactRepoName, 'hob');
+
+  // 2) owner/repo 精确写法直接保留
+  const slugPlan = webAccess.extractGithubSearchQuery('帮我看看 github 上 FFatTiger/hob 是干嘛的');
+  assert.equal(slugPlan.shouldSearch, true);
+  assert.equal(slugPlan.preferGithub, true);
+  assert.equal(slugPlan.searchQuery, 'FFatTiger/hob');
+  assert.equal(slugPlan.exactRepoName, 'hob');
+
+  // 3) 多词开源技术搜索不强制 in:name
+  const rosPlan = webAccess.extractGithubSearchQuery('帮我找一下开源的 ros2 小车导航框架');
+  assert.equal(rosPlan.shouldSearch, true);
+  assert.match(rosPlan.searchQuery, /ros2/i);
+  assert.equal(rosPlan.searchQuery.includes('in:name'), false);
+
+  // 4) 普通生活提问不触发 GitHub 搜索（节省匿名限额）
+  const weatherPlan = webAccess.extractGithubSearchQuery('今天北京天气怎么样');
+  assert.equal(weatherPlan.shouldSearch, false);
+
+  // 5) 回归护栏：确保 api.ts 全部 5 处对话/重试方法与 conversationTurn.ts retryTurn 均透传 useWeb
+  const apiSource = fs.readFileSync(path.join(REPO_ROOT, 'src/client/api.ts'), 'utf8');
+  const useWebForwardMatches = apiSource.match(/if \(typeof input\.useWeb === 'boolean'\) body\.useWeb = input\.useWeb;/g) ?? [];
+  assert.ok(
+    useWebForwardMatches.length >= 5,
+    `src/client/api.ts 应有至少 5 处 useWeb 透传（实际 ${useWebForwardMatches.length} 处）`,
+  );
+  const turnSource = fs.readFileSync(path.join(REPO_ROOT, 'src/server/conversationTurn.ts'), 'utf8');
+  assert.ok(
+    turnSource.includes("typeof options.useWeb === 'boolean' ? { useWeb: options.useWeb }"),
+    'conversationTurn.ts retryTurn 必须透传 useWeb',
+  );
+});
+
+test('A10 Markdown 解析器：GFM 表格、粗体嵌套行内代码、外链安全与引用块/分割线', async () => {
+  const md = await import('../../src/client/v2/ui/markdownParser.ts');
+
+  const sample = [
+    '先说清楚一件事：**我这边没法联网，GitHub 上叫 `hob` 的仓库我确认不了是哪一个。** 详见 **[FFatTiger/hob](https://github.com/FFatTiger/hob)**。',
+    '',
+    '你先花 10 分钟自己核这 5 项',
+    '| 看什么 | 合格线 | 不合格意味着 |',
+    '|:---|:---:|---:|',
+    '| README 有没有 `Quickstart` | 5 分钟内跑起来 | 本周别接 |',
+    '| License | MIT \\| Apache | GPL 要注意 |',
+    '',
+    '> 优先核对仓库最近一次 commit 时间。',
+    '',
+    '---',
+    '',
+    '不可信链接应降级：[点我](javascript:alert(1))',
+  ].join('\n');
+
+  const blocks = md.parseMarkdownBlocks(sample);
+  assert.equal(blocks[0]?.type, 'paragraph');
+  assert.equal(blocks[1]?.type, 'paragraph');
+  assert.equal(blocks[2]?.type, 'table');
+  assert.equal(blocks[3]?.type, 'blockquote');
+  assert.equal(blocks[4]?.type, 'hr');
+  assert.equal(blocks[5]?.type, 'paragraph');
+
+  // 校验表格结构、列对齐与转义竖线
+  if (blocks[2]?.type !== 'table') throw new Error('expected table block');
+  assert.deepEqual(blocks[2].headers, ['看什么', '合格线', '不合格意味着']);
+  assert.deepEqual(blocks[2].alignments, ['left', 'center', 'right']);
+  assert.equal(blocks[2].rows.length, 2);
+  assert.equal(blocks[2].rows[0]?.[0], 'README 有没有 `Quickstart`');
+  assert.equal(blocks[2].rows[1]?.[1], 'MIT | Apache');
+
+  // 校验粗体内部嵌套行内代码 `hob` 与嵌套外链
+  const inlineTokens = md.parseInlineTokens(blocks[0]!.type === 'paragraph' ? blocks[0]!.text : '');
+  const strongTokens = inlineTokens.filter((t) => t.type === 'strong');
+  assert.equal(strongTokens.length, 2);
+  const firstStrong = strongTokens[0]!;
+  if (firstStrong.type !== 'strong') throw new Error('expected strong');
+  assert.equal(
+    firstStrong.children.some((c) => c.type === 'code' && c.content === 'hob'),
+    true,
+    '粗体内的 `hob` 必须被解析为行内代码而非裸反引号',
+  );
+  const secondStrong = strongTokens[1]!;
+  if (secondStrong.type !== 'strong') throw new Error('expected strong');
+  assert.equal(
+    secondStrong.children.some((c) => c.type === 'link' && c.href === 'https://github.com/FFatTiger/hob'),
+    true,
+    '粗体内的安全外链必须被正确解析',
+  );
+
+  // 校验危险协议绝不生成 link token
+  const xssTokens = md.parseInlineTokens('[点我](javascript:alert(1))');
+  assert.equal(xssTokens.some((t) => t.type === 'link'), false);
+});

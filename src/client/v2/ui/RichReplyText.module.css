@@ -30,6 +30,88 @@
   color: var(--ink);
 }
 
+.em {
+  font-style: italic;
+}
+
+.del {
+  text-decoration: line-through;
+  color: var(--ink-3);
+}
+
+.link {
+  color: var(--accent, #2563eb);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-word;
+}
+
+.link:hover {
+  opacity: 0.85;
+}
+
+.taskCheck {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--ink-2);
+}
+
+.hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+
+.blockquote {
+  margin: 0;
+  padding: 7px 12px;
+  border-left: 3px solid var(--line-2);
+  border-radius: 0 8px 8px 0;
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: 13.8px;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--raise);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.table th {
+  padding: 8px 12px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line-2);
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr:hover td {
+  background: var(--sunk);
+}
+
 .list {
   margin: 0;
   padding-left: 20px;
