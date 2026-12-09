@@ -49,7 +49,8 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shinian-stage3-s3-'));
+  const baseTmp = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(baseTmp, 'shinian-stage3-s3-'));
   return Promise.resolve()
     .then(() => fn(dir))
     .finally(() => {

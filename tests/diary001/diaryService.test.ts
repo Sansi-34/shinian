@@ -13,7 +13,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 // 必须在 import db.ts 之前设置唯一临时根与路径，确保 100% 隔离（零触碰仓库 db/）
-const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'shinian-diary001-'));
+const TEST_ROOT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'shinian-diary001-'));
 const CONTROL_DB = path.join(TEST_ROOT, 'control.sqlite');
 const TENANT_DB = path.join(TEST_ROOT, 'tenant.sqlite');
 const RESOURCE_DIR = path.join(TEST_ROOT, 'resources');

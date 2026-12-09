@@ -15,7 +15,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'shinian-stage4-'));
+const TEST_ROOT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'shinian-stage4-'));
 const CONTROL_DB = path.join(TEST_ROOT, 'control.sqlite');
 const TENANT_DB = path.join(TEST_ROOT, 'tenant.sqlite');
 const RESOURCE_DIR = path.join(TEST_ROOT, 'resources');

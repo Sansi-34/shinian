@@ -17,7 +17,9 @@ const createdRoots: string[] = [];
  * 同时也保证后续所有基于它的路径（锁文件、密钥目录、构建产物目录）都在同口径下受测。
  */
 export function makeTempRoot(label = '拾念 003d 单元 测试'): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `${label}-`));
+  // 还原 Windows 8.3 短名（如 GitHub Runner 的 RUNNER~1 → runneradmin）及 macOS /var 符号链接
+  const baseTmp = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(baseTmp, `${label}-`));
   createdRoots.push(root);
   return root;
 }

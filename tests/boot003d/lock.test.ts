@@ -32,7 +32,8 @@ function getExitedPid(): number {
 }
 
 function makeVaultFixture(tag: string): { root: string; info: VaultInfo; lockFile: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `shinian-003d-lock-${tag}-`));
+  const baseTmp = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(baseTmp, `shinian-003d-lock-${tag}-`));
   const shinian = path.join(root, '.shinian');
   fs.mkdirSync(path.join(shinian, 'locks'), { recursive: true });
   const info: VaultInfo = {

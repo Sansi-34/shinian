@@ -42,7 +42,8 @@ interface Fixture {
 }
 
 function makeFixture(tag: string): Fixture {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `shinian-003d-guard-${tag}-`));
+  const baseTmp = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(baseTmp, `shinian-003d-guard-${tag}-`));
   const vaultRoot = path.join(root, 'vault');
   const shinian = path.join(vaultRoot, '.shinian');
   fs.mkdirSync(shinian, { recursive: true });
@@ -181,7 +182,8 @@ test('构建产物路径安全判定：拒绝绝对路径、反斜杠与 ..', ()
 });
 
 function writeCoreFixture(tag: string): string {
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), `shinian-003d-build-${tag}-`));
+  const baseTmp = fs.realpathSync.native(os.tmpdir());
+  const outDir = fs.mkdtempSync(path.join(baseTmp, `shinian-003d-build-${tag}-`));
   fs.mkdirSync(path.join(outDir, 'core'), { recursive: true });
   const entry = '// entry\n';
   const helper = '// helper\n';
