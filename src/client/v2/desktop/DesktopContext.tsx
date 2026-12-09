@@ -32,7 +32,7 @@ import type { StatusTone } from '../ui/StatusBar';
 import { clearVaultDrafts } from './draftStore';
 import { getAppMetaDesktop, openSafeExternalUrl, runOfflineBackupDesktop } from './desktopActions';
 
-const LAYOUT_PREF_KEY = 'shinian.desktop-layout.v1';
+const LAYOUT_PREF_KEY = 'shinian.desktop-layout.v2';
 const LAST_BACKUP_STORAGE_KEY = 'shinian.desktop.lastBackupResult.v1';
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -49,7 +49,7 @@ function readLayoutPrefs(): LayoutPrefs {
       const parsed = JSON.parse(raw) as Partial<LayoutPrefs>;
       return {
         sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
-        rightPanelOpen: parsed.rightPanelOpen !== false,
+        rightPanelOpen: Boolean(parsed.rightPanelOpen),
         moreSpacesOpen: Boolean(parsed.moreSpacesOpen),
       };
     }
@@ -59,7 +59,8 @@ function readLayoutPrefs(): LayoutPrefs {
   const narrow = typeof window !== 'undefined' && window.innerWidth < 1180;
   return {
     sidebarCollapsed: narrow,
-    rightPanelOpen: typeof window === 'undefined' ? true : window.innerWidth >= 1220,
+    // Notion 式超宽干净两栏画布：默认收起右侧抽屉，需要查看「今日清单与上下文」时一键展开
+    rightPanelOpen: false,
     moreSpacesOpen: false,
   };
 }

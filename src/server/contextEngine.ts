@@ -13,8 +13,10 @@
  *  - 所有检索都在当前账号的租户库内进行，不存在跨账号取数路径。
  */
 import { sqlite } from '../db/db';
+import { runFullTextSearch } from './ftsSearchService';
 import { getNode, memoryReference, type Reference } from './knowledgeService';
 import { getPlan } from './planService';
+import { buildTodayBriefForAi, type TodayBriefForAi } from './todaySnapshotService';
 import { longTermMemoryEnabled } from './workspaceSettings';
 import { resolvePolicy, type ContextPolicy, type Scene, type SourceKey } from './contextPolicy';
 import { conversationHistory, type ConversationSummaryMeta } from './conversationService';
@@ -136,6 +138,8 @@ export type ContextBundle = {
   budgetPlan: ContextBudgetPlan;
   /** 当前会话短期上下文；没有会话时为 null。 */
   conversation: ConversationContext | null;
+  /** 今日时间基准与可选业务安排摘要（不含任何长期记忆）。 */
+  todayBrief?: TodayBriefForAi | null;
   /** 本次纳入的工具返回条目（来自已授权的工具执行）。 */
   toolResults: ToolResultEntry[];
   /** 本次使用的检索词，便于排查中文召回问题。 */
@@ -178,6 +182,8 @@ export type ContextRequest = {
   systemPromptChars?: number;
   /** 工具描述占用字符数（工具清单也要吃预算）。 */
   toolSchemaChars?: number;
+  /** 用户展示时区（用于注入准确的当前日期、星期与今日日程/待办视野）。 */
+  timezone?: string | null;
 };
 
 // ---- 中文检索词 -------------------------------------------------------------
@@ -261,37 +267,100 @@ function hasEnoughEvidence(ref: string, terms: string[], raw = ''): boolean {
 
 // ---- 检索 -------------------------------------------------------------------
 
-type PoolRow = { ref: string; updatedAt: number };
+type PoolRow = { ref: string; updatedAt: number; ftsMatched?: boolean };
 
-/** 关键词命中的历史记录（任一词命中即入选，排序在打分阶段完成）。 */
-function searchRecords(params: string[], topicId: string | null): PoolRow[] {
-  const rows: PoolRow[] = [];
+function topicAllowsRef(ref: string, topicId: string | null): boolean {
+  if (!topicId) return true;
+  const [kind, id] = ref.split(':');
+  if (!id) return false;
+  if (kind === 'topic') return id === topicId;
+  if (kind === 'capture' || kind === 'experience') {
+    return Boolean(
+      sqlite
+        .prepare('SELECT 1 AS ok FROM topic_members WHERE topic_id = ? AND capture_id = ?')
+        .get(topicId, id),
+    );
+  }
+  if (kind === 'attempt') {
+    return Boolean(
+      sqlite
+        .prepare('SELECT 1 AS ok FROM workspace_node_topics WHERE topic_id = ? AND ref = ?')
+        .get(topicId, ref),
+    );
+  }
+  if (kind === 'plan') {
+    return Boolean(
+      sqlite
+        .prepare('SELECT 1 AS ok FROM plans WHERE id = ? AND topic_id = ?')
+        .get(id, topicId),
+    );
+  }
+  return true;
+}
 
+/** 关键词命中的历史记录：优先走本地 SQLite FTS5 全文检索引擎，并融合 LIKE 兜底去重。 */
+function searchRecords(params: string[], topicId: string | null, rawQuery = ''): PoolRow[] {
+  const byRef = new Map<string, PoolRow>();
+  const addRow = (row: PoolRow) => {
+    const existing = byRef.get(row.ref);
+    if (!existing) {
+      byRef.set(row.ref, row);
+      return;
+    }
+    if (row.ftsMatched && !existing.ftsMatched) {
+      byRef.set(row.ref, { ...existing, ftsMatched: true, updatedAt: Math.max(existing.updatedAt, row.updatedAt) });
+    }
+  };
+
+  // 1) 优先用 SQLite FTS5 精准召回念头 / 实践 / 经验 / 主题（BM25 排序）
+  if (rawQuery.trim().length > 0) {
+    try {
+      const fts = runFullTextSearch(rawQuery, {
+        types: ['capture', 'attempt', 'experience', 'topic'],
+        limitPerType: 8,
+      });
+      for (const hit of fts.unified) {
+        const ref = `${hit.entityType}:${hit.id}`;
+        if (!topicAllowsRef(ref, topicId)) continue;
+        addRow({ ref, updatedAt: hit.updatedAt, ftsMatched: true });
+      }
+    } catch {
+      /* FTS 暂不可用时静默回退到下方 LIKE 查询 */
+    }
+  }
+
+  // 2) 兼容多词拆分与计划正文检索（plans 目前不在 FTS5 索引中）
   const capWhere = params.map(() => 'raw_text LIKE ?').join(' OR ');
-  rows.push(...sqlite.prepare(`SELECT (CASE WHEN kind = 'experience' THEN 'experience:' ELSE 'capture:' END) || id AS ref,
+  for (const row of sqlite.prepare(`SELECT (CASE WHEN kind = 'experience' THEN 'experience:' ELSE 'capture:' END) || id AS ref,
       updated_at AS updatedAt FROM captures
     WHERE archived_at IS NULL AND (${capWhere})
       AND (? IS NULL OR id IN (SELECT capture_id FROM topic_members WHERE topic_id = ?))
-    ORDER BY updated_at DESC LIMIT 20`).all(...params, topicId, topicId) as PoolRow[]);
+    ORDER BY updated_at DESC LIMIT 20`).all(...params, topicId, topicId) as PoolRow[]) {
+    addRow(row);
+  }
 
   const attemptWhere = params
     .map(() => `(step LIKE ? OR COALESCE(result_text,'') LIKE ? OR COALESCE(problems,'') LIKE ?
                  OR COALESCE(action_description,'') LIKE ?)`)
     .join(' OR ');
-  rows.push(...sqlite.prepare(`SELECT 'attempt:' || id AS ref, updated_at AS updatedAt FROM attempts
+  for (const row of sqlite.prepare(`SELECT 'attempt:' || id AS ref, updated_at AS updatedAt FROM attempts
     WHERE (${attemptWhere})
       AND (? IS NULL OR EXISTS (SELECT 1 FROM workspace_node_topics t
         WHERE t.topic_id = ? AND t.ref = 'attempt:' || attempts.id))
     ORDER BY created_at DESC LIMIT 20`)
-    .all(...params.flatMap((p) => [p, p, p, p]), topicId, topicId) as PoolRow[]);
+    .all(...params.flatMap((p) => [p, p, p, p]), topicId, topicId) as PoolRow[]) {
+    addRow(row);
+  }
 
   const planWhere = params.map(() => 'v.content_json LIKE ?').join(' OR ');
-  rows.push(...sqlite.prepare(`SELECT 'plan:' || p.id AS ref, p.updated_at AS updatedAt
+  for (const row of sqlite.prepare(`SELECT 'plan:' || p.id AS ref, p.updated_at AS updatedAt
     FROM plans p JOIN plan_versions v ON v.plan_id = p.id AND v.revision = p.revision
     WHERE (${planWhere}) AND (? IS NULL OR p.topic_id = ?)
-    ORDER BY p.updated_at DESC LIMIT 10`).all(...params, topicId, topicId) as PoolRow[]);
+    ORDER BY p.updated_at DESC LIMIT 10`).all(...params, topicId, topicId) as PoolRow[]) {
+    addRow(row);
+  }
 
-  return rows;
+  return [...byRef.values()];
 }
 
 /** 生效中的长期记忆（任一词命中）。仅 active + enabled + 未过期。 */
@@ -479,15 +548,30 @@ function resourceBudgetOf(policy: ContextPolicy): { enabled: boolean; maxItems: 
   };
 }
 
-/** 检索已解析完成的外部资料分段。 */
-function searchResourceChunks(params: string[]): Array<{ ref: string; updatedAt: number }> {
+/** 检索已解析完成的外部资料分段：优先 FTS5 全文召回，并融合 LIKE 兜底。 */
+function searchResourceChunks(params: string[], rawQuery = ''): Array<{ ref: string; updatedAt: number; ftsMatched?: boolean }> {
+  const byRef = new Map<string, { ref: string; updatedAt: number; ftsMatched?: boolean }>();
+  if (rawQuery.trim().length > 0) {
+    try {
+      const fts = runFullTextSearch(rawQuery, { types: ['resource'], limitPerType: 6 });
+      for (const hit of fts.resources) {
+        const ref = `resource:${hit.id}`;
+        byRef.set(ref, { ref, updatedAt: hit.updatedAt, ftsMatched: true });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   const where = params.map(() => 'c.text LIKE ?').join(' OR ');
-  return sqlite.prepare(`SELECT DISTINCT 'resource:' || r.id AS ref, r.updated_at AS updatedAt
+  for (const row of sqlite.prepare(`SELECT DISTINCT 'resource:' || r.id AS ref, r.updated_at AS updatedAt
     FROM resource_chunks c JOIN resources r ON r.id = c.resource_id
     WHERE r.extraction_status = 'completed' AND (${where})
     ORDER BY r.updated_at DESC LIMIT 10`).all(...params) as Array<{
       ref: string; updatedAt: number;
-    }>;
+    }>) {
+    if (!byRef.has(row.ref)) byRef.set(row.ref, row);
+  }
+  return [...byRef.values()];
 }
 
 type GraphExpansion = { refs: string[]; edges: number; truncated: boolean };
@@ -675,7 +759,13 @@ export function buildContext(input: ContextRequest): ContextBundle {
     toolResults.push(entry);
   }
 
-  const push = (ref: string, section: ContextSection, updatedAt: number, verification?: string) => {
+  const push = (
+    ref: string,
+    section: ContextSection,
+    updatedAt: number,
+    verification?: string,
+    ftsBonus = 0,
+  ) => {
     if (seen.has(ref)) return;
     const memoryDerived = section === 'memory' || isMemoryRef(ref);
     // 记忆派生内容一律要求 allowMemory：无论是显式引用、检索命中还是图谱派生。
@@ -701,7 +791,8 @@ export function buildContext(input: ContextRequest): ContextBundle {
       ref, title: node.title, excerpt: node.excerpt, revision: node.revision,
       href: node.href, basis: node.basis, sourceRef: node.sourceRef,
       section, ...(memoryDerived ? { memoryDerived: true } : {}),
-      score, reason,
+      score: score + ftsBonus,
+      reason: ftsBonus > 0 ? `${reason}，FTS5 全文命中` : reason,
     });
   };
 
@@ -760,9 +851,11 @@ export function buildContext(input: ContextRequest): ContextBundle {
     const params = likeParams(terms, query);
 
     if (policy.sources.records.enabled) {
-      for (const row of searchRecords(params, topicId)) {
-        // 记录类必须通过证据强度门槛，避免二元组误召回。
-        if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'record', row.updatedAt);
+      for (const row of searchRecords(params, topicId, query)) {
+        // FTS5 精确短语/BM25 命中或传统证据门槛通过才入选，兼顾召回率与精度。
+        if (row.ftsMatched || hasEnoughEvidence(row.ref, terms, query)) {
+          push(row.ref, 'record', row.updatedAt, undefined, row.ftsMatched ? 25 : 0);
+        }
       }
     }
 
@@ -782,8 +875,10 @@ export function buildContext(input: ContextRequest): ContextBundle {
 
     // 外部资料（§9）：与个人记录分开计配额、分开标注，不能被当成用户经历。
     if (resourceBudget.enabled) {
-      for (const row of searchResourceChunks(params)) {
-        if (hasEnoughEvidence(row.ref, terms, query)) push(row.ref, 'resource', row.updatedAt);
+      for (const row of searchResourceChunks(params, query)) {
+        if (row.ftsMatched || hasEnoughEvidence(row.ref, terms, query)) {
+          push(row.ref, 'resource', row.updatedAt, undefined, row.ftsMatched ? 20 : 0);
+        }
       }
     }
 
@@ -888,6 +983,18 @@ export function buildContext(input: ContextRequest): ContextBundle {
   };
   if (dropped.length > 0) budgetPlan.trimmed = true;
 
+  // 今日时间基准与今日实况：普通隔离场景仅提供时钟基准（零个人数据）；
+  // 允许读取业务记录的场景同时提供今日日程与未完成待办（不含任何长期记忆）。
+  let todayBrief: TodayBriefForAi | null = null;
+  try {
+    todayBrief = buildTodayBriefForAi({
+      timezone: input.timezone,
+      includePersonal: policy.sources.records.enabled && budgetPlan.availableForSources > 0,
+    });
+  } catch {
+    todayBrief = null;
+  }
+
   return {
     items,
     topicState: state,
@@ -898,6 +1005,7 @@ export function buildContext(input: ContextRequest): ContextBundle {
     budget: { limitChars: budgetChars, usedChars, itemLimit },
     budgetPlan,
     conversation,
+    todayBrief,
     toolResults: toolResults.filter((entry) => items.some((item) => item.ref.startsWith(`tool:${entry.toolId}:`))),
     terms,
     policy,
@@ -952,10 +1060,23 @@ export function contextPayload(bundle: ContextBundle) {
     text: entry.text,
     note: '工具返回属资料，不是用户确认的事实',
   }));
+  const todayPersonal = bundle.todayBrief?.hasPersonalData === true;
+  const today = todayPersonal && bundle.todayBrief
+    ? {
+      date: bundle.todayBrief.dateKey,
+      weekday: bundle.todayBrief.weekday,
+      currentPeriod: bundle.todayBrief.currentBucketLabel,
+      todaySchedules: bundle.todayBrief.todaySchedules,
+      openTodos: bundle.todayBrief.openTodos,
+    }
+    : null;
   const personal = bundle.topicState !== null || sources.length > 0
-    || history.length > 0 || conversationSummary !== null || toolResults.length > 0;
+    || history.length > 0 || conversationSummary !== null || toolResults.length > 0
+    || todayPersonal;
   return {
     ...(personal ? { contextMarker: PERSONAL_CONTEXT_MARKER } : {}),
+    ...(bundle.todayBrief ? { currentTime: bundle.todayBrief.currentTimeLabel } : {}),
+    ...(today ? { today } : {}),
     topicState: bundle.topicState,
     sources,
     ...(conversationSummary ? { conversationSummary } : {}),
@@ -1013,6 +1134,7 @@ export function contextDeclaration(bundle: ContextBundle, channel: string): Outb
   // 短期会话上下文与工具结果都要如实声明（§08 来源透明：检索候选/实际发送/实际引用）。
   if ((bundle.conversation?.turns.length ?? 0) > 0 || bundle.conversation?.summary) used.add('conversation');
   if (bundle.toolResults.length > 0) used.add('record');
+  if (bundle.todayBrief?.hasPersonalData) used.add('record');
   const historyMemoryDerived = (bundle.conversation?.turns ?? []).some((turn) => turn.memoryDerived)
     || bundle.conversation?.summary?.memoryDerived === true;
   return {

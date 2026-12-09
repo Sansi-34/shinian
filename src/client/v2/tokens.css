@@ -73,14 +73,14 @@
 /* 左侧导航动态宽度与主内容舒适行宽仅声明在 :root 上，避免在 .v2-root / .v2-chrome 上重新声明遮蔽继承 */
 :root {
   --sidebar-w: var(--rail-expanded, 224px);
-  --content-measure: 780px;
-  --content-measure-wide: 860px;
+  --content-measure: 880px;
+  --content-measure-wide: 960px;
 }
 
 :root[data-sidebar-collapsed='true'] {
   --sidebar-w: var(--rail, 56px);
-  --content-measure: 900px;
-  --content-measure-wide: 980px;
+  --content-measure: 980px;
+  --content-measure-wide: 1060px;
 }
 
 :root[data-font-scale='compact'] {

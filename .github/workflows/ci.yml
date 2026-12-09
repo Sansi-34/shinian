@@ -104,5 +104,8 @@ jobs:
       - name: Run FTS5 full-text search suite
         run: npm run test:search:fts
 
+      - name: Run Companion v2 & Daily Planner suite
+        run: npm run test:companion:v2
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate

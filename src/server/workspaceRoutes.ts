@@ -18,6 +18,7 @@ import * as conversations from './conversationService';
 import * as conversationTurn from './conversationTurn';
 import * as diaries from './diaryService';
 import * as sampleSeed from './sampleSeedService';
+import * as dailyPlanner from './dailyPlannerService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -862,6 +863,35 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     errors: providerErrors,
   }, (req, reply) => companion.respond(
     req.session.accountId!, companion.chatInput.parse(req.body), responseSignal(reply),
+  ));
+
+  // DAILY-PLANNER-001：今日实况快照 + 需求拆解与时段优先级规划闭环
+  bind('GET', '/api/today/overview', 'Get today schedules, bucketed priority todos and recent diaries', {
+    query: z.strictObject({
+      timezone: z.string().trim().max(100).optional(),
+    }),
+    result: z.unknown(),
+  }, (req) => {
+    const query = z.strictObject({ timezone: z.string().trim().max(100).optional() }).parse(req.query);
+    return dailyPlanner.getTodayOverview({ timezone: query.timezone });
+  });
+
+  bind('POST', '/api/ai/daily-plan/propose', 'Analyze conversation/requirements into a time-bucket priority plan proposal', {
+    body: dailyPlanner.proposeDailyPlanInput,
+    result: z.unknown(),
+    errors: providerErrors,
+  }, (req, reply) => dailyPlanner.proposeDailyPlan(
+    dailyPlanner.proposeDailyPlanInput.parse(req.body),
+    responseSignal(reply),
+  ));
+
+  bind('POST', '/api/daily-plan/commit', 'User-confirmed transactional commit of daily requirements and priority time-bucket items', {
+    body: dailyPlanner.commitDailyPlanInput,
+    result: z.unknown(),
+    creates: true,
+    errors: { 409: 'operation_key_conflict' as const },
+  }, (req) => dailyPlanner.commitDailyPlan(
+    dailyPlanner.commitDailyPlanInput.parse(req.body),
   ));
   bind('GET', '/api/ai/recall', 'Find local evidence before choosing what to send', {
     query: ai.recallSearch,

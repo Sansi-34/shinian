@@ -19,6 +19,7 @@ import type {
   AttemptAiExperienceDraftResponse,
   Capture,
   CitationState,
+  CommitDailyPlanResult,
   CompanionAmbiguityCandidate,
   CompanionIntent,
   CompanionSentItem,
@@ -35,6 +36,8 @@ import type {
   PlanDraft,
   PracticeAttempt,
   RecentAttempt,
+  SearchUnifiedHit,
+  TodayOverview,
   Topic,
   TopicContextState,
   WorkspaceAiReference,
@@ -52,6 +55,7 @@ import {
   PLAN_DRAFT_STATUS_LABEL,
   PLAN_STATUS_LABEL,
   RESOURCE_TYPE_LABEL,
+  TIME_BUCKET_LABEL,
   workspacePlanErrorText,
 } from '../types';
 import { addDaysToDateKey, todayDateKey, useDisplayTimezone } from '../scheduleTime';
@@ -376,8 +380,16 @@ function sceneForIntent(intent: string | null | undefined, hasTopic: boolean): W
 export default function HomeV2Page() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [timezone] = useDisplayTimezone();
-  const { workspace, appMeta, runtimeStatus } = useDesktop();
+  const { workspace, appMeta, runtimeStatus, rightPanelOpen, toggleRightPanel, setRightPanelOpen } = useDesktop();
   const vaultId = workspace.vault?.vaultId ?? 'default';
+  const [todayOverview, setTodayOverview] = useState<TodayOverview | null>(null);
+  const [todayRefreshKey, setTodayRefreshKey] = useState(0);
+  // 输入框 @ 实时引用笔记/主题/经验/资料（FTS5 驱动）
+  const [mentionedRefs, setMentionedRefs] = useState<Array<{ ref: string; title: string; badge: string }>>([]);
+  const [mentionAnchor, setMentionAnchor] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionHits, setMentionHits] = useState<Array<{ ref: string; title: string; snippet: string; badge: string }>>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const offlineLocked = workspace.offlineOnly || appMeta?.offlineOnly === true;
   const [longTermMemoryEnabled, updateLongTermMemory, memorySettingMeta] = useLongTermMemoryEnabled();
   const [mcpToolsEnabled] = useMcpToolsEnabled();
@@ -771,7 +783,7 @@ export default function HomeV2Page() {
   }, [offlineLocked, initialUrlMode, initialUrlTopicId]);
 
   const loadSidebar = useCallback(async () => {
-    const [capRes, attRes, askRes, topicRes, expRes, aiRes, planRes, draftRes, exploreRes] =
+    const [capRes, attRes, askRes, topicRes, expRes, aiRes, planRes, draftRes, exploreRes, todayRes] =
       await Promise.all([
         api.listCaptures(false).catch(() => null),
         api.listRecentAttempts(6).catch(() => null),
@@ -782,8 +794,10 @@ export default function HomeV2Page() {
         api.listPlans({ status: 'active', limit: 12 }).catch(() => ({ items: [] as WorkspacePlan[] })),
         api.listPlanDrafts({ limit: 10 }).catch(() => ({ items: [] as PlanDraft[] })),
         api.listExplores({ limit: 5 }).catch(() => ({ items: [] as ExplorePublic[] })),
+        api.getTodayOverview(timezone).catch(() => null),
       ]);
 
+    if (todayRes) setTodayOverview(todayRes);
     if (capRes) setCaptures(capRes.captures ?? []);
     if (attRes) setAttempts(attRes.attempts ?? []);
     if (askRes) setAsks(askRes.queries ?? []);
@@ -812,7 +826,7 @@ export default function HomeV2Page() {
         defaultModeAppliedRef.current = true;
       }
     }
-  }, [offlineLocked]);
+  }, [offlineLocked, timezone]);
 
   useEffect(() => {
     void loadSidebar();
@@ -1477,7 +1491,15 @@ export default function HomeV2Page() {
     const sessionToken = chatSessionRef.current;
     // CONVERSATION-001：持久化会话生成完全脱离页面组件生命周期，不绑定 assistAbortRef（避免切页卸载杀掉生成）
     const allowLongTermMemory = effectiveUseMemory;
-    const explicitResourceRefs = selectedResources.map((r) => `resource:${r.id}`);
+    const explicitResourceRefs = [
+      ...new Set([
+        ...selectedResources.map((r) => `resource:${r.id}`),
+        ...mentionedRefs.map((m) => m.ref),
+      ]),
+    ];
+    if (mentionedRefs.length > 0) {
+      setMentionedRefs([]);
+    }
     const existingTurn = getVaultConversationSnapshot(vaultId).turns.find((t) => t.id === turnId);
     const turnOperationId = existingTurn?.operationId ?? newOperationId();
 
@@ -1643,6 +1665,7 @@ export default function HomeV2Page() {
           useMcp: serverMcpExecutionEnabled && mcpToolsEnabled,
           resolveHistory: allowHistoryRetrieval,
           operationId: turnOperationId,
+          timezone,
         },
         topicId: topicIdForTurn,
         topicTitle: resolvedTopicTitle,
@@ -1663,7 +1686,10 @@ export default function HomeV2Page() {
       if (chatRes.status === 'needs_confirmation' && chatRes.question) return;
 
       const finalIntent = String(chatRes.intent?.intent || detectedIntent || 'chat');
+      // 仅在用户显式指定「共同规划（plan）」意图时自动生成长周期规划草案；
+      // 普通自然对话里聊需求/排优先级时不再背着用户多发一次额外模型调用，由用户聊完按需点击「提炼今日时段规划」或「生成规划草案」。
       const shouldProposePlan =
+        explicitForTurn === 'plan' &&
         finalIntent === 'plan' &&
         chatRes.degraded === 'none' &&
         (chatRes.policy?.behaviors ?? []).includes('propose');
@@ -2722,7 +2748,15 @@ export default function HomeV2Page() {
     const controller = new AbortController();
     assistAbortRef.current = controller;
     const allowLongTermMemory = effectiveUseMemory;
-    const explicitResourceRefs = selectedResources.map((r) => `resource:${r.id}`);
+    const explicitResourceRefs = [
+      ...new Set([
+        ...selectedResources.map((r) => `resource:${r.id}`),
+        ...mentionedRefs.map((m) => m.ref),
+      ]),
+    ];
+    if (mentionedRefs.length > 0) {
+      setMentionedRefs([]);
+    }
     const explicitRefsForSend: string[] | undefined =
       explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 8) : undefined;
     try {
@@ -3112,7 +3146,15 @@ export default function HomeV2Page() {
       )
     );
     try {
-      const explicitResourceRefs = selectedResources.map((r) => `resource:${r.id}`);
+      const explicitResourceRefs = [
+        ...new Set([
+          ...selectedResources.map((r) => `resource:${r.id}`),
+          ...mentionedRefs.map((m) => m.ref),
+        ]),
+      ];
+      if (mentionedRefs.length > 0) {
+        setMentionedRefs([]);
+      }
       // 009C-01C §1：prompt 仅放用户当前主动输入（promptSource='user'），
       // 自动历史连同服务端签发的 HMAC provenance 令牌通过独立 history[] 传给后端验签与扣留。
       const res = await api.generatePlanDraft(
@@ -3592,7 +3634,15 @@ export default function HomeV2Page() {
     // 复用已保存的用户消息，绝不重复插入问题或制造重复回复。
     const persistedConvId = turn.conversationId ?? convSnap.activeConversationId;
     if (persistedConvId && (turn.assistantMessageId || turn.userMessageId)) {
-      const explicitResourceRefs = selectedResources.map((r) => `resource:${r.id}`);
+      const explicitResourceRefs = [
+        ...new Set([
+          ...selectedResources.map((r) => `resource:${r.id}`),
+          ...mentionedRefs.map((m) => m.ref),
+        ]),
+      ];
+      if (mentionedRefs.length > 0) {
+        setMentionedRefs([]);
+      }
       setSubmitting(true);
       void retryPersistedTurn(vaultId, turn, {
         input: {
@@ -3939,8 +3989,218 @@ export default function HomeV2Page() {
     ? allTopics.find((t) => t.id === activeTopicId)?.name ?? activeTopicState?.title ?? '已关联主题'
     : null;
 
+  // 输入框 @ 实时引用检索（FTS5 驱动；刚输入 @ 未打词时提供近期念头与主题即时候选）
+  useEffect(() => {
+    if (!mentionAnchor) {
+      setMentionHits([]);
+      setMentionLoading(false);
+      return;
+    }
+    const q = mentionAnchor.query.trim();
+    if (!q) {
+      const quick: Array<{ ref: string; title: string; snippet: string; badge: string }> = [
+        ...allTopics.slice(0, 3).map((t) => ({
+          ref: `topic:${t.id}`,
+          title: t.name,
+          snippet: t.exploringQuestion || `${t.memberCount} 条关联记录`,
+          badge: '主题',
+        })),
+        ...captures.slice(0, 5).map((c) => ({
+          ref: `capture:${c.id}`,
+          title: c.rawText.slice(0, 36),
+          snippet: c.rawText.slice(0, 72),
+          badge: '念头',
+        })),
+      ];
+      setMentionHits(quick.filter((item) => !mentionedRefs.some((m) => m.ref === item.ref)).slice(0, 6));
+      setMentionActiveIdx(0);
+      setMentionLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMentionLoading(true);
+    const timer = window.setTimeout(() => {
+      void api
+        .search(q, { types: ['capture', 'attempt', 'experience', 'topic', 'resource'], limit: 6 })
+        .then((res) => {
+          if (cancelled) return;
+          const unified = (res.unified ?? []) as SearchUnifiedHit[];
+          const mapped = unified
+            .map((h) => ({
+              ref: `${h.entityType}:${h.id}`,
+              title: h.title || h.snippet.slice(0, 36),
+              snippet: h.snippet || '',
+              badge: h.badge || '记录',
+            }))
+            .filter((item) => !mentionedRefs.some((m) => m.ref === item.ref))
+            .slice(0, 7);
+          setMentionHits(mapped);
+          setMentionActiveIdx(0);
+        })
+        .catch(() => {
+          if (!cancelled) setMentionHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setMentionLoading(false);
+        });
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mentionAnchor, allTopics, captures, mentionedRefs]);
+
+  function detectMentionAtCursor(nextText: string, cursorPos: number) {
+    if (mode === 'capture') {
+      setMentionAnchor(null);
+      return;
+    }
+    const before = nextText.slice(0, cursorPos);
+    const match = before.match(/(?:^|[\s，。；、])@([^\s@]{0,24})$/);
+    if (!match) {
+      setMentionAnchor(null);
+      return;
+    }
+    const query = match[1] ?? '';
+    const atStart = cursorPos - query.length - 1;
+    setMentionAnchor({ start: atStart, end: cursorPos, query });
+  }
+
+  function applyMentionSelection(hit: { ref: string; title: string; badge: string }) {
+    setMentionedRefs((prev) => {
+      if (prev.some((m) => m.ref === hit.ref)) return prev;
+      return [...prev, { ref: hit.ref, title: hit.title, badge: hit.badge }].slice(0, 6);
+    });
+    if (mentionAnchor) {
+      const nextValue = (input.slice(0, mentionAnchor.start) + input.slice(mentionAnchor.end)).replace(/^\s+/, '');
+      setInput(nextValue);
+      const nextCaret = Math.min(mentionAnchor.start, nextValue.length);
+      window.setTimeout(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+        }
+      }, 10);
+    }
+    setMentionAnchor(null);
+    setMentionHits([]);
+  }
+
+  /** DAILY-PLANNER-001：从当前轮次/对话提炼「需求拆解 + 今日时段优先级规划卡」 */
+  async function proposeDailyPlanForTurn(turn: CompanionTurn) {
+    if (turn.dailyPlanLoading) return;
+    replaceVaultTurns(vaultId, (prev) =>
+      prev.map((t) =>
+        t.id === turn.id
+          ? { ...t, dailyPlanLoading: true, dailyPlanError: null, dailyPlanCommitted: null }
+          : t
+      )
+    );
+    try {
+      const proposal = await api.proposeDailyPlan({
+        conversationId: turn.conversationId ?? convSnap.activeConversationId ?? undefined,
+        userPrompt: turn.userText,
+        assistantReply: turn.answer ?? undefined,
+        topicId: turn.topicId ?? activeTopicId ?? undefined,
+        timezone,
+        useMemory: effectiveUseMemory,
+      });
+      replaceVaultTurns(vaultId, (prev) =>
+        prev.map((t) =>
+          t.id === turn.id
+            ? { ...t, dailyPlanLoading: false, dailyPlanProposal: proposal, dailyPlanError: null }
+            : t
+        )
+      );
+    } catch (e) {
+      replaceVaultTurns(vaultId, (prev) =>
+        prev.map((t) =>
+          t.id === turn.id
+            ? { ...t, dailyPlanLoading: false, dailyPlanError: errText(e, '提炼今日时段规划失败，请重试。') }
+            : t
+        )
+      );
+    }
+  }
+
+  function handleDailyPlanCommitted(turnId: string, result: CommitDailyPlanResult) {
+    replaceVaultTurns(vaultId, (prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, dailyPlanCommitted: result } : t))
+    );
+    setTodayRefreshKey((k) => k + 1);
+    void loadSidebar();
+  }
+
+  const latestCompletedCompanionTurn = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const t = turns[i];
+      if (t && t.kind === 'companion' && !t.loading && t.answer) return t;
+    }
+    return null;
+  }, [turns]);
+
   const composerNode = (
-    <div className={styles.composerCard} data-testid="home-unified-composer">
+    <div className={`${styles.composerCard} ${styles.mentionWrap}`} data-testid="home-unified-composer">
+      {mentionAnchor && (
+        <div className={styles.mentionPopover} role="listbox" aria-label="引用本地笔记或主题" data-testid="home-mention-popover">
+          <div className={styles.mentionHead}>
+            <span>
+              {mentionAnchor.query.trim()
+                ? `搜索并引用「${mentionAnchor.query.trim()}」`
+                : '输入关键词实时搜索，或直接选择近期记录'}
+            </span>
+            <span>↑↓ 选择 · Enter 引用 · Esc 关闭</span>
+          </div>
+          {mentionLoading ? (
+            <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--ink-3)' }}>正在检索本地笔记…</div>
+          ) : mentionHits.length === 0 ? (
+            <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--ink-3)' }}>
+              没有找到匹配的本地记录，换个词试试。
+            </div>
+          ) : (
+            mentionHits.map((hit, idx) => (
+              <button
+                key={hit.ref}
+                type="button"
+                role="option"
+                aria-selected={idx === mentionActiveIdx}
+                className={`${styles.mentionItem}${idx === mentionActiveIdx ? ' ' + styles.mentionItemActive : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMentionSelection(hit);
+                }}
+              >
+                <span className={styles.mentionBadge}>{hit.badge}</span>
+                <span className={styles.mentionTextCol}>
+                  <span className={styles.mentionTitle}>{hit.title}</span>
+                  {hit.snippet && <span className={styles.mentionSnippet}>{hit.snippet}</span>}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {mentionedRefs.length > 0 && (
+        <div className={styles.mentionChipRow} data-testid="home-mentioned-refs-bar">
+          {mentionedRefs.map((item) => (
+            <span key={item.ref} className={styles.mentionChip}>
+              <span>@{item.badge}</span>
+              <span>{item.title.slice(0, 22)}</span>
+              <button
+                type="button"
+                className={styles.mentionChipRemove}
+                aria-label={`移除引用 ${item.title}`}
+                onClick={() => setMentionedRefs((prev) => prev.filter((m) => m.ref !== item.ref))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {inflightRevocationNote && (
         <div className={styles.offlineBanner} role="status" data-testid="home-inflight-revocation-notice">
           <span>{inflightRevocationNote}</span>
@@ -4027,9 +4287,35 @@ export default function HomeV2Page() {
         data-testid="home-composer-textarea"
         data-mode={mode}
         value={input}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => {
+          const val = e.target.value;
+          setInput(val);
+          detectMentionAtCursor(val, e.target.selectionStart ?? val.length);
+        }}
         onKeyDown={(e) => {
           const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+          if (mentionAnchor && !composing) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setMentionAnchor(null);
+              return;
+            }
+            if (e.key === 'ArrowDown' && mentionHits.length > 0) {
+              e.preventDefault();
+              setMentionActiveIdx((i) => (i + 1) % mentionHits.length);
+              return;
+            }
+            if (e.key === 'ArrowUp' && mentionHits.length > 0) {
+              e.preventDefault();
+              setMentionActiveIdx((i) => (i - 1 + mentionHits.length) % mentionHits.length);
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey && mentionHits[mentionActiveIdx]) {
+              e.preventDefault();
+              applyMentionSelection(mentionHits[mentionActiveIdx]!);
+              return;
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey && !composing) {
             e.preventDefault();
             void handleSend();
@@ -4040,10 +4326,10 @@ export default function HomeV2Page() {
             ? '直记念头：不经过模型，写完回车直接保存到本地记录库…'
             : mode === 'companion'
               ? explicitIntent
-                ? `已指定「${COMPANION_INTENT_LABEL[explicitIntent]}」：自然写下你的想法、目标或问题…`
+                ? `已指定「${COMPANION_INTENT_LABEL[explicitIntent]}」：自然写下你的想法、目标或问题（输入 @ 可引用本地笔记）…`
                 : activeTopicState
-                  ? `围绕主题「${activeTopicState.title}」继续交流、推进计划或查问记录…`
-                  : '自然写下你的想法、目标、问题，或点左下角「直记念头」秒存…'
+                  ? `围绕主题「${activeTopicState.title}」继续交流、拆解需求或安排时段（输入 @ 可引用笔记）…`
+                  : '随便聊聊今天要做的事、想拆解的需求或卡点（输入 @ 可引用任意本地笔记）…'
               : mode === 'assist'
                 ? '向 AI 提问任何问题，或聊聊想法与刚试过的做法…'
                 : mode === 'explore'
@@ -5275,6 +5561,8 @@ export default function HomeV2Page() {
           }
           selectedResourceCount={selectedResources.length}
           turnCount={turns.length}
+          todayRefreshKey={todayRefreshKey}
+          onTodayOverviewChange={setTodayOverview}
           onSwitchToDirectCapture={() => {
             selectMode('capture');
             textareaRef.current?.focus();
@@ -5294,6 +5582,49 @@ export default function HomeV2Page() {
       }
     >
       <div className={styles.stage} data-fixed-stage="true">
+        {/* Notion 式极简画布顶栏：低噪音呈现当前位置，右上角一键唤起今日时段清单抽屉与规划提炼 */}
+        <div className={styles.canvasTopBar} data-testid="home-canvas-topbar">
+          <div className={styles.canvasTitleGroup}>
+            <span className={styles.canvasTitle}>
+              {convSnap.activeConversationId
+                ? convSnap.conversations.find((c) => c.id === convSnap.activeConversationId)?.title || '当前对话'
+                : '拾念工作台'}
+            </span>
+            {todayOverview && (
+              <span className={styles.canvasDatePill}>
+                · {todayOverview.dateKey} {todayOverview.weekday} · {TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}
+              </span>
+            )}
+          </div>
+          <div className={styles.canvasActions}>
+            {latestCompletedCompanionTurn && !latestCompletedCompanionTurn.dailyPlanProposal && (
+              <button
+                type="button"
+                className={styles.canvasGhostBtn}
+                disabled={submitting || Boolean(latestCompletedCompanionTurn.dailyPlanLoading)}
+                onClick={() => void proposeDailyPlanForTurn(latestCompletedCompanionTurn)}
+                data-testid="home-topbar-propose-daily-plan"
+              >
+                <span>
+                  {latestCompletedCompanionTurn.dailyPlanLoading ? '提炼中…' : '提炼今日时段规划'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`${styles.canvasGhostBtn}${rightPanelOpen ? ' ' + styles.canvasGhostBtnActive : ''}`}
+              onClick={toggleRightPanel}
+              aria-pressed={rightPanelOpen}
+              data-testid="home-today-drawer-toggle"
+            >
+              <span>今日清单</span>
+              {todayOverview && todayOverview.counts.todos > 0 && (
+                <span className={styles.canvasBadge}>{todayOverview.counts.todos}</span>
+              )}
+            </button>
+          </div>
+        </div>
+
         {turns.length === 0 ? (
           <div className={styles.welcomeWrap} data-testid="home-welcome-stage">
             <h1 className={styles.welcomeTitle}>
@@ -5301,7 +5632,9 @@ export default function HomeV2Page() {
                 ? '写下你的第一个念头'
                 : mode === 'capture'
                   ? '今天想记下什么念头？'
-                  : '今天想聊点什么，或记下什么？'}
+                  : todayOverview
+                    ? `${todayOverview.weekday}${TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}好，今天想先理清什么？`
+                    : '今天想先理清什么，或记下什么？'}
             </h1>
             {(captures.length === 0 || offlineLocked || (aiSettings && (!aiSettings.configured || !aiSettings.config?.enabled))) && (
               <p className={styles.welcomeSub}>
@@ -5316,6 +5649,42 @@ export default function HomeV2Page() {
               </p>
             )}
             <div className={styles.composerOuter}>{composerNode}</div>
+            {mode !== 'capture' && !offlineLocked && aiSettings?.configured && aiSettings.config?.enabled && (
+              <div className={styles.starterGrid} data-testid="home-starter-prompts">
+                {[
+                  {
+                    label: '梳理今天需求与优先级',
+                    text: '帮我分析今天手头的几件事，拆解一下核心需求并按上午/下午/晚上排个优先级：',
+                  },
+                  {
+                    label: '理清一个复杂想法',
+                    text: '我有个想法现在有点乱，帮我梳理出核心目标、关键取舍和最轻的第一步：',
+                  },
+                  {
+                    label: '结合现有待办排今天重点',
+                    text: '结合我今天已有的安排和未完成待办，帮我看看接下来最该先推进哪 1–2 件事？',
+                  },
+                ].map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    className={styles.starterChip}
+                    onClick={() => {
+                      selectMode('companion');
+                      setInput(starter.text);
+                      window.setTimeout(() => {
+                        if (textareaRef.current) {
+                          textareaRef.current.focus();
+                          textareaRef.current.setSelectionRange(starter.text.length, starter.text.length);
+                        }
+                      }, 15);
+                    }}
+                  >
+                    {starter.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <OnboardingGuideCard
               isEmptyWorkspace={captures.length === 0}
               timezone={timezone}
@@ -5507,6 +5876,25 @@ export default function HomeV2Page() {
                             void loadSidebar();
                           }}
                           onRefreshSidebar={() => void loadSidebar()}
+                          onProposeDailyPlan={() => void proposeDailyPlanForTurn(turn)}
+                          onDismissDailyPlan={() =>
+                            replaceVaultTurns(vaultId, (prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id
+                                  ? {
+                                      ...t,
+                                      dailyPlanProposal: null,
+                                      dailyPlanCommitted: null,
+                                      dailyPlanError: null,
+                                    }
+                                  : t
+                              )
+                            )
+                          }
+                          onDailyPlanCommitted={(result) => {
+                            handleDailyPlanCommitted(turn.id, result);
+                            setRightPanelOpen(true);
+                          }}
                         />
                       ) : turn.kind === 'assist' ? (
                         <div className={styles.botCard}>

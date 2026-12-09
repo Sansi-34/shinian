@@ -161,6 +161,11 @@ import type {
   GrowthDiaryStatusApi,
   ImportLocalDiariesItemInput,
   ImportLocalDiariesResponse,
+  TodayOverview,
+  DailyPlanProposal,
+  ProposeDailyPlanInput,
+  CommitDailyPlanInput,
+  CommitDailyPlanResult,
   SaveDiaryDraftInput,
 } from './types';
 
@@ -2559,6 +2564,7 @@ export const api = {
     if (input.conversationId?.trim()) body.conversationId = input.conversationId.trim().slice(0, 200);
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     return request<CompanionChatResponse>('/ai/chat', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2690,6 +2696,7 @@ export const api = {
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     return request<ConversationTurnResponse>(`/conversations/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2833,6 +2840,7 @@ export const api = {
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
@@ -3505,6 +3513,35 @@ export const api = {
     return request<ImportLocalDiariesResponse>('/diaries/import-local', {
       method: 'POST',
       body: JSON.stringify({ items }),
+    });
+  },
+
+  // ---- DAILY-PLANNER-001：今日实况与需求拆解时段优先级规划 ----
+
+  async getTodayOverview(timezone?: string): Promise<TodayOverview> {
+    const q = new URLSearchParams();
+    if (timezone?.trim()) q.set('timezone', timezone.trim());
+    const qs = q.toString();
+    return request<TodayOverview>(qs ? `/today/overview?${qs}` : '/today/overview');
+  },
+
+  async proposeDailyPlan(
+    input: ProposeDailyPlanInput,
+    signal?: AbortSignal
+  ): Promise<DailyPlanProposal> {
+    return request<DailyPlanProposal>('/ai/daily-plan/propose', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    });
+  },
+
+  async commitDailyPlan(
+    input: CommitDailyPlanInput
+  ): Promise<CommitDailyPlanResult> {
+    return request<CommitDailyPlanResult>('/daily-plan/commit', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 };

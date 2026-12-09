@@ -3763,6 +3763,8 @@ export type CompanionChatInput = {
   resolveHistory?: boolean;
   /** 幂等键：重试防重，确保同一提问不会重复落库。 */
   operationId?: string;
+  /** 用户展示时区（例如 Asia/Shanghai），用于提供今日实时视野与时段规划。 */
+  timezone?: string;
 };
 
 export type CompanionSentItem = {
@@ -4323,4 +4325,147 @@ export type ImportLocalDiariesResponse = {
   skipped: number;
   dateKeys: string[];
 };
+
+// ===== DAILY-PLANNER-001：今日实况与需求拆解时段优先级规划 =====
+
+export type TimeBucket = 'morning' | 'afternoon' | 'evening' | 'later';
+export type PlanPriority = 'P0' | 'P1' | 'P2';
+
+export const TIME_BUCKET_LABEL: Record<TimeBucket, string> = {
+  morning: '上午必做',
+  afternoon: '下午推进',
+  evening: '晚上收尾',
+  later: '暂缓备选',
+};
+
+export type TodayScheduleItem = {
+  id: string;
+  attemptId: string;
+  title: string;
+  startTime: string;
+  endTime: string;
+  startsAt: number;
+  endsAt: number;
+  bucket: TimeBucket;
+  state: string;
+  note: string | null;
+};
+
+export type TodayTodoItem = {
+  id: string;
+  captureId: string | null;
+  step: string;
+  cleanTitle: string;
+  bucket: TimeBucket;
+  priority: PlanPriority;
+  scheduledStartTime: string | null;
+  scheduledEndTime: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type TodayDiarySummary = {
+  id: string;
+  dateKey: string;
+  title: string;
+  status: string;
+};
+
+export type TodayOverview = {
+  dateKey: string;
+  weekday: string;
+  localTime: string;
+  currentBucket: Exclude<TimeBucket, 'later'>;
+  timezone: string;
+  schedules: TodayScheduleItem[];
+  todos: TodayTodoItem[];
+  buckets: Record<TimeBucket, TodayTodoItem[]>;
+  recentDiaries: TodayDiarySummary[];
+  counts: {
+    schedules: number;
+    todos: number;
+    p0Todos: number;
+  };
+};
+
+export type DailyPlanRequirement = {
+  id: string;
+  title: string;
+  detail: string;
+  priority: PlanPriority;
+};
+
+export type DailyPlanItem = {
+  id: string;
+  title: string;
+  bucket: TimeBucket;
+  priority: PlanPriority;
+  estimatedMinutes: number | null;
+  why: string;
+  suggestedStartTime: string | null;
+  suggestedEndTime: string | null;
+  scheduleByDefault: boolean;
+};
+
+export type DailyPlanProposal = {
+  dateKey: string;
+  weekday: string;
+  timezone: string;
+  summary: string;
+  requirements: DailyPlanRequirement[];
+  items: DailyPlanItem[];
+  modelId: string;
+  durationMs: number;
+};
+
+export type ProposeDailyPlanInput = {
+  conversationId?: string;
+  text?: string;
+  userPrompt?: string;
+  assistantReply?: string;
+  topicId?: string;
+  timezone?: string;
+  useMemory?: boolean;
+};
+
+export type CommitDailyPlanInput = {
+  operationId: string;
+  dateKey: string;
+  timezone?: string;
+  topicId?: string | null;
+  summary?: string;
+  requirements: Array<{
+    title: string;
+    detail?: string;
+    priority: PlanPriority;
+  }>;
+  items: Array<{
+    title: string;
+    bucket: TimeBucket;
+    priority: PlanPriority;
+    estimatedMinutes?: number | null;
+    why?: string | null;
+    addToSchedule?: boolean;
+    startTime?: string | null;
+    endTime?: string | null;
+  }>;
+};
+
+export type CommitDailyPlanResult = {
+  captureId: string;
+  attempts: Array<{
+    id: string;
+    step: string;
+    bucket: TimeBucket;
+    priority: PlanPriority;
+    scheduled: boolean;
+    scheduleId: string | null;
+    startTime: string | null;
+    endTime: string | null;
+  }>;
+  scheduledCount: number;
+  skippedSchedules: Array<{ title: string; reason: string }>;
+  replayed?: boolean;
+};
+
 

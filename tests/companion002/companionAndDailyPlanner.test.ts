@@ -1,0 +1,377 @@
+/**
+ * COMPANION-V2 & DAILY-PLANNER-001 专项测试套件（C01–C09）：
+ *  - C01 思考模型 `<think>...</think>` 剥离（流式/非流式 + extractJsonText 免疫）；
+ *  - C02 自然 Markdown 伙伴回答解析（`<shinian_refs>`、未闭合截断、纯文本直答、向后兼容旧 JSON）；
+ *  - C03 意图路由与伙伴策略（需求拆解/优先级/时段规划直达 Level 2 参谋策略，长句“继续...”不误截胡）；
+ *  - C04 今日实况快照（按时段分组、优先级排序、日程关联、includePersonal=false 零个人数据）；
+ *  - C05 ContextEngine 融合 FTS5 全文召回 + 今日实况 + P0-01 出站门禁 100% 放行 & 关闭记忆 0 字节泄露；
+ *  - C06 今日规划 JSON 容错解析（中文时段别名、小写优先级、思考块 + 代码围栏）；
+ *  - C07 今日规划一键事务落盘 + operationId 幂等重放与冲突拒绝；
+ *  - C08 日历排期自动避冲突（绝不覆盖已有日程，冲突条目安全写入待办并如实汇报 skippedSchedules）；
+ *  - C09 Notion 风格超宽两栏首页与 `@` 实时引用前端护栏校验。
+ *
+ * 隔离纪律：所有数据库与临时文件位于规范化后的 os.tmpdir() 隔离目录，绝不触碰仓库真实 db/。
+ */
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+
+const TEST_ROOT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'shinian-companion-v2-'));
+const CONTROL_DB = path.join(TEST_ROOT, 'control.sqlite');
+const TENANT_DB = path.join(TEST_ROOT, 'tenant.sqlite');
+const RESOURCE_DIR = path.join(TEST_ROOT, 'resources');
+const BACKUP_DIR = path.join(TEST_ROOT, 'backups');
+const MASTER_KEY_FILE = path.join(TEST_ROOT, 'master.key');
+fs.mkdirSync(RESOURCE_DIR, { recursive: true });
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+fs.writeFileSync(MASTER_KEY_FILE, randomBytes(32).toString('hex'), 'utf8');
+
+process.env.SHINIAN_TEST_MODE = '1';
+process.env.SHINIAN_TEST_ROOT = TEST_ROOT;
+process.env.SHINIAN_CONTROL_DB = CONTROL_DB;
+process.env.SHINIAN_TENANT_DB = TENANT_DB;
+process.env.DATABASE_URL = TENANT_DB;
+process.env.SHINIAN_RESOURCE_DIR = RESOURCE_DIR;
+process.env.SHINIAN_BACKUP_DIR = BACKUP_DIR;
+process.env.SHINIAN_MASTER_KEY_FILE = MASTER_KEY_FILE;
+
+const dbMod = await import('../../src/db/db.ts');
+const aiProvMod = await import('../../src/server/aiProvider.ts');
+const companionMod = await import('../../src/server/companion.ts');
+const intentMod = await import('../../src/server/intentRouter.ts');
+const policyMod = await import('../../src/server/behaviorPolicy.ts');
+const partnerMod = await import('../../src/server/partnerMode.ts');
+const contextMod = await import('../../src/server/contextEngine.ts');
+const outboundMod = await import('../../src/server/outboundGuard.ts');
+const todayMod = await import('../../src/server/todaySnapshotService.ts');
+const dailyMod = await import('../../src/server/dailyPlannerService.ts');
+const scheduleMod = await import('../../src/server/scheduleService.ts');
+
+const { sqlite, defaultTenant, runWithTenant, closeAllDatabases } = dbMod;
+const withDb = <T>(fn: () => T): T => runWithTenant(defaultTenant, fn);
+
+after(() => {
+  try {
+    closeAllDatabases();
+  } catch {
+    // ignore
+  }
+  try {
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+  } catch {
+    // ignore Windows cleanup race
+  }
+});
+
+test('C01 思考模型 <think> 标签安全剥离（流式/非流式与 extractJsonText 全免疫）', () => {
+  assert.equal(
+    aiProvMod.stripThinkTags('<think>先分析用户的三个任务\n排个优先级</think>\n\n### 核心建议\n先做登录修复。'),
+    '### 核心建议\n先做登录修复。',
+  );
+  // 流式未闭合思考块期间不泄露推理草稿
+  assert.equal(aiProvMod.stripThinkTagsStreaming('<think>正在深度思考...'), '');
+  // 思考结束后立即吐出真实正文
+  assert.equal(
+    aiProvMod.stripThinkTagsStreaming('<think>推理完</think>\n上午先完成接口联调'),
+    '上午先完成接口联调',
+  );
+  // extractJsonText 遇到思考块 + JSON 围栏稳定提取
+  const extracted = aiProvMod.extractJsonText(
+    '<think>组织 JSON 结构</think>\n```json\n{"summary":"先聚焦主线","items":[{"title":"修 bug"}]}\n```',
+  );
+  assert.deepEqual(JSON.parse(extracted), { summary: '先聚焦主线', items: [{ title: '修 bug' }] });
+});
+
+test('C02 自然 Markdown 伙伴回答解析（绝不因无 JSON 壳而丢弃回答，并兼容旧 JSON）', () => {
+  // 1) 自然 Markdown + 末尾引用标记
+  const res1 = companionMod.parseCompanionOutput(
+    '<think>思考</think>\n## 今日重点\n- **上午必做**：先解决登录鉴权问题\n- **下午推进**：整理周报\n\n<shinian_refs>["capture:cap_1","attempt:att_2"]</shinian_refs>',
+  );
+  assert.match(res1.answer, /## 今日重点/);
+  assert.match(res1.answer, /上午必做/);
+  assert.deepEqual(res1.sourceRefs, ['capture:cap_1', 'attempt:att_2']);
+
+  // 2) 纯自然文本（完全没有 JSON 或标记）也 100% 完整保留
+  const res2 = companionMod.parseCompanionOutput('建议你把最难的模块拆成 3 个 25 分钟的小任务，上午先啃核心接口。');
+  assert.equal(res2.answer, '建议你把最难的模块拆成 3 个 25 分钟的小任务，上午先啃核心接口。');
+  assert.deepEqual(res2.sourceRefs, []);
+
+  // 3) 流式半截 <shinian_refs> 自动隐藏，不向前端泄露源码标签
+  assert.equal(
+    companionMod.partialAnswerText('这是完整的回复内容\n<shinian_re'),
+    '这是完整的回复内容',
+  );
+  assert.equal(
+    companionMod.partialAnswerText('这是完整的回复内容\n<shinian_refs>["capture:1"]'),
+    '这是完整的回复内容',
+  );
+
+  // 4) 向后兼容旧版 JSON 协议
+  const res3 = companionMod.parseCompanionOutput('{"answer":"旧协议兼容回复","sourceRefs":["capture:old"]}');
+  assert.equal(res3.answer, '旧协议兼容回复');
+  assert.deepEqual(res3.sourceRefs, ['capture:old']);
+  assert.equal(companionMod.partialAnswerText('{"answer":"正在流式输出\\n第二行'), '正在流式输出\n第二行');
+});
+
+test('C03 意图路由与伙伴策略升级：需求拆解与时段规划保持 Level 2 参谋能力且不误截胡', () =>
+  withDb(() => {
+    const now = Date.now();
+    sqlite
+      .prepare('INSERT INTO topics (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('topic_c03_1', '串口通讯调试', now, now);
+    sqlite
+      .prepare('INSERT INTO topics (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('topic_c03_2', '前端性能优化', now, now);
+
+    // 1) 需求拆解与优先级规划直达 plan，叠加 partnerMode 后 maxInitiative 仍为 2（不再被压回 1）
+    const rPlan = intentMod.resolveIntent({
+      input: '今天有一堆事：写周报、修登录报错、梳理新需求，帮我拆解需求并按上午下午排个优先级清单',
+    });
+    assert.equal(rPlan.intent, 'plan');
+    assert.equal(rPlan.needsConfirmation, false);
+    const partner = partnerMod.resolvePartnerMode({ intent: rPlan.intent });
+    const policy = partnerMod.applyPartnerMode(policyMod.clampInitiative(policyMod.policyFor(rPlan.intent)), partner);
+    assert.equal(policy.maxInitiative, 2, '规划参谋模式必须保留 Level 2 主动提草案权限');
+
+    // 2) 长句以「继续」开头但自带明确新需求，不得被多主题确认截胡
+    const rContinueLong = intentMod.resolveIntent({
+      input: '继续帮我分析今天下午的新需求：怎么把首页改得更像 Notion 一样简洁宽敞？',
+    });
+    assert.equal(rContinueLong.needsConfirmation, false);
+
+    // 3) 很短的纯「继续」口令仍温和询问想接着哪个主题
+    const rContinueShort = intentMod.resolveIntent({ input: '继续' });
+    assert.equal(rContinueShort.needsConfirmation, true);
+    assert.ok(rContinueShort.candidates.length >= 2);
+  }));
+
+test('C04 今日实况快照：时段归桶、P0 优先排序与非个人数据时钟模式隔离', () =>
+  withDb(() => {
+    const now = Date.now();
+    sqlite
+      .prepare(`INSERT INTO captures (id, kind, raw_text, revision, created_at, updated_at) VALUES (?, 'thought', ?, 1, ?, ?)`)
+      .run('cap_c04', '今日推进清单测试念头', now, now);
+    sqlite
+      .prepare(`INSERT INTO attempts (id, capture_id, step, state, revision, created_at, updated_at) VALUES (?, ?, ?, 'todo', 1, ?, ?)`)
+      .run('att_c04_p2', 'cap_c04', '[上午 · P2] 整理文档配色', now, now);
+    sqlite
+      .prepare(`INSERT INTO attempts (id, capture_id, step, state, revision, created_at, updated_at) VALUES (?, ?, ?, 'todo', 1, ?, ?)`)
+      .run('att_c04_p0', 'cap_c04', '[上午 · P0] 修复登录态失效问题', now + 1, now + 1);
+    sqlite
+      .prepare(`INSERT INTO attempts (id, capture_id, step, state, revision, created_at, updated_at) VALUES (?, ?, ?, 'todo', 1, ?, ?)`)
+      .run('att_c04_pm', 'cap_c04', '[下午 · P1] 完成需求评审稿', now + 2, now + 2);
+
+    const overview = todayMod.getTodayOverview({ timezone: 'Asia/Shanghai' });
+    assert.match(overview.dateKey, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(overview.buckets.morning.length >= 2);
+    // 同在上午桶内，P0 排在 P2 前面
+    const idxP0 = overview.buckets.morning.findIndex((t) => t.id === 'att_c04_p0');
+    const idxP2 = overview.buckets.morning.findIndex((t) => t.id === 'att_c04_p2');
+    assert.ok(idxP0 >= 0 && idxP2 >= 0 && idxP0 < idxP2, '同属上午时段内 P0 必须排在 P2 之前');
+    assert.ok(overview.buckets.afternoon.some((t) => t.id === 'att_c04_pm'));
+
+    // includePersonal=false 时绝不携带任何日程或待办
+    const clockOnly = todayMod.buildTodayBriefForAi({ timezone: 'Asia/Shanghai', includePersonal: false });
+    assert.equal(clockOnly.hasPersonalData, false);
+    assert.deepEqual(clockOnly.todaySchedules, []);
+    assert.deepEqual(clockOnly.openTodos, []);
+  }));
+
+test('C05 ContextEngine 接入 FTS5 召回 + 今日实况并通过 P0-01 出站门禁（关记忆零泄露）', () =>
+  withDb(() => {
+    const now = Date.now();
+    sqlite
+      .prepare(`INSERT INTO captures (id, kind, raw_text, revision, created_at, updated_at) VALUES (?, 'thought', ?, 1, ?, ?)`)
+      .run('cap_c05_fts', '串口波特率调到 115200 后蓝牙模块通信立刻稳定，不再丢包', now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO memories (id, kind, title, content, source_ref, status, enabled, verification_status, scope, revision, created_at, updated_at)
+         VALUES (?, 'preference', ?, ?, 'capture:cap_c05_fts', 'active', 1, 'user_confirmed', 'global', 1, ?, ?)`,
+      )
+      .run('mem_c05_secret', '串口工作习惯', '串口波特率默认偏好夜间安静环境调试', now, now);
+
+    // 1) 关闭长期记忆（useMemory=false），场景 discussion：FTS5 命中念头 + 今日实况进入载荷，且长期记忆 0 字节出站
+    const bundle = contextMod.buildContext({
+      query: '帮我分析串口波特率问题和今天怎么安排',
+      mode: 'discuss',
+      scene: 'discussion',
+      useMemory: false,
+      timezone: 'Asia/Shanghai',
+    });
+    assert.ok(bundle.items.some((item) => item.ref === 'capture:cap_c05_fts'), 'FTS5 应精准召回波特率念头');
+    assert.equal(bundle.items.some((item) => item.ref.startsWith('memory:')), false, '关闭记忆不得发送长期记忆');
+    assert.equal(bundle.ledger.memorySent, false);
+
+    const payloadObj = contextMod.contextPayload(bundle);
+    assert.ok(typeof payloadObj.currentTime === 'string' && payloadObj.currentTime.includes('Asia/Shanghai'));
+    assert.ok(payloadObj.today && payloadObj.today.openTodos.length > 0, 'discussion 场景应注入今日待办视野');
+
+    const promptStr = JSON.stringify({ context: payloadObj, request: '帮我分析串口波特率问题和今天怎么安排' });
+    assert.equal(promptStr.includes('夜间安静环境调试'), false, '关闭记忆时载荷字节不得包含任何记忆正文');
+    const attestation = contextMod.attestContext({
+      bundle,
+      system: 'system',
+      prompt: promptStr,
+      channel: 'companion.chat',
+    });
+    // 通过传输层 P0-01 出站门禁核验（含声明/封条/授权一致性）
+    const ledger = outboundMod.assertOutboundGrant({ system: 'system', prompt: promptStr, outbound: attestation });
+    assert.ok(ledger);
+    assert.equal(ledger.memorySent, false);
+
+    // 2) scene='general' 普通隔离场景：只提供纯时钟 currentTime，绝不泄露今日业务待办
+    const generalBundle = contextMod.buildContext({
+      query: '你好呀',
+      mode: 'general',
+      scene: 'general',
+      useMemory: false,
+      timezone: 'Asia/Shanghai',
+    });
+    const generalPayload = contextMod.contextPayload(generalBundle) as Record<string, unknown>;
+    assert.ok(typeof generalPayload.currentTime === 'string');
+    assert.equal('today' in generalPayload, false, 'general 场景不得注入今日个人待办');
+  }));
+
+test('C06 今日规划解析容错（parseDailyPlanOutput 支持中文时段与大小写容忍）', () => {
+  const raw = `<think>先分出上午和下午</think>
+\`\`\`json
+{
+  "summary": "今天先解决阻断上线的鉴权 Bug，再稳步推进周报与新界面整理。",
+  "requirements": [
+    {"title": "登录态稳定性", "detail": "修复刷新后偶发 401 的问题", "priority": "p0"},
+    {"title": "周报输出", "detail": "汇总本周核心进展", "priority": "P1"}
+  ],
+  "items": [
+    {"title": "排查鉴权中间件并补单测", "bucket": "上午", "priority": "p0", "estimatedMinutes": 45, "why": "最高优阻断项", "suggestedStartTime": "10:00", "suggestedEndTime": "10:45"},
+    {"title": "整理本周开发周报", "bucket": "下午", "priority": "P1", "estimatedMinutes": 30, "why": "下午统一输出", "suggestedStartTime": null, "suggestedEndTime": null},
+    {"title": "调研图标库", "bucket": "暂缓", "priority": "低", "estimatedMinutes": 20, "why": "有空再看", "suggestedStartTime": null, "suggestedEndTime": null}
+  ]
+}
+\`\`\``;
+  const parsed = dailyMod.parseDailyPlanOutput(raw, {
+    dateKey: '2026-12-09',
+    weekday: '周三',
+    timezone: 'Asia/Shanghai',
+    modelId: 'deepseek-chat',
+    durationMs: 820,
+  });
+  assert.equal(parsed.requirements.length, 2);
+  assert.equal(parsed.requirements[0]?.priority, 'P0');
+  assert.equal(parsed.items.length, 3);
+  assert.equal(parsed.items[0]?.bucket, 'morning');
+  assert.equal(parsed.items[0]?.priority, 'P0');
+  assert.equal(parsed.items[0]?.suggestedStartTime, '10:00');
+  assert.equal(parsed.items[1]?.bucket, 'afternoon');
+  assert.equal(parsed.items[2]?.bucket, 'later');
+  assert.equal(parsed.items[2]?.priority, 'P2');
+});
+
+test('C07 今日规划一键事务落盘与 operationId 幂等防重', () =>
+  withDb(() => {
+    const payload = {
+      operationId: 'op-c07-idempotent-1',
+      dateKey: '2026-12-09',
+      timezone: 'Asia/Shanghai',
+      summary: '聚焦核心功能开发与体验收口。',
+      requirements: [{ title: '需求拆解闭环', detail: '支持聊完直接生成时段清单', priority: 'P0' as const }],
+      items: [
+        { title: '实现时段规划卡片', bucket: 'morning' as const, priority: 'P0' as const, estimatedMinutes: 45, why: '核心交付' },
+        { title: '验证桌面双主题视觉', bucket: 'afternoon' as const, priority: 'P1' as const, estimatedMinutes: 30, why: '收尾把关' },
+      ],
+    };
+
+    const first = dailyMod.commitDailyPlan(payload);
+    assert.equal(first.replayed, undefined);
+    assert.equal(first.attempts.length, 2);
+    assert.match(first.attempts[0]!.step, /^\[上午 · P0\] 实现时段规划卡片$/);
+    assert.match(first.attempts[1]!.step, /^\[下午 · P1\] 验证桌面双主题视觉$/);
+
+    // 同一 operationId + 相同载荷再次提交 → 幂等重放，绝不双写
+    const second = dailyMod.commitDailyPlan(payload);
+    assert.equal(second.replayed, true);
+    assert.equal(second.captureId, first.captureId);
+    const countRow = sqlite
+      .prepare('SELECT COUNT(*) AS c FROM attempts WHERE capture_id = ?')
+      .get(first.captureId) as { c: number };
+    assert.equal(countRow.c, 2, '幂等重放不得重复插入 attempts');
+
+    // 同一 operationId 改载荷 → 409 operation_key_conflict
+    assert.throws(
+      () => dailyMod.commitDailyPlan({ ...payload, summary: '被篡改的摘要' }),
+      (err: unknown) => (err as { error?: string; status?: number })?.error === 'operation_key_conflict',
+    );
+  }));
+
+test('C08 日历排期自动避冲突：已有日程零覆盖，满档时段仅落待办并如实回报', () =>
+  withDb(() => {
+    const now = Date.now();
+    const dateKey = '2026-12-10';
+    // 先把 2026-12-10 整个下午 14:00-18:00 全部占满
+    sqlite
+      .prepare(`INSERT INTO captures (id, kind, raw_text, revision, created_at, updated_at) VALUES (?, 'thought', ?, 1, ?, ?)`)
+      .run('cap_c08_busy', '已有重要会议', now, now);
+    sqlite
+      .prepare(`INSERT INTO attempts (id, capture_id, step, state, revision, created_at, updated_at) VALUES (?, ?, ?, 'todo', 1, ?, ?)`)
+      .run('att_c08_busy', 'cap_c08_busy', '全下午架构评审', now, now);
+    scheduleMod.createSchedule('att_c08_busy', {
+      date: dateKey,
+      startTime: '14:00',
+      endTime: '18:00',
+      timezone: 'Asia/Shanghai',
+      operationId: 'op-c08-pre-occupy',
+    });
+
+    const result = dailyMod.commitDailyPlan({
+      operationId: 'op-c08-commit-1',
+      dateKey,
+      timezone: 'Asia/Shanghai',
+      summary: '冲突保护测试',
+      requirements: [],
+      items: [
+        {
+          title: '上午核心开发',
+          bucket: 'morning',
+          priority: 'P0',
+          estimatedMinutes: 45,
+          addToSchedule: true,
+        },
+        {
+          title: '下午冲突测试项',
+          bucket: 'afternoon',
+          priority: 'P1',
+          estimatedMinutes: 60,
+          addToSchedule: true,
+        },
+      ],
+    });
+
+    assert.equal(result.attempts.length, 2, '两条都应成功写入待办清单');
+    assert.equal(result.scheduledCount, 1, '仅有空档的上午项写入日历');
+    assert.equal(result.attempts[0]?.scheduled, true);
+    assert.equal(result.attempts[1]?.scheduled, false);
+    assert.equal(result.skippedSchedules.length, 1);
+    assert.equal(result.skippedSchedules[0]?.title, '下午冲突测试项');
+  }));
+
+test('C09 Notion 风格超宽两栏首页与 @ 实时引用前端护栏校验', () => {
+  const desktopCtx = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'desktop', 'DesktopContext.tsx'),
+    'utf8',
+  );
+  assert.match(desktopCtx, /rightPanelOpen:\s*false/, '默认应为 Notion 两栏收起右栏');
+
+  const tokensCss = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'tokens.css'), 'utf8');
+  assert.match(tokensCss, /--content-measure:\s*880px;/, '画布行宽应拓宽至 880px 以上');
+
+  const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'HomeV2Page.tsx'), 'utf8');
+  assert.match(homeSrc, /home-mention-popover/, '首页应包含 @ 实时引用笔记浮层');
+  assert.match(homeSrc, /home-today-drawer-toggle/, '首页应包含右上角今日清单抽屉开关');
+  assert.match(homeSrc, /proposeDailyPlanForTurn/, '首页应接入聊完一键提炼今日时段规划闭环');
+});

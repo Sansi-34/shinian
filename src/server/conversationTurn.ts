@@ -67,6 +67,7 @@ export const retryTurnInput = z.strictObject({
   topicId: z.string().trim().max(200).optional(),
   refs: z.array(z.string().trim().max(200)).max(8).optional(),
   operationId: z.string().trim().min(1).max(200).optional(),
+  timezone: z.string().trim().max(100).optional(),
 });
 
 /** 流式增量落库节流：每 200ms 或每新增 24 字落盘一次 SQLite，确保异常崩溃重启可恢复已生成内容。 */

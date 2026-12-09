@@ -90,6 +90,7 @@ const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     baseUrl: 'https://api.deepseek.com/v1',
     suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
     allowLocal: false,
+    hint: '推荐日常对话与时段规划使用 deepseek-chat，深度复杂推理可选 deepseek-reasoner（自动隐藏思考过程标签）。',
   },
   {
     id: 'openai',
@@ -104,7 +105,7 @@ const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     label: '智谱 GLM',
     name: '智谱 GLM',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    suggestedModels: ['glm-4.5-air', 'glm-4-flash', 'glm-4-plus'],
+    suggestedModels: ['glm-4.1-flash', 'glm-4.5-air', 'glm-4-flash', 'glm-4-plus'],
     allowLocal: false,
   },
   {

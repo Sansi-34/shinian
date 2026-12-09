@@ -9,11 +9,13 @@ import type {
   AttemptAiExperienceDraftResponse,
   Capture,
   CitationState,
+  CommitDailyPlanResult,
   CompanionAmbiguityCandidate,
   CompanionIntent,
   CompanionSentItem,
   CompanionToolStep,
   ContextDisclosureCandidate,
+  DailyPlanProposal,
   MemoryCandidateConflict,
   OutboundWithheld,
   PersonalMemory,
@@ -39,6 +41,7 @@ import ContextSourcesPanel, {
 } from '../memory/ContextSourcesPanel';
 import MemorySuggestionBanner from '../memory/MemorySuggestionBanner';
 import CompanionToolStatus, { type RealStageKind } from './CompanionToolStatus';
+import DailyPlanCard from './DailyPlanCard';
 import {
   AmbiguityConfirmCard,
   InlineKnowledgeSuggestionCard,
@@ -146,6 +149,11 @@ export type CompanionTurn = {
   copied: boolean;
   error: string | null;
   errorCode: string | null;
+  // DAILY-PLANNER-001：聊完一键提炼需求与今日时段优先级规划卡
+  dailyPlanLoading?: boolean;
+  dailyPlanProposal?: DailyPlanProposal | null;
+  dailyPlanCommitted?: CommitDailyPlanResult | null;
+  dailyPlanError?: string | null;
 };
 
 export default function CompanionTurnView({
@@ -177,6 +185,9 @@ export default function CompanionTurnView({
   onIgnoreExperienceDraft,
   onExperienceSaved,
   onRefreshSidebar,
+  onProposeDailyPlan,
+  onDismissDailyPlan,
+  onDailyPlanCommitted,
 }: {
   turn: CompanionTurn;
   submitting: boolean;
@@ -206,6 +217,9 @@ export default function CompanionTurnView({
   onIgnoreExperienceDraft: () => void;
   onExperienceSaved: (updatedPractice: PracticeAttempt | null) => void;
   onRefreshSidebar: () => void;
+  onProposeDailyPlan?: () => void;
+  onDismissDailyPlan?: () => void;
+  onDailyPlanCommitted?: (result: CommitDailyPlanResult) => void;
 }) {
   const sentSources = turn.sentSources;
   const droppedCandidates = turn.droppedCandidates ?? [];
@@ -510,9 +524,46 @@ export default function CompanionTurnView({
         />
       )}
 
-      {/* 低打扰操作栏：仅在普通回答完成后轻量呈现，不制造视觉压迫，普通闲聊不强推任务 */}
+      {/* 6) 今日需求拆解与时段优先级规划卡（DAILY-PLANNER-001） */}
+      {turn.dailyPlanLoading && (
+        <p className={homeStyles.botLead}>
+          <Spinner label="正在梳理需求并按时段排优先级…" />
+        </p>
+      )}
+
+      {!turn.dailyPlanLoading && turn.dailyPlanError && (
+        <p className={homeStyles.botLead} style={{ color: 'var(--st-fail)', margin: 0 }} role="alert">
+          {turn.dailyPlanError}
+        </p>
+      )}
+
+      {!turn.dailyPlanLoading && turn.dailyPlanProposal && onDailyPlanCommitted && (
+        <DailyPlanCard
+          proposal={turn.dailyPlanProposal}
+          topicId={turn.topicId}
+          committed={turn.dailyPlanCommitted ?? null}
+          regenerating={Boolean(turn.dailyPlanLoading)}
+          onRegenerate={onProposeDailyPlan}
+          onDismiss={onDismissDailyPlan}
+          onCommitted={onDailyPlanCommitted}
+        />
+      )}
+
+      {/* 低打扰操作栏：聊完后可一键提炼需求与今日时段规划，或存为念头/经验 */}
       {!turn.loading && !turn.draftLoading && turn.answer && !turn.planDraft && !turn.confirmedPlan && (
         <div className={homeStyles.replyActionRow}>
+          {onProposeDailyPlan && !turn.dailyPlanProposal && (
+            <button
+              type="button"
+              className={homeStyles.primaryTinyBtn}
+              disabled={submitting || Boolean(turn.dailyPlanLoading)}
+              onClick={onProposeDailyPlan}
+              data-testid="companion-propose-daily-plan-btn"
+            >
+              {turn.dailyPlanLoading ? '提炼中…' : '提炼今日时段规划'}
+            </button>
+          )}
+
           <button
             type="button"
             className={homeStyles.ghostActionBtn}

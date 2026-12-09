@@ -191,6 +191,7 @@ const DECLARATION_SITES: DeclarationSite[] = [
   { file: 'companion.ts', builder: 'attestContext', channel: 'companion.chat', kind: 'grant-via-attestation' },
   { file: 'contextEngine.ts', builder: 'declareOutbound', channel: '$', kind: 'grant-explicit' },
   { file: 'contextEngine.ts', builder: 'contextDeclaration', channel: '$', kind: 'declaration-only' },
+  { file: 'dailyPlannerService.ts', builder: 'declareOutbound', channel: 'dailyPlanner.propose', kind: 'grant-explicit' },
   { file: 'diaryService.ts', builder: 'declareOutbound', channel: 'diaryService.generateDailyDraft', kind: 'grant-explicit' },
   { file: 'researchEngine.ts', builder: 'declareOutbound', channel: 'researchEngine.report', kind: 'grant-explicit' },
   {

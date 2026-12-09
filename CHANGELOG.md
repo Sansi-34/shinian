@@ -4,6 +4,25 @@
 
 ---
 
+## [Unreleased]（v0.2.0 体验与检索重塑）
+
+### 新增功能
+
+- **AI 伙伴大脑升级与今日实况视野（`COMPANION-V2`）**
+  - 解除强制严格 JSON 对话协议枷锁，改为自然流式 Markdown 正文 + 末尾可选 `<shinian_refs>` 来源提取，并原生剥离 DeepSeek / 推理模型的 `<think>...</think>` 思考过程标签，彻底消除“模型未按约定返回结果”丢回答问题。
+  - 新增 `src/server/todaySnapshotService.ts` 与 `GET /api/today/overview`，为 AI 伙伴注入准确的当前日期/星期/时段与今日日程/待办实况（严守 `P0-01` 出站门禁与非记忆隔离），并将 `contextEngine` 检索接入本地 SQLite FTS5 全文索引。
+  - 修复 `partnerMode` 暗中压缩规划场景主动性上限及长句「继续…」误截胡问题，增强日常需求拆解与时段规划参谋能力。
+- **每日黄金闭环：需求拆解与按时段/优先级排清单（`DAILY-PLANNER-001`）**
+  - 新增 `src/server/dailyPlannerService.ts`（显式 P0-01 授权 `dailyPlanner.propose`）、`POST /api/ai/daily-plan/propose`、`POST /api/daily-plan/commit` 与交互式规划卡 `DailyPlanCard.tsx`。
+  - 聊完点击「提炼今日时段规划」即可产出可编辑的需求拆解与「上午必做 / 下午推进 / 晚上收尾 / 暂缓备选 + P0/P1/P2」行动清单；由用户勾选微调后一键事务幂等落盘为结构化规划念头、时段待办与可选避冲突日程（绝不覆盖已有日程）。
+- **Notion 式超宽干净两栏沉浸画布 + `@` 实时引用笔记**
+  - 首页默认收起右侧抽屉、拓宽居中阅读与对话画布至 `880px`（折叠导航 `980px`），新增极简画布顶栏与右上角「今日清单」一键抽屉（支持直接勾选完成今日待办）。
+  - 主输入框支持输入 `@` 唤出 FTS5 实时检索浮层，选中念头/主题/经验/资料即以芯片形式精准带入本轮上下文；新增专项测试 `tests/companion002/companionAndDailyPlanner.test.ts`（9/9 通过）。
+- **本地 SQLite FTS5 全文检索引擎（`SEARCH-FTS5-001`）**
+  - 新增迁移 `drizzle/migrations/0029_fts5_search.sql`（FTS5 虚拟表 + 10 个 `AFTER DELETE` 防删残留触发器）与 `src/server/ftsSearchService.ts`，支持全 8 类资产中英文混合分词、BM25 标题加权与命令面板直达检索。
+
+---
+
 ## [0.1.0] - 2026-12-08（桌面端 Local-first 发行候选）
 
 ### 新增功能

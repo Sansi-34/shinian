@@ -102,9 +102,53 @@ function invalidResponse(detail: string): AiError {
   return new AiError('invalid_response', '响应格式不支持。', detail);
 }
 
-/** 剥掉 ```json 围栏，取第一个 { 到最后一个 } 之间的内容。 */
+/**
+ * 剥离思考模型可能输出的 `<think>...</think>` 推理标签，保留用户可见正文。
+ * 如果全文都在 `<think>` 内且剥离后为空，则回退原文去掉标签壳，避免白白丢掉回复。
+ */
+export function stripThinkTags(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!/<think\b/i.test(trimmed)) return trimmed;
+  const withoutClosed = trimmed.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
+  if (withoutClosed) {
+    // 尾部若存在未闭合的 <think> 推理尾巴，一并截除
+    const danglingIdx = withoutClosed.search(/<think\b/i);
+    if (danglingIdx > 0) return withoutClosed.slice(0, danglingIdx).trim();
+    if (danglingIdx === 0) {
+      return withoutClosed.replace(/^<think\b[^>]*>/i, '').trim();
+    }
+    return withoutClosed;
+  }
+  return trimmed.replace(/<\/?think\b[^>]*>/gi, '').trim();
+}
+
+/**
+ * 流式输出期间安全隐藏 `<think>...</think>` 推理过程（含尚未闭合的思考块），
+ * 只推送真正的正文增量给前端。
+ */
+export function stripThinkTagsStreaming(raw: string): string {
+  if (!raw) return '';
+  let text = raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  const openIdx = text.search(/<think\b/i);
+  if (openIdx >= 0) {
+    text = text.slice(0, openIdx);
+  } else {
+    // 末尾正在吐出半截 `<think` 标签前缀时暂缓显示
+    const lastLt = text.lastIndexOf('<');
+    if (lastLt >= Math.max(0, text.length - 8)) {
+      const tail = text.slice(lastLt).toLowerCase();
+      if ('<think>'.startsWith(tail) || '<think '.startsWith(tail)) {
+        text = text.slice(0, lastLt);
+      }
+    }
+  }
+  return text.trimStart();
+}
+
+/** 剥掉 `<think>` 推理标签与 ```json 围栏，取第一个 { 到最后一个 } 之间的内容。 */
 export function extractJsonText(raw: string): string {
-  let text = raw.trim();
+  let text = stripThinkTags(raw);
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence && fence[1]) text = fence[1].trim();
   const start = text.indexOf('{');
@@ -633,7 +677,7 @@ function normalizeAssistDraft(rawDraft: z.infer<typeof assistDraftSchema>): Assi
 }
 
 export function parseAssistCaptureOutput(raw: string): { reply: string; draft: AssistDraft | null } {
-  const trimmed = raw.trim();
+  const trimmed = stripThinkTags(raw);
 
   // 1) 新协议：正文在前，末尾附带 <shinian_draft>...</shinian_draft>
   const tagMatch = trimmed.match(/<shinian_draft>\s*([\s\S]*?)\s*<\/shinian_draft>/i);
@@ -681,29 +725,30 @@ export function parseAssistCaptureOutput(raw: string): { reply: string; draft: A
 
 const DRAFT_OPEN_TAG = '<shinian_draft>';
 
-/** 计算流式推送期间可安全展示给用户的前缀文本，隐藏末尾草案标记及未闭合片段 */
+/** 计算流式推送期间可安全展示给用户的前缀文本，隐藏思考块、末尾草案标记及未闭合片段 */
 export function visibleReplyPrefix(raw: string): string {
-  const trimmedLeft = raw.trimStart();
+  const visible = stripThinkTagsStreaming(raw);
+  const trimmedLeft = visible.trimStart();
   if (!trimmedLeft) return '';
   // 若偶发模型按旧 JSON 顶层包壳，暂缓至结束解析出 cleanReply 再展示
   if (trimmedLeft.startsWith('{')) return '';
 
-  const lower = raw.toLowerCase();
+  const lower = visible.toLowerCase();
   const tagIdx = lower.indexOf(DRAFT_OPEN_TAG);
   if (tagIdx >= 0) {
-    return raw.slice(0, tagIdx).trimEnd();
+    return visible.slice(0, tagIdx).trimEnd();
   }
 
   // 检查末尾是否正在吐出半截 <shinian_draft> 标签前缀
-  const tailStart = Math.max(0, raw.length - DRAFT_OPEN_TAG.length);
-  const lastLt = raw.lastIndexOf('<');
+  const tailStart = Math.max(0, visible.length - DRAFT_OPEN_TAG.length);
+  const lastLt = visible.lastIndexOf('<');
   if (lastLt >= tailStart) {
-    const tailLower = raw.slice(lastLt).toLowerCase();
+    const tailLower = visible.slice(lastLt).toLowerCase();
     if (DRAFT_OPEN_TAG.startsWith(tailLower)) {
-      return raw.slice(0, lastLt).trimEnd();
+      return visible.slice(0, lastLt).trimEnd();
     }
   }
-  return raw;
+  return visible;
 }
 
 function buildAssistUserPrompt(input: {

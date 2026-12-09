@@ -80,7 +80,8 @@
     "test:diary": "node --import tsx --test tests/diary001/*.test.ts",
     "test:stage4": "node --import tsx --test tests/stage4/*.test.ts",
     "test:search:fts": "node --import tsx --test tests/search001/*.test.ts",
-    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts"
+    "test:companion:v2": "node --import tsx --test tests/companion002/*.test.ts",
+    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts && npm run test:companion:v2"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.90",

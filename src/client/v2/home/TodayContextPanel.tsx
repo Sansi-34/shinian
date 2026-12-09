@@ -6,11 +6,19 @@
  *  - 提供继续之前的探索（真实主题）、最近实践与经验、今日成长记录入口；
  *  - 不强制推荐下一步行动，不引入打分/打卡指标。
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api';
-import type { ExperienceListItem, RecentAttempt, Topic } from '../../types';
-import { OUTCOME_LABEL } from '../../types';
+import {
+  OUTCOME_LABEL,
+  TIME_BUCKET_LABEL,
+  type ExperienceListItem,
+  type RecentAttempt,
+  type TimeBucket,
+  type TodayOverview,
+  type TodayTodoItem,
+  type Topic,
+} from '../../types';
 import { todayDateKey, useDisplayTimezone } from '../../scheduleTime';
 import { dayLabel } from '../format';
 import type { MemorySettingConfirmationState } from '../preferences';
@@ -36,8 +44,12 @@ export interface TodayContextPanelProps {
   activeTopicName: string | null;
   selectedResourceCount: number;
   turnCount: number;
+  todayRefreshKey?: number;
+  onTodayOverviewChange?: (overview: TodayOverview) => void;
   onSwitchToDirectCapture: () => void;
 }
+
+const BUCKET_ORDER: readonly TimeBucket[] = ['morning', 'afternoon', 'evening', 'later'];
 
 export default function TodayContextPanel({
   aiConfigured,
@@ -56,6 +68,8 @@ export default function TodayContextPanel({
   activeTopicName,
   selectedResourceCount,
   turnCount,
+  todayRefreshKey = 0,
+  onTodayOverviewChange,
   onSwitchToDirectCapture,
 }: TodayContextPanelProps) {
   const [tz] = useDisplayTimezone();
@@ -63,29 +77,140 @@ export default function TodayContextPanel({
   const [topics, setTopics] = useState<Topic[]>([]);
   const [attempts, setAttempts] = useState<RecentAttempt[]>([]);
   const [experiences, setExperiences] = useState<ExperienceListItem[]>([]);
+  const [todayOverview, setTodayOverview] = useState<TodayOverview | null>(null);
+  const [completingTodoId, setCompletingTodoId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    void Promise.all([
+  const loadPanelData = useCallback(async () => {
+    const [ov, tRes, aRes, eRes] = await Promise.all([
+      api.getTodayOverview(tz).catch(() => null),
       api.listTopics({ limit: 4, archived: 'exclude' }).catch(() => ({ topics: [] })),
       api.listRecentAttempts(4).catch(() => ({ attempts: [] })),
       api.listExperiences({ archived: 'exclude', limit: 3 }).catch(() => ({ experiences: [] })),
-    ]).then(([tRes, aRes, eRes]) => {
+    ]);
+    if (ov) {
+      setTodayOverview(ov);
+      onTodayOverviewChange?.(ov);
+    }
+    setTopics(tRes.topics ?? []);
+    setAttempts(aRes.attempts ?? []);
+    setExperiences(eRes.experiences ?? []);
+  }, [tz, onTodayOverviewChange]);
+
+  useEffect(() => {
+    let alive = true;
+    void loadPanelData().catch(() => {
       if (!alive) return;
-      setTopics(tRes.topics ?? []);
-      setAttempts(aRes.attempts ?? []);
-      setExperiences(eRes.experiences ?? []);
     });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [loadPanelData, todayRefreshKey]);
+
+  async function handleCompleteTodo(todo: TodayTodoItem) {
+    if (completingTodoId) return;
+    setCompletingTodoId(todo.id);
+    try {
+      const detail = await api.getAttempt(todo.id);
+      await api.updateAttempt(todo.id, {
+        state: 'done',
+        revision: detail.attempt.revision,
+        futureScheduleAction: 'keep',
+      });
+      await loadPanelData();
+    } catch {
+      /* 失败时保持原状态，避免静默误报 */
+    } finally {
+      setCompletingTodoId(null);
+    }
+  }
 
   const offlineLocked = workspace.offlineOnly || appMeta?.offlineOnly === true;
   const aiReady = !offlineLocked && aiConfigured && aiEnabled;
 
   return (
     <div className={styles.panel}>
+      {/* 0. 今日时段优先级清单与日程（核心高频区） */}
+      <section className={styles.block} data-testid="today-priority-checklist-section">
+        <div className={styles.headRow}>
+          <h3>今日时段清单</h3>
+          <Link to="/schedule" className={styles.link}>
+            日程表 →
+          </Link>
+        </div>
+        {todayOverview && (
+          <div className={styles.todayDateSub}>
+            {todayOverview.dateKey} {todayOverview.weekday} · 当前{TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}
+            {todayOverview.counts.todos > 0 ? ` · 待推进 ${todayOverview.counts.todos} 项` : ''}
+          </div>
+        )}
+
+        {todayOverview && todayOverview.schedules.length > 0 && (
+          <div className={styles.schedList}>
+            {todayOverview.schedules.slice(0, 5).map((s) => (
+              <div key={s.id} className={styles.schedItem}>
+                <span className={styles.schedTime}>
+                  {s.startTime}-{s.endTime}
+                </span>
+                <span>{s.title}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!todayOverview || todayOverview.todos.length === 0 ? (
+          <p className={styles.note}>
+            今天还没有排优先级清单。和 AI 聊完后点「提炼今日时段规划」，即可一键加入这里。
+          </p>
+        ) : (
+          BUCKET_ORDER.map((bucket) => {
+            const list = todayOverview.buckets[bucket] ?? [];
+            if (list.length === 0) return null;
+            return (
+              <div key={bucket} className={styles.bucketSection}>
+                <div className={styles.bucketTitle}>
+                  <span>{TIME_BUCKET_LABEL[bucket]}</span>
+                  <span>{list.length}</span>
+                </div>
+                {list.slice(0, 5).map((todo) => (
+                  <div key={todo.id} className={styles.todoRow}>
+                    <input
+                      type="checkbox"
+                      className={styles.todoCheck}
+                      disabled={completingTodoId === todo.id}
+                      onChange={() => void handleCompleteTodo(todo)}
+                      aria-label={`标记完成：${todo.cleanTitle}`}
+                    />
+                    <div className={styles.todoMain}>
+                      <div className={styles.todoTitleLine}>
+                        <span
+                          className={`${styles.prioTag} ${
+                            todo.priority === 'P0'
+                              ? styles.prioP0
+                              : todo.priority === 'P1'
+                                ? styles.prioP1
+                                : styles.prioP2
+                          }`}
+                        >
+                          {todo.priority}
+                        </span>
+                        <Link to={withReturnTo(`/attempt/${todo.id}`, '/')} className={styles.todoLink}>
+                          {todo.cleanTitle}
+                        </Link>
+                      </div>
+                      {todo.scheduledStartTime && (
+                        <span className={styles.itemMeta}>
+                          日历 {todo.scheduledStartTime}–{todo.scheduledEndTime}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })
+        )}
+      </section>
+
       {/* 1. AI 与本地状态（绝不模拟 AI） */}
       <section className={styles.block}>
         <div className={styles.headRow}>
