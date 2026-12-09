@@ -34,23 +34,23 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: "npm"
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies (use bundled N-API prebuilds, skip unused postinstall scripts)
+        run: npm ci --ignore-scripts
 
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
@@ -76,18 +76,21 @@ jobs:
       NODE_ENV: test
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: "npm"
 
-      - name: Install dependencies
-        run: npm ci
+      # better-sqlite3@13.1.1 自带全平台 N-API prebuilds/win32-x64.node，@esbuild/@rollup 已锁定平台包，
+      # 且本门禁不启动 Electron 可执行体；使用 --ignore-scripts 避免 npm 因 binding.gyp 触发老版
+      # @electron/node-gyp 在 Windows Server 2025 (VS 18) 上无效重编 C++，同时提速并强化供应链安全。
+      - name: Install dependencies (use bundled N-API prebuilds)
+        run: npm ci --ignore-scripts
 
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
