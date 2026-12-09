@@ -53,6 +53,8 @@ const outboundMod = await import('../../src/server/outboundGuard.ts');
 const todayMod = await import('../../src/server/todaySnapshotService.ts');
 const dailyMod = await import('../../src/server/dailyPlannerService.ts');
 const scheduleMod = await import('../../src/server/scheduleService.ts');
+const workspaceAiMod = await import('../../src/server/workspaceAi.ts');
+const planServiceMod = await import('../../src/server/planService.ts');
 
 const { sqlite, defaultTenant, runWithTenant, closeAllDatabases } = dbMod;
 const withDb = <T>(fn: () => T): T => runWithTenant(defaultTenant, fn);
@@ -374,4 +376,68 @@ test('C09 Notion 风格超宽两栏首页与 @ 实时引用前端护栏校验', 
   assert.match(homeSrc, /home-mention-popover/, '首页应包含 @ 实时引用笔记浮层');
   assert.match(homeSrc, /home-today-drawer-toggle/, '首页应包含右上角今日清单抽屉开关');
   assert.match(homeSrc, /proposeDailyPlanForTurn/, '首页应接入聊完一键提炼今日时段规划闭环');
+});
+
+test('C10 生成规划方案 AI 输出宽容归一化（多余字段/null/中文ID/字符串耗时/环依赖全免疫 + 无步骤仍 fail-closed）', () => {
+  // 1) 模拟 GLM/DeepSeek 常见“不规矩”但语义完整的规划输出（allowClarify=true 却忘了包 kind:"plan"）
+  const messy = {
+    title: '  一周完成 Hob 外脑接入  ',
+    objective: '让 Hob 能安全读写拾念笔记',
+    analysis: null,
+    priority: 'P0', // 多余字段
+    resources: [
+      { title: 'MCP 规范', url: 'https://modelcontextprotocol.io' },
+      '本地脚本 scripts/shinian-mcp-stdio.mjs',
+    ],
+    steps: [
+      {
+        id: '步骤 1',
+        title: '在拾念设置页创建 Token',
+        description: null,
+        estimatedMinutes: '15分钟',
+        dependsOn: ['不存在的步骤'],
+        extraField: true,
+      },
+      {
+        id: 2,
+        title: '把配置写入 Hob 并联调',
+        detail: '验证创建和修改笔记',
+        duration: '1.5小时',
+        dependsOn: '步骤 1',
+      },
+      {
+        id: 'step_3',
+        title: '验证环依赖被安全破除',
+        dependsOn: ['2', 'step_3'],
+        estimatedMinutes: 0, // <=0 应被自动忽略而非炸校验
+      },
+    ],
+  };
+
+  const normalizedWrap = workspaceAiMod.normalizeAiPlanDraftPayload(messy, true, '帮我做接入计划') as {
+    kind: string;
+    plan: unknown;
+  };
+  assert.equal(normalizedWrap.kind, 'plan');
+  const validated = planServiceMod.planContent.parse(normalizedWrap.plan);
+  assert.equal(validated.title, '一周完成 Hob 外脑接入');
+  assert.equal(validated.goal, '让 Hob 能安全读写拾念笔记');
+  assert.equal(validated.steps.length, 3);
+  assert.equal(validated.steps[0]?.estimatedMinutes, 15);
+  assert.equal(validated.steps[1]?.estimatedMinutes, 90);
+  assert.deepEqual(validated.steps[1]?.dependsOn, [validated.steps[0]!.id]);
+  assert.equal(validated.steps[2]?.estimatedMinutes, undefined);
+  assert.equal(validated.resources?.length, 2);
+
+  // 2) clarify 反问漏写 kind 字段也自动兼容
+  const clarifyNormalized = workspaceAiMod.normalizeAiPlanDraftPayload(
+    { questions: ['你每天预计投入多少分钟？', ''] },
+    true,
+  ) as { kind: string; questions: string[] };
+  assert.equal(clarifyNormalized.kind, 'clarify');
+  assert.deepEqual(clarifyNormalized.questions, ['你每天预计投入多少分钟？']);
+
+  // 3) 完全没有步骤的垃圾对象绝不凭空编造，必须 fail-closed 被 Zod 拒绝
+  const invalidNormalized = workspaceAiMod.normalizeAiPlanDraftPayload({ title: '空壳', steps: [] }, false);
+  assert.throws(() => planServiceMod.planContent.parse(invalidNormalized));
 });

@@ -265,7 +265,7 @@ export default function AgentMcpSection() {
               command: 'node',
               args: ['scripts/shinian-mcp-stdio.mjs'],
               env: {
-                SHINIAN_MCP_URL: mcpHttpUrl,
+                SHINIAN_MCP_URL: 'auto',
                 SHINIAN_AGENT_TOKEN: sampleToken,
               },
             },

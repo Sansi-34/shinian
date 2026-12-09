@@ -38,6 +38,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -228,6 +229,35 @@ let vaultSession: ActiveVaultSession | null = null;
 
 let core: CoreHandle | null = null;
 let corePort: number | null = null;
+
+/**
+ * AGENT-MCP-001：向用户主目录写入非敏感本地回环端口发现文件（绝不含任何 Token 或密钥），
+ * 供 `scripts/shinian-mcp-stdio.mjs`（如 Hob / Muse 等本机 Personal Agent）在桌面版重启换端口后
+ * 自动无感重连。退出或停机时自动清理。
+ */
+const MCP_DISCOVERY_FILE = path.join(os.homedir(), '.shinian-mcp-endpoint.json');
+
+function syncLocalMcpDiscovery(port: number | null): void {
+  try {
+    if (port === null) {
+      if (fs.existsSync(MCP_DISCOVERY_FILE)) {
+        fs.unlinkSync(MCP_DISCOVERY_FILE);
+      }
+      return;
+    }
+    const payload = {
+      mcpUrl: `http://127.0.0.1:${port}/mcp`,
+      restBaseUrl: `http://127.0.0.1:${port}/api/agent/v1`,
+      openApiUrl: `http://127.0.0.1:${port}/api/agent/v1/openapi.json`,
+      port,
+      pid: process.pid,
+      updatedAt: Date.now(),
+    };
+    fs.writeFileSync(MCP_DISCOVERY_FILE, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  } catch {
+    /* 端口发现文件仅作便利功能，写失败绝不阻塞桌面运行 */
+  }
+}
 
 /** 桌面令牌：只在内存，只注入主窗口会话的请求头。绝不打日志、绝不落盘。 */
 let desktopToken: string | null = null;
@@ -1403,6 +1433,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
         if (corePort === ready.port) return;
         logLine('warn', `Core ready 端口变化：${String(corePort)} → ${ready.port}，重绑令牌并重载窗口`);
         corePort = ready.port;
+        syncLocalMcpDiscovery(ready.port);
         const window = mainWindow;
         if (window !== null && !window.isDestroyed()) {
           bindDesktopTokenToWebContents(window);
@@ -1459,6 +1490,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
   try {
     const ready = await handle.waitForReady();
     corePort = ready.port;
+    syncLocalMcpDiscovery(ready.port);
     coreExitStatus = { ...EMPTY_CORE_EXIT_STATUS };
     logLine('info', `Core 已就绪：port=${ready.port} instanceId=${ready.instanceId}`);
     return ready.port;
@@ -1488,6 +1520,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
     if (result.confirmed) {
       core = null;
       corePort = null;
+      syncLocalMcpDiscovery(null);
     } else {
       logLine(
         'error',
@@ -2915,6 +2948,7 @@ async function stopCurrentCoreAndReleaseVault(reason: string): Promise<void> {
     }
     core = null;
     corePort = null;
+    syncLocalMcpDiscovery(null);
     desktopToken = null;
     setCoreLifecycle('stopped');
   }
