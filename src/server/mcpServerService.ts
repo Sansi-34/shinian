@@ -44,6 +44,7 @@ import {
   type AgentScope,
   type AuthenticatedAgentToken,
 } from './agentTokenService';
+import { notifySyncChange } from './syncEngineService';
 
 export class AgentActionError extends Error {
   readonly status: number;
@@ -387,6 +388,7 @@ export function agentCreateNote(
     status: 'ok',
     summary: `新建笔记「${deriveNoteTitle(combined).slice(0, 40)}」`,
   });
+  notifySyncChange();
 
   return {
     note: toNoteItem(created),
@@ -456,6 +458,7 @@ export function agentUpdateNote(
     status: 'ok',
     summary: `更新笔记至 v${updated.revision}「${deriveNoteTitle(content).slice(0, 40)}」`,
   });
+  notifySyncChange();
 
   return { note: toNoteItem(updated) };
 }
@@ -575,6 +578,7 @@ export function agentDeleteNote(
     status: 'ok',
     summary: `永久删除笔记「${summaryTitle}」（联动清理 ${attemptIds.length} 条实践）`,
   });
+  notifySyncChange();
 
   return {
     deleted: true,
@@ -657,8 +661,8 @@ export function agentListDiaries(
   const query = diaries.diaryListQuery.parse({
     ...(input.from ? { from: input.from } : {}),
     ...(input.to ? { to: input.to } : {}),
-    limit: clampInt(input.limit, 14, 1, 50),
-    offset: clampInt(input.offset, 0, 0, 1000),
+    limit: String(clampInt(input.limit, 14, 1, 50)),
+    offset: String(clampInt(input.offset, 0, 0, 1000)),
   });
   const res = diaries.listDiaries(query);
   recordAgentAudit({

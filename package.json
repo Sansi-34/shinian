@@ -82,7 +82,8 @@
     "test:search:fts": "node --import tsx --test tests/search001/*.test.ts",
     "test:companion:v2": "node --import tsx --test tests/companion002/*.test.ts",
     "test:agent:mcp": "node --import tsx --test tests/agent001/*.test.ts",
-    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts && npm run test:companion:v2 && npm run test:agent:mcp"
+    "test:sync": "node --import tsx --test tests/sync001/*.test.ts",
+    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts && npm run test:companion:v2 && npm run test:agent:mcp && npm run test:sync"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.90",

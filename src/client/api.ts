@@ -174,6 +174,9 @@ import type {
   AgentTokensOverviewResponse,
   CreateAgentTokenResponse,
   AgentAuditLogItem,
+  SyncRemoteConfigView,
+  SyncTestResult,
+  SyncRunSummary,
 } from './types';
 
 const API_BASE = '/api';
@@ -3619,6 +3622,52 @@ export const api = {
 
   async getAgentAuditLogs(limit = 40): Promise<{ items: AgentAuditLogItem[] }> {
     return request<{ items: AgentAuditLogItem[] }>(`/settings/agent-audit?limit=${limit}`);
+  },
+
+  // ---- SYNC-ENGINE-001：多端联网双向增量同步 ----
+
+  async getSyncSettings(): Promise<SyncRemoteConfigView> {
+    return request<SyncRemoteConfigView>('/settings/sync');
+  },
+
+  async updateSyncSettings(patch: {
+    enabled?: boolean;
+    serverUrl?: string | null;
+    token?: string | null;
+    clearToken?: boolean;
+    allowLocal?: boolean;
+    deviceName?: string;
+    autoSyncIntervalSec?: number;
+    resetCursors?: boolean;
+  }): Promise<SyncRemoteConfigView> {
+    return request<SyncRemoteConfigView>('/settings/sync', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async testSyncConnection(): Promise<SyncTestResult> {
+    return request<SyncTestResult>('/settings/sync/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async runSyncNow(): Promise<{ summary: SyncRunSummary; status: SyncRemoteConfigView }> {
+    return request<{ summary: SyncRunSummary; status: SyncRemoteConfigView }>('/settings/sync/now', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async resolveSyncConflict(id: string): Promise<{ ok: true; status: SyncRemoteConfigView }> {
+    return request<{ ok: true; status: SyncRemoteConfigView }>(
+      `/settings/sync/conflicts/${encodeURIComponent(id)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
   },
 };
 

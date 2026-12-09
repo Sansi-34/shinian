@@ -65,6 +65,8 @@ import {
   type AuthenticatedAgentToken,
 } from './agentTokenService';
 import { registerMcpServerRoutes } from './mcpServerRoutes';
+import { registerSyncRoutes } from './syncRoutes';
+import { startSyncScheduler, stopSyncScheduler } from './syncEngineService';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
 const ATTEMPT_STEP_MAX = 500;
@@ -1633,6 +1635,9 @@ runWithTenant(defaultTenant, () => {
 
   // AGENT-MCP-001：内置 MCP Server、Personal Agent REST API 与 Token 权限管理
   registerMcpServerRoutes(fastify);
+
+  // SYNC-ENGINE-001：多端双向增量同步协议与云端同步设置路由
+  registerSyncRoutes(fastify);
 });
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------
@@ -1783,6 +1788,8 @@ export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
     const address = app.server.address();
     actualPort =
       typeof address === 'object' && address !== null ? address.port : requestedPort;
+    // SYNC-ENGINE-001：开启轻量后台同步调度器（仅在用户配置并启用云端同步时发请求，停机自动释放）
+    startSyncScheduler();
   } catch (error) {
     if (app !== null) {
       try {
@@ -1817,6 +1824,7 @@ export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
       }
       closed = true;
       let fastifyError: unknown = null;
+      stopSyncScheduler();
       // 停机前在租户上下文内安全中止所有在途对话生成并把已生成内容落库为 interrupted
       try {
         runWithTenant(defaultTenant, () => cancelAllTurns());

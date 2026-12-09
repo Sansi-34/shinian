@@ -1,0 +1,47 @@
+{
+  "name": "拾念 SHINIAN · AI 个人成长与知识外脑",
+  "short_name": "拾念",
+  "description": "Local-first AI 个人成长系统：念头、实践、经验、成长日记与 Personal Agent 同步外脑",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#19191b",
+  "theme_color": "#19191b",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "首页对话与今日清单",
+      "short_name": "首页",
+      "url": "/"
+    },
+    {
+      "name": "成长日记",
+      "short_name": "日记",
+      "url": "/diary"
+    },
+    {
+      "name": "多端同步设置",
+      "short_name": "同步",
+      "url": "/settings?section=sync"
+    }
+  ]
+}

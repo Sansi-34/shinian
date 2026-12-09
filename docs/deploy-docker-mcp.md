@@ -160,3 +160,18 @@ curl -X POST "https://shinian.yourdomain.com/api/agent/v1/notes/<noteId>/archive
 curl -X DELETE "https://shinian.yourdomain.com/api/agent/v1/notes/<noteId>?confirm=true" \
   -H "Authorization: Bearer shn_你的令牌"
 ```
+
+---
+
+## 四、多端联网同步（桌面版 ↔ 云端 ↔ iPhone / Android PWA / 微信小程序）
+
+1. **桌面版绑定云端双向同步**：
+   - 在云端拾念「设置 → 联网与 Agent 接入」签发一个包含 `read + write` 的 Token（例如命名为 `Windows 桌面同步`）；
+   - 打开本机 Windows/macOS 拾念桌面版 → 进入 **「设置 → 多端同步」** → 填入云端服务器地址（如 `https://shinian.yourdomain.com`）与该 Token；
+   - 点击 **「测试云端连接」** → **「立即双向同步」**，并按需开启 **「自动同步」**；
+   - 同步覆盖 8 大核心表（文章/念头、经验笔记、主题、主题关联、实践待办、日程块、成长日记、长期记忆），不同步 API Key 与登录会话；若双端离线同时修改了同一篇文章，系统保留云端最新版并将本机修改另存为 `[同步冲突副本]` 独立文章，零字丢失。
+2. **iPhone / Android 移动端（PWA 零上架即用）**：
+   - 用手机 Safari / Chrome 打开 `https://shinian.yourdomain.com` 并登录 → 点击浏览器菜单 **「添加到主屏幕」**，即可作为独立全屏 App 随时随地读写笔记与今日清单。
+3. **微信小程序 / 未来原生 App**：
+   - 直接复用同一台云端服务器的 `/api/agent/v1/*` 与 `/api/agent/v1/sync/*`（`status` / `pull` / `push` / `events` SSE）接口，任意一端写入都会通过 `sync_changelog` 自动同步到你的桌面版。
+

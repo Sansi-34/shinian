@@ -4550,5 +4550,64 @@ export type AgentAuditLogItem = {
   createdAt: number;
 };
 
+/* ============================================================================
+ *  SYNC-ENGINE-001：多端联网双向增量同步类型
+ * ========================================================================== */
+
+export type SyncConflictRecord = {
+  id: string;
+  entityType: string;
+  entityId: string;
+  conflictCopyId: string | null;
+  localRevision: number | null;
+  remoteRevision: number | null;
+  summary: string;
+  resolved: boolean;
+  createdAt: number;
+  resolvedAt: number | null;
+};
+
+export type SyncRemoteConfigView = {
+  enabled: boolean;
+  serverUrl: string | null;
+  hasToken: boolean;
+  allowLocal: boolean;
+  deviceId: string;
+  deviceName: string;
+  lastPulledSeq: number;
+  lastPushedSeq: number;
+  localLatestSeq: number;
+  pendingPushCount: number;
+  autoSyncIntervalSec: number;
+  lastSyncAt: number | null;
+  lastSyncStatus: string;
+  lastSyncMessage: string | null;
+  lastPullCount: number;
+  lastPushCount: number;
+  unresolvedConflicts: SyncConflictRecord[];
+};
+
+export type SyncTestResult = {
+  ok: boolean;
+  serverUrl?: string;
+  protocolVersion?: string;
+  latestSeq?: number;
+  counts?: Record<string, number>;
+  elapsedMs: number;
+  error?: string;
+};
+
+export type SyncRunSummary = {
+  ok: boolean;
+  pulled: number;
+  pushed: number;
+  conflicts: number;
+  lastPulledSeq: number;
+  lastPushedSeq: number;
+  elapsedMs: number;
+  message: string;
+};
+
+
 
 

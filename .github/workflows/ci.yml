@@ -110,5 +110,8 @@ jobs:
       - name: Run Web Access & MCP Server suite
         run: npm run test:agent:mcp
 
+      - name: Run Multi-Device Sync Engine suite
+        run: npm run test:sync
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate

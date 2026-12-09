@@ -176,7 +176,7 @@ export function registerMcpServerRoutes(app: FastifyInstance): void {
     if (!token) return;
     reply.header('Cache-Control', 'no-store');
     const controller = new AbortController();
-    req.raw.once('close', () => {
+    reply.raw.once('close', () => {
       if (!reply.raw.writableEnded) controller.abort();
     });
     const out = await handleMcpJsonRpc(req.body, token, controller.signal);

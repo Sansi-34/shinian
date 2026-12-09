@@ -33,6 +33,7 @@ import { useV2Theme } from './theme';
 import ToolsMcpSettingsSection from './companion/ToolsMcpSettingsSection';
 import BackupRecoverySection from './settings/BackupRecoverySection';
 import AgentMcpSection from './settings/AgentMcpSection';
+import SyncSettingsSection from './settings/SyncSettingsSection';
 import V2Shell from './V2Shell';
 import Button from './ui/Button';
 import Pill from './ui/Pill';
@@ -44,6 +45,7 @@ type SectionKey =
   | 'appearance'
   | 'ai'
   | 'agent'
+  | 'sync'
   | 'memory'
   | 'privacy'
   | 'graph'
@@ -56,6 +58,7 @@ const SECTIONS: Array<{ key: SectionKey; label: string }> = [
   { key: 'appearance', label: '外观' },
   { key: 'ai', label: 'AI 模型' },
   { key: 'agent', label: '联网与 Agent 接入' },
+  { key: 'sync', label: '多端同步' },
   { key: 'memory', label: '长期记忆' },
   { key: 'privacy', label: '隐私与数据授权' },
   { key: 'graph', label: '知识网络' },
@@ -1339,6 +1342,9 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
 
         {/* 3.5 联网搜索与 Personal Agent / MCP 接入 */}
         {activeSection === 'agent' && <AgentMcpSection />}
+
+        {/* 3.6 多端联网双向同步（桌面 ↔ 云端 / 移动端 PWA / 小程序） */}
+        {activeSection === 'sync' && <SyncSettingsSection />}
 
         {/* 8. 备份与恢复 */}
         {activeSection === 'backup' && <BackupRecoverySection />}
