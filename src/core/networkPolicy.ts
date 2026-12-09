@@ -68,14 +68,14 @@ export interface NetworkGrants {
 }
 
 /**
- * 默认授权：允许 L1（用户自配本机模型）与 L2（用户主动配置的远程 BYOK 模型）；
- * L3（联网研究/第三方 MCP）默认关闭，需显式开启。
- * 未配置模型时不会发起任何外部请求；若显式开启 `offlineOnly`，则自动收紧到 L1。
+ * 默认授权：非严格离线（offlineOnly=false）时默认放行 L1（本机模型）、L2（远程 BYOK 模型）
+ * 与 L3（联网搜索/网页读取/外部研究），用户可随时在设置页一键关闭 L3 联网。
+ * 未触发对应功能时不会发起任何外部请求；若显式开启 `offlineOnly`，则自动收紧到 L1。
  */
 export const DEFAULT_NETWORK_GRANTS: NetworkGrants = Object.freeze({
   allowLocalModel: true,
   allowRemoteModel: true,
-  allowResearch: false,
+  allowResearch: true,
 });
 
 let grants: NetworkGrants = DEFAULT_NETWORK_GRANTS;

@@ -62,6 +62,7 @@ export const retryTurnInput = z.strictObject({
   messageId: z.string().trim().min(1).max(200).optional(),
   useMemory: z.boolean().optional(),
   useMcp: z.boolean().optional(),
+  useWeb: z.boolean().optional(),
   partnerMode: z.enum(['auto', 'tutor', 'practice', 'thinking', 'free']).optional(),
   resolveHistory: z.boolean().optional(),
   topicId: z.string().trim().max(200).optional(),

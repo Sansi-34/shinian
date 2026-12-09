@@ -3755,6 +3755,8 @@ export type CompanionChatInput = {
   refs?: string[];
   useMemory?: boolean;
   useMcp?: boolean;
+  /** WEB-ACCESS-001：本轮显式启用实时联网搜索或网页正文读取（需 L3 联网策略开启）。 */
+  useWeb?: boolean;
   /** DESKTOP-003A：服务端按会话 id 取短期上下文（不再采信客户端拼的历史）。 */
   conversationId?: string;
   /** DESKTOP-003C：用户可主动指定或纠正伙伴模式。 */
@@ -4064,6 +4066,8 @@ export type RetryConversationTurnInput = {
   messageId?: string;
   useMemory?: boolean;
   useMcp?: boolean;
+  /** WEB-ACCESS-001：本轮显式启用实时联网搜索或网页正文读取（需 L3 联网策略开启）。 */
+  useWeb?: boolean;
   partnerMode?: PartnerMode;
   resolveHistory?: boolean;
   topicId?: string;
@@ -4467,5 +4471,84 @@ export type CommitDailyPlanResult = {
   skippedSchedules: Array<{ title: string; reason: string }>;
   replayed?: boolean;
 };
+
+/* ============================================================================
+ *  WEB-ACCESS-001 & AGENT-MCP-001：联网策略、Personal Agent Token 与审计类型
+ * ========================================================================== */
+
+export type NetworkSettingsView = {
+  webAccessEnabled: boolean;
+  effectiveAllowed: boolean;
+  offlineOnly: boolean;
+  runtimeMode: 'web' | 'desktop';
+  maxLevel: number;
+  customSearchUrl: string | null;
+  hasCustomSearchKey: boolean;
+  defaultEngine: 'custom' | 'builtin_public';
+  reason: string;
+};
+
+export type NetworkSearchTestResponse = {
+  ok: boolean;
+  engine?: string;
+  elapsedMs?: number;
+  items?: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    engine: string;
+  }>;
+  note?: string;
+  error?: string;
+};
+
+export type AgentScope = 'read' | 'write' | 'delete';
+
+export type AgentTokenItem = {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: AgentScope[];
+  enabled: boolean;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+};
+
+export type AgentTokensOverviewResponse = {
+  tokens: AgentTokenItem[];
+  endpoints: {
+    origin: string;
+    mcpHttpUrl: string;
+    restBaseUrl: string;
+    openApiUrl: string;
+  };
+  availableTools: Array<{
+    name: string;
+    scope: AgentScope;
+    description: string;
+  }>;
+};
+
+export type CreateAgentTokenResponse = {
+  token: AgentTokenItem;
+  secretToken: string;
+};
+
+export type AgentAuditLogItem = {
+  id: string;
+  tokenId: string | null;
+  tokenName: string | null;
+  transport: 'mcp_http' | 'rest_api';
+  action: string;
+  targetRef: string | null;
+  scopeRequired: AgentScope;
+  status: 'ok' | 'denied' | 'error';
+  summary: string | null;
+  createdAt: number;
+};
+
 
 

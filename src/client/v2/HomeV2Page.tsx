@@ -395,9 +395,51 @@ export default function HomeV2Page() {
   const [mcpToolsEnabled] = useMcpToolsEnabled();
   const [serverMcpExecutionEnabled, setServerMcpExecutionEnabled] = useState(false);
   const [useMemoryForTurn, setUseMemoryForTurn] = useState(true);
+  const [webAccessAllowed, setWebAccessAllowed] = useState(!offlineLocked);
+  const [useWebForTurn, setUseWebForTurn] = useState(false);
+  const [webToggleBusy, setWebToggleBusy] = useState(false);
   const [allowHistoryRetrieval, setAllowHistoryRetrieval] = useState(true);
   const [inflightRevocationNote, setInflightRevocationNote] = useState<string | null>(null);
   const effectiveUseMemory = longTermMemoryEnabled && useMemoryForTurn;
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getNetworkSettings()
+      .then((view) => {
+        if (alive) setWebAccessAllowed(view.effectiveAllowed);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function handleToggleWebForTurn() {
+    if (offlineLocked || webToggleBusy) return;
+    if (useWebForTurn) {
+      setUseWebForTurn(false);
+      return;
+    }
+    if (!webAccessAllowed) {
+      setWebToggleBusy(true);
+      try {
+        const updated = await api.updateNetworkSettings({ webAccessEnabled: true });
+        setWebAccessAllowed(updated.effectiveAllowed);
+        if (updated.effectiveAllowed) {
+          setUseWebForTurn(true);
+        }
+      } catch {
+        /* ignore */
+      } finally {
+        setWebToggleBusy(false);
+      }
+      return;
+    }
+    setUseWebForTurn(true);
+  }
 
   // 真实主题上下文标识（支持从主题页 ?topicId=... 传入或手动切换历史主题）
   const [activeTopicId, setActiveTopicId] = useState<string | null>(() => {
@@ -1663,6 +1705,7 @@ export default function HomeV2Page() {
           refs: explicitRefsForSend,
           useMemory: allowLongTermMemory,
           useMcp: serverMcpExecutionEnabled && mcpToolsEnabled,
+          useWeb: useWebForTurn && webAccessAllowed && !offlineLocked,
           resolveHistory: allowHistoryRetrieval,
           operationId: turnOperationId,
           timezone,
@@ -4950,6 +4993,43 @@ export default function HomeV2Page() {
                 <span className={styles.modeLabelText}>长期记忆：全局关闭</span>
               </Link>
             )
+          )}
+
+          {(mode === 'companion' || mode === 'discuss' || mode === 'plan') && (
+            <button
+              type="button"
+              className={styles.ghostSelectBtn}
+              onClick={() => void handleToggleWebForTurn()}
+              disabled={offlineLocked || webToggleBusy}
+              aria-pressed={useWebForTurn && webAccessAllowed}
+              data-testid="home-web-toggle"
+              style={
+                useWebForTurn && webAccessAllowed
+                  ? {
+                      borderColor: 'var(--accent, #2563eb)',
+                      color: 'var(--accent, #2563eb)',
+                      background: 'var(--accent-soft, rgba(37, 99, 235, 0.08))',
+                    }
+                  : undefined
+              }
+              title={
+                offlineLocked
+                  ? '当前处于严格离线模式（offlineOnly），无法联网搜索'
+                  : useWebForTurn && webAccessAllowed
+                    ? '本轮已开启实时联网搜索与网页正文读取（提问含网址将自动读取正文）；点击关闭'
+                    : '点击为本轮开启实时联网搜索与网页读取（如全局 L3 未开会自动开启）'
+              }
+            >
+              <span className={styles.modeLabelText}>
+                {offlineLocked
+                  ? '联网：离线锁定'
+                  : webToggleBusy
+                    ? '联网：开启中…'
+                    : useWebForTurn && webAccessAllowed
+                      ? '联网：开'
+                      : '联网：关'}
+              </span>
+            </button>
           )}
         </div>
 

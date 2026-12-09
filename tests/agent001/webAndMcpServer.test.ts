@@ -1,0 +1,513 @@
+/**
+ * WEB-ACCESS-001 & AGENT-MCP-001 专项测试套件（A01–A08）：
+ *  - A01 桌面模式默认放行 L3（修复外部探索/重新检索被拦在 L2），关闭开关即时收紧至 L2，offlineOnly 强制压到 L1；
+ *  - A02 网页正文读取 SSRF 防护（拒绝内网/回环 URL）与 URL 提取；
+ *  - A03 Agent Token 签发（SHA-256 哈希存储、无明文落库）、启停、吊销与越权 403 阻断；
+ *  - A04 桌面模式强隔离：`/mcp` 与 `/api/agent/v1/*` 必须走独立 Bearer Token（绝不可借用桌面 Token 绕过），
+ *        Agent Token 亦绝不可越权访问人类主人管理端（`/api/settings/agent-tokens`、`/api/ai/settings`）；
+ *  - A05 内置 MCP Server（POST /mcp JSON-RPC 2.0）完整端到端 CRUD：
+ *        initialize → tools/list → 新建文章 → FTS5 搜索 → 读取 → 乐观锁冲突 → 更新 → 归档 → 今日待办 → 日记 → 物理删除防误删；
+ *  - A06 MCP Resources 读取（today/overview、notes/recent、topics）；
+ *  - A07 Personal Agent REST API（/api/agent/v1/*）与 OpenAPI 3.1 文档校验；
+ *  - A08 审计日志完整落库与 Docker/Stdio 桥接交付物存在性检查。
+ */
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+
+const TEST_ROOT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'shinian-agent-mcp-'));
+const SHINIAN_DIR = path.join(TEST_ROOT, '.shinian');
+const CONTROL_DB = path.join(SHINIAN_DIR, 'control.sqlite');
+const TENANT_DB = path.join(SHINIAN_DIR, 'tenant.sqlite');
+const RESOURCE_DIR = path.join(SHINIAN_DIR, 'attachments');
+const BACKUP_DIR = path.join(SHINIAN_DIR, 'backups');
+const MASTER_KEY_FILE = path.join(TEST_ROOT, 'master.key');
+const DESKTOP_TOKEN = randomBytes(32).toString('hex');
+const MASTER_KEY_BUF = randomBytes(32);
+const MASTER_FINGERPRINT = `mk1:${createHash('sha256').update(MASTER_KEY_BUF).digest('hex')}`;
+
+fs.mkdirSync(RESOURCE_DIR, { recursive: true });
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+fs.writeFileSync(MASTER_KEY_FILE, MASTER_KEY_BUF.toString('hex'), 'utf8');
+fs.writeFileSync(
+  path.join(SHINIAN_DIR, 'vault.json'),
+  JSON.stringify(
+    {
+      vaultId: randomUUID(),
+      formatVersion: 1,
+      schemaVersion: 1,
+      masterKeyFingerprint: MASTER_FINGERPRINT,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      isSyncFolder: false,
+      writtenBy: 'shinian-desktop-test',
+    },
+    null,
+    2,
+  ),
+  'utf8',
+);
+
+process.env.SHINIAN_TEST_MODE = '1';
+process.env.SHINIAN_TEST_ROOT = TEST_ROOT;
+process.env.SHINIAN_CONTROL_DB = CONTROL_DB;
+process.env.SHINIAN_TENANT_DB = TENANT_DB;
+process.env.DATABASE_URL = TENANT_DB;
+process.env.SHINIAN_RESOURCE_DIR = RESOURCE_DIR;
+process.env.SHINIAN_BACKUP_DIR = BACKUP_DIR;
+process.env.SHINIAN_MASTER_KEY_FILE = MASTER_KEY_FILE;
+
+const runtimeState = await import('../../src/core/runtimeState.ts');
+runtimeState.suppressCoreAutostart();
+
+const networkPolicy = await import('../../src/core/networkPolicy.ts');
+const dbMod = await import('../../src/db/db.ts');
+const workspaceSettings = await import('../../src/server/workspaceSettings.ts');
+const webAccess = await import('../../src/server/webAccessService.ts');
+const agentTokens = await import('../../src/server/agentTokenService.ts');
+const serverMod = await import('../../src/server/index.ts');
+
+let core: Awaited<ReturnType<typeof serverMod.createApp>>;
+let baseUrl = '';
+
+const withDb = <T>(fn: () => T): T => dbMod.runWithTenant(dbMod.defaultTenant, fn);
+
+function desktopHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    'X-Shinian-Desktop-Token': DESKTOP_TOKEN,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+}
+
+function bearerHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+}
+
+before(async () => {
+  core = await serverMod.createApp({
+    runtimeMode: 'desktop',
+    desktopToken: DESKTOP_TOKEN,
+    offlineOnly: false,
+    host: '127.0.0.1',
+    port: 0,
+    clientDir: null,
+    database: {
+      controlDbPath: CONTROL_DB,
+      tenantDbPath: TENANT_DB,
+      resourceDir: RESOURCE_DIR,
+      backupDir: BACKUP_DIR,
+      migrationsDir: dbMod.tenantMigrationsDir,
+      controlMigrationsDir: dbMod.controlMigrationsDir,
+      keyProvider: {
+        getMasterKey: () => Buffer.from(MASTER_KEY_BUF),
+      },
+    },
+  });
+  baseUrl = `http://127.0.0.1:${core.port}`;
+});
+
+after(async () => {
+  try {
+    await core?.close();
+  } catch {
+    /* ignore */
+  }
+  runtimeState.setRuntimeMode(null);
+  runtimeState.setOfflineOnly(false);
+  networkPolicy.setNetworkGrants({ allowLocalModel: true, allowRemoteModel: true, allowResearch: true });
+  try {
+    fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+test('A01 桌面模式默认放行 L3（修复重新检索/外部探索 L2 拦阻），关闭开关立即收紧至 L2，offlineOnly 强制 L1', async () => {
+  // 1) 启动默认态：桌面模式非离线应放行 L3（research）
+  const initialRes = await fetch(`${baseUrl}/api/settings/network`, {
+    headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
+  });
+  assert.equal(initialRes.status, 200);
+  const initial = (await initialRes.json()) as {
+    webAccessEnabled: boolean;
+    effectiveAllowed: boolean;
+    maxLevel: number;
+  };
+  assert.equal(initial.webAccessEnabled, true);
+  assert.equal(initial.effectiveAllowed, true);
+  assert.equal(initial.maxLevel, 3);
+
+  const researchAllowed = networkPolicy.authorizeOutbound({
+    url: 'https://api.github.com/search/repositories?q=shinian',
+    capability: 'research',
+  });
+  assert.equal(researchAllowed.allowed, true);
+
+  // 2) 用户通过设置接口关闭 L3：立即收紧至 L2，阻断 research，但保留远程模型 L2
+  const offRes = await fetch(`${baseUrl}/api/settings/network`, {
+    method: 'PATCH',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ webAccessEnabled: false }),
+  });
+  assert.equal(offRes.status, 200);
+  const offView = (await offRes.json()) as { webAccessEnabled: boolean; effectiveAllowed: boolean; maxLevel: number };
+  assert.equal(offView.webAccessEnabled, false);
+  assert.equal(offView.effectiveAllowed, false);
+  assert.equal(offView.maxLevel, 2);
+
+  const researchBlocked = networkPolicy.authorizeOutbound({
+    url: 'https://api.github.com/search/repositories?q=shinian',
+    capability: 'research',
+  });
+  assert.equal(researchBlocked.allowed, false);
+  const remoteModelStillOk = networkPolicy.authorizeOutbound({
+    url: 'https://api.deepseek.com/v1/chat/completions',
+    capability: 'remote-model',
+  });
+  assert.equal(remoteModelStillOk.allowed, true);
+
+  // 3) 重新开启 L3 恢复放行
+  const onRes = await fetch(`${baseUrl}/api/settings/network`, {
+    method: 'PATCH',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ webAccessEnabled: true }),
+  });
+  assert.equal(onRes.status, 200);
+  assert.equal(withDb(() => workspaceSettings.webAccessEnabled()), true);
+  assert.equal(
+    networkPolicy.authorizeOutbound({ url: 'https://www.bing.com/search?q=mcp', capability: 'research' }).allowed,
+    true,
+  );
+
+  // 4) 严格离线（offlineOnly）优先级最高，强压至 L1
+  runtimeState.setOfflineOnly(true);
+  try {
+    const offlineBlocked = networkPolicy.authorizeOutbound({
+      url: 'https://api.github.com/search/repositories?q=test',
+      capability: 'research',
+    });
+    assert.equal(offlineBlocked.allowed, false);
+  } finally {
+    runtimeState.setOfflineOnly(false);
+  }
+});
+
+test('A02 网页正文读取强制 SSRF 防护与 URL 提取', async () => {
+  const urls = webAccess.extractUrlsFromText('请帮我总结 https://example.com/docs/mcp 和 http://127.0.0.1:9999/admin');
+  assert.deepEqual(urls, ['https://example.com/docs/mcp', 'http://127.0.0.1:9999/admin']);
+
+  await assert.rejects(
+    () => webAccess.fetchWebPageText('http://127.0.0.1:9999/secret'),
+    /本机|内网|安全|拒绝|allowed|local/i,
+  );
+  await assert.rejects(
+    () => webAccess.fetchWebPageText('file:///etc/passwd'),
+    /仅支持抓取 http/i,
+  );
+});
+
+test('A03 & A04 Agent Token 哈希存储、双向安全边界隔离与启停吊销', async () => {
+  // 1) 未带 Agent Bearer Token（即使带桌面 Token）访问 /mcp 与 /api/agent/v1/* 必须 401
+  const bypassMcp = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+  });
+  assert.equal(bypassMcp.status, 401);
+
+  const bypassRest = await fetch(`${baseUrl}/api/agent/v1/notes`, {
+    headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
+  });
+  assert.equal(bypassRest.status, 401);
+
+  // 2) 由桌面主人创建只读 Token（read）
+  const createReadRes = await fetch(`${baseUrl}/api/settings/agent-tokens`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ name: 'Muse 只读测试', scopes: ['read'] }),
+  });
+  assert.equal(createReadRes.status, 201);
+  const createdRead = (await createReadRes.json()) as {
+    token: { id: string; tokenPrefix: string; scopes: string[] };
+    secretToken: string;
+  };
+  assert.ok(createdRead.secretToken.startsWith('shn_'));
+  assert.deepEqual(createdRead.token.scopes, ['read']);
+
+  // 验证数据库仅存哈希，绝无明文 Token
+  const rawRow = withDb(() =>
+    dbMod.sqlite
+      .prepare('SELECT token_hash FROM agent_api_tokens WHERE id = ?')
+      .get(createdRead.token.id) as { token_hash: string },
+  );
+  assert.notEqual(rawRow.token_hash, createdRead.secretToken);
+  assert.equal(rawRow.token_hash, agentTokens.hashAgentToken(createdRead.secretToken));
+
+  // 3) Agent Bearer Token 绝不可访问人类管理端（如读取 AI 设置或签发新 Token）
+  const stealTokensRes = await fetch(`${baseUrl}/api/settings/agent-tokens`, {
+    headers: bearerHeaders(createdRead.secretToken),
+  });
+  assert.equal(stealTokensRes.status, 401);
+
+  const stealAiSettingsRes = await fetch(`${baseUrl}/api/ai/settings`, {
+    headers: bearerHeaders(createdRead.secretToken),
+  });
+  assert.equal(stealAiSettingsRes.status, 401);
+
+  // 4) 只读 Token 尝试写文章必须被 403 insufficient_scope 拦截
+  const deniedWrite = await fetch(`${baseUrl}/api/agent/v1/notes`, {
+    method: 'POST',
+    headers: bearerHeaders(createdRead.secretToken),
+    body: JSON.stringify({ content: '越权写入测试' }),
+  });
+  assert.equal(deniedWrite.status, 403);
+
+  // 5) 暂停 Token 后立即 401，吊销后永久失效
+  const pauseRes = await fetch(`${baseUrl}/api/settings/agent-tokens/${createdRead.token.id}`, {
+    method: 'PATCH',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(pauseRes.status, 200);
+
+  const afterPause = await fetch(`${baseUrl}/api/agent/v1/whoami`, {
+    headers: bearerHeaders(createdRead.secretToken),
+  });
+  assert.equal(afterPause.status, 401);
+
+  const revokeRes = await fetch(`${baseUrl}/api/settings/agent-tokens/${createdRead.token.id}/revoke`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({}),
+  });
+  assert.equal(revokeRes.status, 200);
+
+  // 吊销后不可再重新启用
+  const reopenRevoked = await fetch(`${baseUrl}/api/settings/agent-tokens/${createdRead.token.id}`, {
+    method: 'PATCH',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(reopenRevoked.status, 409);
+});
+
+test('A05 & A06 内置 MCP Server（POST /mcp）完整文章增删改查、乐观锁、今日待办、日记与 Resources 闭环', async () => {
+  // 创建全权限 Token（read + write + delete）模拟 Grok Bot / Hob
+  const createRes = await fetch(`${baseUrl}/api/settings/agent-tokens`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ name: 'Hob 全权外脑', scopes: ['read', 'write', 'delete'] }),
+  });
+  assert.equal(createRes.status, 201);
+  const { secretToken } = (await createRes.json()) as { secretToken: string };
+
+  const rpc = async (id: number, method: string, params?: Record<string, unknown>) => {
+    const res = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: bearerHeaders(secretToken),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as {
+      jsonrpc: '2.0';
+      id: number;
+      result?: any;
+      error?: { code: number; message: string };
+    };
+  };
+
+  // 1) initialize
+  const init = await rpc(1, 'initialize', { protocolVersion: '2025-03-26', clientInfo: { name: 'hob', version: '1.0' } });
+  assert.equal(init.result.protocolVersion, '2025-03-26');
+  assert.equal(init.result.serverInfo.name, 'shinian-personal-brain');
+
+  // 2) notifications/initialized 返回 202
+  const notifRes = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: bearerHeaders(secretToken),
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+  });
+  assert.equal(notifRes.status, 202);
+
+  // 3) tools/list 列出全部 14 个工具
+  const list = await rpc(2, 'tools/list');
+  assert.ok(Array.isArray(list.result.tools));
+  assert.equal(list.result.tools.length, 14);
+  assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_create_note'));
+  assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_delete_note' && t.annotations.destructiveHint === true));
+
+  // 4) shinian_create_note 创建文章
+  const createdCall = await rpc(3, 'tools/call', {
+    name: 'shinian_create_note',
+    arguments: {
+      title: 'Personal Agent 外脑联调笔记',
+      content: '测试通过 MCP 写入拾念知识库，关键词：量子番茄钟工作法。',
+    },
+  });
+  assert.equal(createdCall.result.isError, false);
+  const noteId = createdCall.result.structuredContent.note.id as string;
+  assert.ok(noteId.startsWith('cap-'));
+  assert.equal(createdCall.result.structuredContent.note.revision, 1);
+
+  // 5) shinian_search 通过 FTS5 全文搜索精准命中刚创建的文章
+  const searchCall = await rpc(4, 'tools/call', {
+    name: 'shinian_search',
+    arguments: { query: '量子番茄钟' },
+  });
+  assert.equal(searchCall.result.isError, false);
+  assert.ok(searchCall.result.structuredContent.hits.some((h: any) => h.id === noteId));
+
+  // 6) shinian_update_note：错误 expectedRevision 必须冲突拒绝，正确 revision 成功升版
+  const badUpdate = await rpc(5, 'tools/call', {
+    name: 'shinian_update_note',
+    arguments: { id: noteId, content: '冲突写入', expectedRevision: 99 },
+  });
+  assert.equal(badUpdate.result.isError, true);
+
+  const goodUpdate = await rpc(6, 'tools/call', {
+    name: 'shinian_update_note',
+    arguments: { id: noteId, content: '# Personal Agent 外脑联调笔记\n\n已由 Hob 修订为第二版内容。', expectedRevision: 1 },
+  });
+  assert.equal(goodUpdate.result.isError, false);
+  assert.equal(goodUpdate.result.structuredContent.note.revision, 2);
+
+  // 7) shinian_archive_note 归档与恢复
+  const archived = await rpc(7, 'tools/call', {
+    name: 'shinian_archive_note',
+    arguments: { id: noteId, archived: true },
+  });
+  assert.equal(archived.result.structuredContent.note.archived, true);
+
+  const restored = await rpc(8, 'tools/call', {
+    name: 'shinian_archive_note',
+    arguments: { id: noteId, archived: false },
+  });
+  assert.equal(restored.result.structuredContent.note.archived, false);
+
+  // 8) shinian_add_today_todo & shinian_get_today_overview
+  const addTodo = await rpc(9, 'tools/call', {
+    name: 'shinian_add_today_todo',
+    arguments: {
+      title: '测试 Grok Bot 接入拾念 MCP',
+      bucket: 'afternoon',
+      priority: 'P0',
+      estimatedMinutes: 30,
+    },
+  });
+  assert.equal(addTodo.result.isError, false);
+
+  const todayCall = await rpc(10, 'tools/call', {
+    name: 'shinian_get_today_overview',
+    arguments: { timezone: 'Asia/Shanghai' },
+  });
+  assert.equal(todayCall.result.isError, false);
+  assert.ok(todayCall.result.structuredContent.counts.todos >= 1);
+
+  // 9) shinian_upsert_diary 写入日记
+  const diaryCall = await rpc(11, 'tools/call', {
+    name: 'shinian_upsert_diary',
+    arguments: {
+      dateKey: '2026-12-09',
+      bodyMarkdown: '今天打通了拾念的联网与 MCP Server。',
+      confirm: true,
+    },
+  });
+  assert.equal(diaryCall.result.isError, false);
+
+  // 10) resources/list 与 resources/read
+  const resList = await rpc(12, 'resources/list');
+  assert.equal(resList.result.resources.length, 3);
+  const resRead = await rpc(13, 'resources/read', { uri: 'shinian://notes/recent' });
+  assert.ok(resRead.result.contents[0].text.includes(noteId));
+
+  // 11) shinian_delete_note 防误删：confirm=false 必须拒绝；confirm=true 彻底删除且 FTS5 同步清除
+  const unconfirmedDel = await rpc(14, 'tools/call', {
+    name: 'shinian_delete_note',
+    arguments: { id: noteId, confirm: false },
+  });
+  assert.equal(unconfirmedDel.result.isError, true);
+
+  const confirmedDel = await rpc(15, 'tools/call', {
+    name: 'shinian_delete_note',
+    arguments: { id: noteId, confirm: true },
+  });
+  assert.equal(confirmedDel.result.isError, false);
+  assert.equal(confirmedDel.result.structuredContent.deleted, true);
+
+  const afterDelSearch = await rpc(16, 'tools/call', {
+    name: 'shinian_search',
+    arguments: { query: 'Hob 修订为第二版' },
+  });
+  assert.equal(afterDelSearch.result.structuredContent.hits.some((h: any) => h.id === noteId), false);
+});
+
+test('A07 & A08 REST API、OpenAPI 3.1 Schema、审计日志与部署文件完备性', async () => {
+  // 1) OpenAPI 3.1 公开可读
+  const oaRes = await fetch(`${baseUrl}/api/agent/v1/openapi.json`);
+  assert.equal(oaRes.status, 200);
+  const oa = (await oaRes.json()) as { openapi: string; paths: Record<string, unknown> };
+  assert.equal(oa.openapi, '3.1.0');
+  assert.ok(oa.paths['/api/agent/v1/notes']);
+  assert.ok(oa.paths['/api/agent/v1/search']);
+
+  // 2) REST 读写删端到端
+  const tokRes = await fetch(`${baseUrl}/api/settings/agent-tokens`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ name: 'Grok Bot REST', scopes: ['read', 'write', 'delete'] }),
+  });
+  const { secretToken } = (await tokRes.json()) as { secretToken: string };
+
+  const postNote = await fetch(`${baseUrl}/api/agent/v1/notes`, {
+    method: 'POST',
+    headers: bearerHeaders(secretToken),
+    body: JSON.stringify({ title: 'REST 外脑文章', content: '通过 OpenAPI REST 创建成功。' }),
+  });
+  assert.equal(postNote.status, 201);
+  const { note } = (await postNote.json()) as { note: { id: string; revision: number } };
+
+  const getNote = await fetch(`${baseUrl}/api/agent/v1/notes/${note.id}`, {
+    headers: bearerHeaders(secretToken),
+  });
+  assert.equal(getNote.status, 200);
+
+  const delWithoutConfirm = await fetch(`${baseUrl}/api/agent/v1/notes/${note.id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${secretToken}` },
+  });
+  assert.equal(delWithoutConfirm.status, 400);
+
+  const delWithConfirm = await fetch(`${baseUrl}/api/agent/v1/notes/${note.id}?confirm=true`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${secretToken}` },
+  });
+  assert.equal(delWithConfirm.status, 200);
+
+  // 3) 审计日志真实落库并可由人类主人查看
+  const auditRes = await fetch(`${baseUrl}/api/settings/agent-audit?limit=30`, {
+    headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
+  });
+  assert.equal(auditRes.status, 200);
+  const auditData = (await auditRes.json()) as { items: Array<{ action: string; status: string }> };
+  assert.ok(auditData.items.some((a) => a.action === 'shinian_create_note' && a.status === 'ok'));
+  assert.ok(auditData.items.some((a) => a.action === 'shinian_delete_note' && a.status === 'denied'));
+  assert.ok(auditData.items.some((a) => a.action === 'shinian_delete_note' && a.status === 'ok'));
+
+  // 4) Docker 一键部署文件与 Stdio 桥接脚本完备
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'Dockerfile')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docker-compose.yml')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'scripts/shinian-mcp-stdio.mjs')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs/deploy-docker-mcp.md')), true);
+});

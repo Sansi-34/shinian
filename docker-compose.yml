@@ -1,0 +1,32 @@
+services:
+  shinian:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: shinian-brain
+    restart: unless-stopped
+    ports:
+      - "${SHINIAN_PORT:-3000}:3000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      # 必填：Web 登录工作空间主人账号与密码（密码至少 12 位）
+      SHINIAN_OWNER_USERNAME: "${SHINIAN_OWNER_USERNAME:-admin}"
+      SHINIAN_OWNER_PASSWORD: "${SHINIAN_OWNER_PASSWORD:-ChangeMe_Shinian_2026!}"
+      # 必填（公网/域名访问时）：允许访问的域名或服务器 IP，多个用英文逗号分隔
+      # 例如：shinian.yourdomain.com,1.2.3.4
+      SHINIAN_ALLOWED_HOSTS: "${SHINIAN_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      # 若前方挂了 Nginx / Caddy HTTPS 反代，请设为 1
+      SHINIAN_SECURE_COOKIE: "${SHINIAN_SECURE_COOKIE:-0}"
+      # 可选：自定义外部联网搜索引擎（如 Tavily / 自建 SearXNG），留空则使用内置免 Key 公开搜索
+      SHINIAN_WEB_SEARCH_URL: "${SHINIAN_WEB_SEARCH_URL:-}"
+      SHINIAN_WEB_SEARCH_KEY: "${SHINIAN_WEB_SEARCH_KEY:-}"
+      # 数据持久化目录（已映射到 ./shinian-data 宿主机目录）
+      SHINIAN_CONTROL_DB: "/data/control.sqlite"
+      SHINIAN_TENANT_DB: "/data/tenant.sqlite"
+      DATABASE_URL: "/data/tenant.sqlite"
+      SHINIAN_RESOURCE_DIR: "/data/resources"
+      SHINIAN_MASTER_KEY_FILE: "/data/master.key"
+      SHINIAN_BACKUP_DIR: "/data/backups"
+    volumes:
+      - ./shinian-data:/data

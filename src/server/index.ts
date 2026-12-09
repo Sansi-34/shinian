@@ -58,6 +58,13 @@ import {
   type FtsEntityType,
 } from './ftsSearchService';
 import { cancelAllTurns, recoverInterruptedTurns } from './conversationService';
+import { syncNetworkGrantsFromSettings } from './workspaceSettings';
+import {
+  authenticateAgentToken,
+  extractBearerToken,
+  type AuthenticatedAgentToken,
+} from './agentTokenService';
+import { registerMcpServerRoutes } from './mcpServerRoutes';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
 const ATTEMPT_STEP_MAX = 500;
@@ -193,6 +200,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 declare module 'fastify' {
   interface FastifyRequest {
     session: { accountId: string | null };
+    agentToken?: AuthenticatedAgentToken | null;
   }
 }
 
@@ -346,14 +354,48 @@ fastify.setErrorHandler((error, request, reply) => {
 // Host 校验覆盖读写请求；写请求额外拒绝跨站 Origin。
 fastify.addHook('onRequest', async (request, reply) => {
   request.session = { accountId: null };
+  request.agentToken = null;
+  const pathname = request.url.split('?', 1)[0];
+  const isAgentEndpoint =
+    pathname === '/mcp'
+    || pathname === '/api/agent/v1'
+    || pathname.startsWith('/api/agent/v1/');
+  const isAgentOpenApi = pathname === '/api/agent/v1/openapi.json' && request.method === 'GET';
 
   // ---- DESKTOP-001A：桌面模式鉴权分支（Web 模式完全不进入此分支）----
   // 桌面模式下没有 Cookie 登录：每次请求必须带专属 `X-Shinian-Desktop-Token`，
   // 通过后自动绑定本地默认单用户；不依赖任何环境变量密码。
+  // AGENT-MCP-001：外部 Personal Agent 访问 `/mcp` 与 `/api/agent/v1/*` 走独立 Bearer Token 鉴权，
+  // 仍受本机回环 Host 保护且绝不可借用桌面主会话绕过 Token 校验。
   if (config.runtimeMode === 'desktop') {
-    // 1) Host / Origin 必须是回环同源（伪造 Host / Origin → 403）
+    // 1) Host 必须是回环同源（伪造 Host → 403）
     if (!desktopHostAllowed(request.headers.host)) {
       return reply.code(403).send({ error: 'host rejected' });
+    }
+    if (isAgentEndpoint) {
+      reply.header('Cache-Control', 'no-store');
+      if (isAgentOpenApi) return;
+      const bearer = extractBearerToken(request.headers.authorization);
+      if (!bearer) {
+        return reply.code(401).send({
+          error: 'agent_token_required',
+          message: '请携带有效的 Authorization: Bearer shn_... 令牌访问拾念 Agent / MCP 接口。',
+        });
+      }
+      enterTenant(defaultTenant);
+      const agentToken = authenticateAgentToken(bearer);
+      if (!agentToken) {
+        return reply.code(401).send({
+          error: 'invalid_agent_token',
+          message: 'Agent Token 无效、已禁用或已吊销。',
+        });
+      }
+      if (!cachedDesktopAccountId) {
+        cachedDesktopAccountId = ensureDesktopLocalAccount().id;
+      }
+      request.agentToken = agentToken;
+      request.session.accountId = cachedDesktopAccountId;
+      return;
     }
     if (!desktopOriginAllowed(request.headers.origin, request.headers.host)) {
       return reply.code(403).send({ error: 'origin rejected' });
@@ -370,8 +412,7 @@ fastify.addHook('onRequest', async (request, reply) => {
     }
     request.session.accountId = cachedDesktopAccountId;
     enterTenant(defaultTenant);
-    const desktopPath = request.url.split('?', 1)[0];
-    if (desktopPath === '/api' || desktopPath.startsWith('/api/')) {
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
       reply.header('Cache-Control', 'no-store');
     }
     return;
@@ -381,6 +422,31 @@ fastify.addHook('onRequest', async (request, reply) => {
   if (!isAllowedHost(host)) {
     return reply.code(403).send({ error: 'host rejected' });
   }
+
+  // AGENT-MCP-001：Web / Docker 服务器模式的独立 Agent Bearer 通道（无 Cookie，豁免浏览器 Origin/CSRF 拦截）
+  if (isAgentEndpoint) {
+    reply.header('Cache-Control', 'no-store');
+    if (isAgentOpenApi) return;
+    const bearer = extractBearerToken(request.headers.authorization);
+    if (!bearer) {
+      return reply.code(401).send({
+        error: 'agent_token_required',
+        message: '请携带有效的 Authorization: Bearer shn_... 令牌访问拾念 Agent / MCP 接口。',
+      });
+    }
+    enterTenant(defaultTenant);
+    const agentToken = authenticateAgentToken(bearer);
+    if (!agentToken) {
+      return reply.code(401).send({
+        error: 'invalid_agent_token',
+        message: 'Agent Token 无效、已禁用或已吊销。',
+      });
+    }
+    request.agentToken = agentToken;
+    request.session.accountId = getWorkspaceOwner()?.id ?? null;
+    return;
+  }
+
   if (
     request.method !== 'GET' &&
     request.method !== 'HEAD' &&
@@ -393,7 +459,6 @@ fastify.addHook('onRequest', async (request, reply) => {
   request.session.accountId = resolveSession(token);
   // 已认证请求绑定到租户库；P1 只有一个租户库，P2 起按账号解析。
   if (request.session.accountId) enterTenant(defaultTenant);
-  const pathname = request.url.split('?', 1)[0];
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     reply.header('Cache-Control', 'no-store');
     if (pathname !== '/api/session/create' && !request.session.accountId) {
@@ -1565,6 +1630,9 @@ runWithTenant(defaultTenant, () => {
   registerTopicExportRoutes(fastify);
   registerWorkspaceRoutes(fastify);
   registerExperienceDraftRoutes(fastify);
+
+  // AGENT-MCP-001：内置 MCP Server、Personal Agent REST API 与 Token 权限管理
+  registerMcpServerRoutes(fastify);
 });
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------
@@ -1590,7 +1658,7 @@ if (clientDir !== null && hasClient) {
     prefix: '/',
   });
   fastify.setNotFoundHandler(async (req, reply) => {
-    if (req.url.startsWith('/api/')) {
+    if (req.url.startsWith('/api/') || req.url === '/mcp' || req.url.startsWith('/mcp?')) {
       return reply.code(404).send({ error: 'not found' });
     }
     return reply.sendFile('index.html');
@@ -1680,6 +1748,12 @@ export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
 
   // 惰性化后的数据库入口：显式初始化（等价于改造前 import 期开库）
   initDatabase(config.database);
+  // WEB-ACCESS-001：启动时将租户库中持久化的 L3 联网开关同步至全局网络策略（offlineOnly 门禁仍优先）
+  try {
+    runWithTenant(defaultTenant, () => syncNetworkGrantsFromSettings());
+  } catch {
+    /* ignore */
+  }
   // CONVERSATION-001：在租户上下文内将上次异常退出遗留的 pending/streaming 会话消息真实恢复为 interrupted（保留已落库内容）。
   try {
     const recovered = runWithTenant(defaultTenant, () => recoverInterruptedTurns());

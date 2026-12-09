@@ -21,12 +21,13 @@ import { runAgent } from './agentLoop';
 import { clampInitiative, policyFor, type CompanionPolicy } from './behaviorPolicy';
 import {
   attestContext, buildContext, contextDisclosure, contextPayload,
-  type ContextBundle, type ContextDisclosure,
+  type ContextBundle, type ContextDisclosure, type ToolResultEntry,
 } from './contextEngine';
 import { resolveIntent, toLegacyMode, type IntentResolution } from './intentRouter';
 import { availableTools } from './toolExecutor';
 import { issueToolAuthorization } from './toolAuthorization';
 import { OutboundDenied } from './outboundGuard';
+import { extractUrlsFromText, fetchWebPageText, isWebAccessAllowedNow, searchWebNow } from './webAccessService';
 import { longTermMemoryEnabled } from './workspaceSettings';
 import { WorkspaceError } from './workspaceApi';
 import {
@@ -55,6 +56,8 @@ export const chatInput = z.strictObject({
   useMemory: z.boolean().optional(),
   /** 允许使用外部 MCP 工具。 */
   useMcp: z.boolean().optional(),
+  /** 本轮启用实时联网搜索与网页正文抓取（仍受服务端 L3 联网总开关与 offlineOnly 门禁收敛）。 */
+  useWeb: z.boolean().optional(),
   /**
    * 当前会话 id（DESKTOP-003A）。给了就由服务端从库里取短期上下文，
    * 客户端自己拼的历史数组不再被当成上下文来源。
@@ -471,19 +474,114 @@ export async function respond(
   }
 
   // 对话路径：按场景取上下文，再单轮自然流式生成。
+  // 若用户本轮显式启用联网（useWeb=true）且服务端 L3 联网授权有效，先确定性执行网页抓取或实时检索，
+  // 将外部不可信资料通过标准 toolResults 纳入上下文与 P0-01 出站账本。
+  const webToolResults: ToolResultEntry[] = [];
+  const webSteps: Array<{ toolId: string; permissionStatus: string; executionStatus: string }> = [];
+  if (input.useWeb === true) {
+    const webGate = isWebAccessAllowedNow();
+    if (!webGate.ok) {
+      webSteps.push({
+        toolId: 'internal.web_search',
+        permissionStatus: 'denied',
+        executionStatus: 'skipped',
+      });
+    } else {
+      const urls = extractUrlsFromText(input.input, 2);
+      if (urls.length > 0) {
+        for (const targetUrl of urls) {
+          try {
+            const page = await fetchWebPageText(targetUrl, { maxChars: 2400, signal });
+            webToolResults.push({
+              toolId: 'internal.fetch_webpage',
+              title: `网页正文：${page.title}`,
+              text: `URL: ${page.url}\n标题: ${page.title}\n正文摘录:\n${page.text}`,
+              permission: 'granted',
+            });
+            webSteps.push({
+              toolId: 'internal.fetch_webpage',
+              permissionStatus: 'allowed',
+              executionStatus: 'succeeded',
+            });
+          } catch (err) {
+            webToolResults.push({
+              toolId: 'internal.fetch_webpage',
+              title: `网页抓取失败：${targetUrl}`,
+              text: `无法读取 ${targetUrl}：${err instanceof Error ? err.message : '请求失败'}`,
+              permission: 'granted',
+            });
+            webSteps.push({
+              toolId: 'internal.fetch_webpage',
+              permissionStatus: 'allowed',
+              executionStatus: 'failed',
+            });
+          }
+        }
+      } else {
+        try {
+          const searchRes = await searchWebNow(input.input, { limit: 5, signal });
+          if (searchRes.items.length > 0) {
+            const lines = searchRes.items.map(
+              (item, idx) => `${idx + 1}. ${item.title}\n   链接: ${item.url}\n   摘要: ${item.snippet}`,
+            );
+            webToolResults.push({
+              toolId: 'internal.web_search',
+              title: `实时联网检索（${searchRes.engine} · ${searchRes.items.length} 条）`,
+              text: lines.join('\n'),
+              permission: 'granted',
+            });
+            webSteps.push({
+              toolId: 'internal.web_search',
+              permissionStatus: 'allowed',
+              executionStatus: 'succeeded',
+            });
+          } else {
+            webToolResults.push({
+              toolId: 'internal.web_search',
+              title: '实时联网检索（无匹配结果）',
+              text: searchRes.note || '未检索到公开网页结果，请如实告知用户不要编造。',
+              permission: 'granted',
+            });
+            webSteps.push({
+              toolId: 'internal.web_search',
+              permissionStatus: 'allowed',
+              executionStatus: 'succeeded',
+            });
+          }
+        } catch (err) {
+          webSteps.push({
+            toolId: 'internal.web_search',
+            permissionStatus: 'allowed',
+            executionStatus: 'failed',
+          });
+          webToolResults.push({
+            toolId: 'internal.web_search',
+            title: '实时联网检索失败',
+            text: `联网检索出错：${err instanceof Error ? err.message : '网络异常'}。请如实说明联网失败，不要编造实时信息。`,
+            permission: 'granted',
+          });
+        }
+      }
+    }
+  }
+
   // 预算必须算全（§06）：系统提示与工具描述先占位，剩余额度才给来源。
+  const effectiveScene = webToolResults.length > 0 && policy.scene === 'general' ? 'discussion' : policy.scene;
   const systemPrompt = `${buildSystemPrompt(policy, resolution, usable.map((tool) => tool.id))}\n\n`
     + `${partnerPromptLayer(partner)}\n\n`
     + [
       '【输出格式要求】',
       '- 直接用清晰、自然的中文 Markdown 回复正文，严禁把回答包进 JSON 对象或代码块外壳里。',
+      ...(webToolResults.length > 0
+        ? ['- 本轮已为你提供实时联网检索/网页正文（位于 `context.toolResults`）：请结合真实网页内容作答，并在正文中用 Markdown 链接 `[标题](URL)` 标注参考出处；严禁编造未在结果中出现的网址或事实。']
+        : []),
       '- 如果正文确实参考了上下文 `sources` 中的某条记录，只需在全部回答的**最末尾**另起一行附上且仅附上一个轻量引用标记：`<shinian_refs>["来源ref"]</shinian_refs>`（ref 必须严格来自 `sources[].ref`）；没有引用来源则不要输出该标签。',
       '- 不要在正文中直接暴露内部 ID（如 capture:xxx）。',
     ].join('\n');
   const bundle: ContextBundle = buildContext({
     query: input.input,
     mode: toLegacyMode(resolution.intent),
-    scene: policy.scene,
+    scene: effectiveScene,
     topicId,
     planId: input.planId ?? null,
     explicitRefs: input.refs,
@@ -491,6 +589,7 @@ export async function respond(
     conversationId,
     ...(options.excludeUserSeq !== undefined ? { excludeMessageSeqFrom: options.excludeUserSeq } : {}),
     ...(input.timezone ? { timezone: input.timezone } : {}),
+    ...(webToolResults.length > 0 ? { toolResults: webToolResults } : {}),
     systemPromptChars: systemPrompt.length,
     toolSchemaChars: usable.reduce((total, tool) => total + tool.id.length + 40, 0),
   });
@@ -614,6 +713,7 @@ export async function respond(
     candidates: [],
     citations,
     disclosure: contextDisclosure(bundle, parsed.sourceRefs ?? []),
+    ...(webSteps.length > 0 ? { steps: webSteps } : {}),
     degraded: 'none',
     observability: {
       promptVersion: COMPANION_PROMPT_VERSION,

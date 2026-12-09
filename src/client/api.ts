@@ -167,6 +167,13 @@ import type {
   CommitDailyPlanInput,
   CommitDailyPlanResult,
   SaveDiaryDraftInput,
+  NetworkSettingsView,
+  NetworkSearchTestResponse,
+  AgentScope,
+  AgentTokenItem,
+  AgentTokensOverviewResponse,
+  CreateAgentTokenResponse,
+  AgentAuditLogItem,
 } from './types';
 
 const API_BASE = '/api';
@@ -3543,6 +3550,75 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  // ---- WEB-ACCESS-001：L3 联网设置与连通性测试 ----
+
+  async getNetworkSettings(): Promise<NetworkSettingsView> {
+    return request<NetworkSettingsView>('/settings/network');
+  },
+
+  async updateNetworkSettings(patch: {
+    webAccessEnabled?: boolean;
+    customSearchUrl?: string | null;
+    customSearchKey?: string | null;
+    clearCustomSearchKey?: boolean;
+  }): Promise<NetworkSettingsView> {
+    return request<NetworkSettingsView>('/settings/network', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async testNetworkSearch(query?: string, limit = 3): Promise<NetworkSearchTestResponse> {
+    return request<NetworkSearchTestResponse>('/settings/network/test', {
+      method: 'POST',
+      body: JSON.stringify({ ...(query?.trim() ? { query: query.trim() } : {}), limit }),
+    });
+  },
+
+  // ---- AGENT-MCP-001：Personal Agent Token 权限管理与审计 ----
+
+  async getAgentTokensOverview(): Promise<AgentTokensOverviewResponse> {
+    return request<AgentTokensOverviewResponse>('/settings/agent-tokens');
+  },
+
+  async createAgentToken(input: {
+    name: string;
+    scopes: AgentScope[];
+    note?: string | null;
+  }): Promise<CreateAgentTokenResponse> {
+    return request<CreateAgentTokenResponse>('/settings/agent-tokens', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateAgentToken(
+    id: string,
+    patch: { name?: string; scopes?: AgentScope[]; enabled?: boolean; note?: string | null },
+  ): Promise<{ token: AgentTokenItem }> {
+    return request<{ token: AgentTokenItem }>(`/settings/agent-tokens/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async revokeAgentToken(id: string): Promise<{ token: AgentTokenItem }> {
+    return request<{ token: AgentTokenItem }>(`/settings/agent-tokens/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async deleteAgentToken(id: string): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/settings/agent-tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getAgentAuditLogs(limit = 40): Promise<{ items: AgentAuditLogItem[] }> {
+    return request<{ items: AgentAuditLogItem[] }>(`/settings/agent-audit?limit=${limit}`);
   },
 };
 

@@ -19,6 +19,7 @@ import * as conversationTurn from './conversationTurn';
 import * as diaries from './diaryService';
 import * as sampleSeed from './sampleSeedService';
 import * as dailyPlanner from './dailyPlannerService';
+import * as webAccess from './webAccessService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -461,6 +462,105 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     const body = z.strictObject({ longTermMemoryEnabled: z.boolean() }).parse(req.body);
     workspaceSettings.setLongTermMemoryEnabled(body.longTermMemoryEnabled);
     return workspaceSettings.workspaceSettingsView();
+  });
+
+  // ---- 联网搜索与外网策略设置（WEB-ACCESS-001）----
+  const networkSettingsSchema = z.object({
+    webAccessEnabled: z.boolean(),
+    effectiveAllowed: z.boolean(),
+    offlineOnly: z.boolean(),
+    runtimeMode: z.enum(['web', 'desktop']),
+    maxLevel: z.number().int(),
+    customSearchUrl: z.string().nullable(),
+    hasCustomSearchKey: z.boolean(),
+    defaultEngine: z.enum(['custom', 'builtin_public']),
+    reason: z.string(),
+  });
+  const networkPatchBody = z.strictObject({
+    webAccessEnabled: z.boolean().optional(),
+    customSearchUrl: z.string().trim().max(500).nullable().optional(),
+    customSearchKey: z.string().trim().max(500).nullable().optional(),
+    clearCustomSearchKey: z.boolean().optional(),
+  });
+
+  bind('GET', '/api/settings/network', 'Read L3 web access policy and search provider settings', {
+    result: networkSettingsSchema,
+  }, () => workspaceSettings.networkSettingsView());
+
+  bind('PATCH', '/api/settings/network', 'Update L3 web access toggle or custom web search endpoint', {
+    body: networkPatchBody,
+    result: networkSettingsSchema,
+  }, (req) => {
+    const body = networkPatchBody.parse(req.body ?? {});
+    if (body.webAccessEnabled !== undefined) {
+      workspaceSettings.setWebAccessEnabled(body.webAccessEnabled);
+    }
+    if (
+      body.customSearchUrl !== undefined
+      || body.customSearchKey !== undefined
+      || body.clearCustomSearchKey === true
+    ) {
+      try {
+        workspaceSettings.setWebSearchCustomConfig({
+          url: body.customSearchUrl,
+          apiKey: body.customSearchKey,
+          clearApiKey: body.clearCustomSearchKey,
+        });
+      } catch (err) {
+        throw new WorkspaceError(400, err instanceof Error ? err.message : 'invalid_search_url');
+      }
+    }
+    return workspaceSettings.networkSettingsView();
+  });
+
+  bind('POST', '/api/settings/network/test', 'Run a live public web search probe to verify connectivity', {
+    body: z.strictObject({
+      query: z.string().trim().min(1).max(160).optional(),
+      limit: z.number().int().min(1).max(6).optional(),
+    }).optional(),
+    result: z.object({
+      ok: z.boolean(),
+      engine: z.string().optional(),
+      elapsedMs: z.number().optional(),
+      items: z.array(z.object({
+        title: z.string(),
+        url: z.string(),
+        snippet: z.string(),
+        engine: z.string(),
+      })).optional(),
+      note: z.string().optional(),
+      error: z.string().optional(),
+    }),
+  }, async (req, reply) => {
+    const body = req.body && typeof req.body === 'object' && Object.keys(req.body as Record<string, unknown>).length > 0
+      ? z.strictObject({
+        query: z.string().trim().min(1).max(160).optional(),
+        limit: z.number().int().min(1).max(6).optional(),
+      }).parse(req.body)
+      : {};
+    try {
+      const result = await webAccess.searchWebNow(body.query ?? 'Model Context Protocol', {
+        limit: body.limit ?? 3,
+        signal: responseSignal(reply),
+      });
+      return {
+        ok: true,
+        engine: result.engine,
+        elapsedMs: result.elapsedMs,
+        items: result.items.map((item) => ({
+          title: item.title,
+          url: item.url,
+          snippet: item.snippet,
+          engine: item.engine,
+        })),
+        note: result.note,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   });
 
   // ---- 持久化连续对话（DESKTOP-003A §03）------------------------------------
