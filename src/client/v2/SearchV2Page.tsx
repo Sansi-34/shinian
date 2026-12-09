@@ -1,6 +1,6 @@
-// 拾念 V2 · 念头工作台与全局搜索（第二个入口：三个横线图标）
+// 拾念 V2 · 念头工作台与 SQLite FTS5 本地全文检索（第二个入口：三个横线图标）
 // 无搜索词时展示记录工作台（快速记录框 + 现在要做 + 最近记录 + 快捷入口 + 右侧关系概览）；
-// 输入关键词并检索后展示念头/尝试/经验分段命中结果；左栏始终展示全部念头。
+// 输入关键词后走本地 SQLite FTS5（CJK 混合分词 + BM25 相关性排序），跨 8 类资产返回多词高亮命中。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api';
@@ -11,7 +11,13 @@ import type {
   ScheduleBlock,
   SearchAttemptHit,
   SearchCaptureHit,
+  SearchConversationHit,
+  SearchDiaryHit,
   SearchExperienceHit,
+  SearchMemoryHit,
+  SearchResourceHit,
+  SearchTopicHit,
+  SearchUnifiedHit,
   Topic,
 } from '../types';
 import { OUTCOME_LABEL, STATE_LABEL } from '../types';
@@ -37,7 +43,17 @@ import { useDesktop } from './desktop/DesktopContext';
 import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import './shared.css';
 
-type Filter = 'all' | 'capture' | 'attempt' | 'experience';
+type Filter =
+  | 'all'
+  | 'ranked'
+  | 'capture'
+  | 'attempt'
+  | 'experience'
+  | 'diary'
+  | 'topic'
+  | 'resource'
+  | 'memory'
+  | 'conversation';
 
 function errText(e: unknown, fallback: string) {
   const anyErr = e as { status?: number; body?: { message?: string }; message?: string };
@@ -71,17 +87,50 @@ function searchAttemptState(a: SearchAttemptHit): { kind: StatusKind; label: str
   return { kind: 'idle', label: STATE_LABEL.todo ?? '未开始' };
 }
 
-function mark(text: string, term: string) {
-  if (!term) return text;
-  const idx = text.toLowerCase().indexOf(term.toLowerCase());
-  if (idx < 0) return text;
-  return (
-    <>
-      {text.slice(0, idx)}
-      <mark>{text.slice(idx, idx + term.length)}</mark>
-      {text.slice(idx + term.length)}
-    </>
-  );
+/** 多词安全高亮（无正则注入，支持空白分隔的多词全部命中并合并重叠区间）。 */
+function markTerms(text: string, terms: readonly string[]): ReactNode {
+  if (!text || terms.length === 0) return text;
+  const needles = terms
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length > 0)
+    .sort((a, b) => b.length - a.length);
+  if (needles.length === 0) return text;
+
+  const lower = text.toLowerCase();
+  const ranges: Array<[number, number]> = [];
+  for (const needle of needles) {
+    let from = 0;
+    while (from < lower.length) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      ranges.push([idx, idx + needle.length]);
+      from = idx + needle.length;
+      if (ranges.length >= 64) break;
+    }
+  }
+  if (ranges.length === 0) return text;
+
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of ranges) {
+    const last = merged[merged.length - 1];
+    if (!last || s > last[1]) {
+      merged.push([s, e]);
+    } else if (e > last[1]) {
+      last[1] = e;
+    }
+  }
+
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  for (let i = 0; i < merged.length; i += 1) {
+    const [s, e] = merged[i]!;
+    if (s > cursor) out.push(text.slice(cursor, s));
+    out.push(<mark key={i}>{text.slice(s, e)}</mark>);
+    cursor = e;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return <>{out}</>;
 }
 
 export default function SearchV2Page() {
@@ -102,10 +151,20 @@ export default function SearchV2Page() {
   const [filter, setFilter] = useState<Filter>('all');
   const [showAllLeft, setShowAllLeft] = useState(false);
 
-  // 搜索结果
+  // 搜索结果（覆盖全部 8 类资产 + BM25 综合排序 + 引擎诊断）
   const [captures, setCaptures] = useState<SearchCaptureHit[]>([]);
   const [attempts, setAttempts] = useState<SearchAttemptHit[]>([]);
   const [experiences, setExperiences] = useState<SearchExperienceHit[]>([]);
+  const [diaries, setDiaries] = useState<SearchDiaryHit[]>([]);
+  const [topicHits, setTopicHits] = useState<SearchTopicHit[]>([]);
+  const [resourceHits, setResourceHits] = useState<SearchResourceHit[]>([]);
+  const [memoryHits, setMemoryHits] = useState<SearchMemoryHit[]>([]);
+  const [conversationHits, setConversationHits] = useState<SearchConversationHit[]>([]);
+  const [unifiedHits, setUnifiedHits] = useState<SearchUnifiedHit[]>([]);
+  const [searchTerms, setSearchTerms] = useState<string[]>([]);
+  const [searchEngine, setSearchEngine] = useState<'fts5' | 'like_fallback'>('fts5');
+  const [searchElapsedMs, setSearchElapsedMs] = useState<number | null>(null);
+  const [rebuilding, setRebuilding] = useState(false);
 
   // 念头工作台总览数据（来自原首页）
   const [allCaptures, setAllCaptures] = useState<Capture[]>([]);
@@ -152,6 +211,14 @@ export default function SearchV2Page() {
           setCaptures([]);
           setAttempts([]);
           setExperiences([]);
+          setDiaries([]);
+          setTopicHits([]);
+          setResourceHits([]);
+          setMemoryHits([]);
+          setConversationHits([]);
+          setUnifiedHits([]);
+          setSearchTerms([]);
+          setSearchElapsedMs(null);
           return;
         }
 
@@ -159,6 +226,15 @@ export default function SearchV2Page() {
         setCaptures(res.captures ?? []);
         setAttempts(res.attempts ?? []);
         setExperiences(res.experiences ?? []);
+        setDiaries(res.diaries ?? []);
+        setTopicHits(res.topics ?? []);
+        setResourceHits(res.resources ?? []);
+        setMemoryHits(res.memories ?? []);
+        setConversationHits(res.conversations ?? []);
+        setUnifiedHits(res.unified ?? []);
+        setSearchTerms(res.terms && res.terms.length > 0 ? res.terms : term.split(/\s+/).filter(Boolean));
+        setSearchEngine(res.engine ?? 'fts5');
+        setSearchElapsedMs(typeof res.elapsedMs === 'number' ? res.elapsedMs : null);
         setAllCaptures(caps.captures ?? []);
         setRecentAttempts(attRes.attempts ?? []);
         setTopics(topicRes.topics ?? []);
@@ -208,7 +284,24 @@ export default function SearchV2Page() {
   function clearSearch() {
     setInput('');
     setQuery('');
+    setFilter('all');
     navigate('/search', { replace: true });
+  }
+
+  async function handleRebuildIndex() {
+    if (rebuilding) return;
+    setRebuilding(true);
+    try {
+      const stats = await api.rebuildSearchIndex();
+      pushNotice('ok', `已重建本地 FTS5 索引（共 ${stats.totalDocs} 条记录）。`);
+      if (query.trim()) {
+        await loadData(query);
+      }
+    } catch (e) {
+      pushNotice('error', errText(e, '重建全文索引失败。'));
+    } finally {
+      setRebuilding(false);
+    }
   }
 
   async function submitDraft() {
@@ -270,15 +363,42 @@ export default function SearchV2Page() {
   }, [allCaptures, recentAttempts]);
 
   const counts = useMemo(
-    () => ({ capture: captures.length, attempt: attempts.length, experience: experiences.length }),
-    [captures, attempts, experiences]
+    () => ({
+      capture: captures.length,
+      attempt: attempts.length,
+      experience: experiences.length,
+      diary: diaries.length,
+      topic: topicHits.length,
+      resource: resourceHits.length,
+      memory: memoryHits.length,
+      conversation: conversationHits.length,
+    }),
+    [captures, attempts, experiences, diaries, topicHits, resourceHits, memoryHits, conversationHits]
   );
 
   const isSearching = Boolean(query.trim());
+  const isRankedView = filter === 'ranked';
   const showCapture = filter === 'all' || filter === 'capture';
   const showAttempt = filter === 'all' || filter === 'attempt';
   const showExperience = filter === 'all' || filter === 'experience';
-  const total = counts.capture + counts.attempt + counts.experience;
+  const showDiary = filter === 'all' || filter === 'diary';
+  const showTopic = filter === 'all' || filter === 'topic';
+  const showResource = filter === 'all' || filter === 'resource';
+  const showMemory = filter === 'all' || filter === 'memory';
+  const showConversation = filter === 'all' || filter === 'conversation';
+  const total =
+    counts.capture +
+    counts.attempt +
+    counts.experience +
+    counts.diary +
+    counts.topic +
+    counts.resource +
+    counts.memory +
+    counts.conversation;
+  const activeTerms = useMemo(
+    () => (searchTerms.length > 0 ? searchTerms : query.trim().split(/\s+/).filter(Boolean)),
+    [searchTerms, query]
+  );
 
   return (
     <V2Shell
@@ -322,28 +442,54 @@ export default function SearchV2Page() {
         isSearching ? (
           <>
             <div>
-              <h3 className="v2-groupTitle">按类型</h3>
-              <div className="v2-groupItem">
-                念头
-                <span>{counts.capture}</span>
-              </div>
-              <div className="v2-groupItem">
-                尝试
-                <span>{counts.attempt}</span>
-              </div>
-              <div className="v2-groupItem">
-                经验
-                <span>{counts.experience}</span>
-              </div>
+              <h3 className="v2-groupTitle">按类型筛选</h3>
+              {(
+                [
+                  ['capture', '念头', counts.capture],
+                  ['attempt', '实践', counts.attempt],
+                  ['experience', '经验', counts.experience],
+                  ['diary', '成长日记', counts.diary],
+                  ['topic', '主题', counts.topic],
+                  ['resource', '本地资料', counts.resource],
+                  ['memory', '长期记忆', counts.memory],
+                  ['conversation', '伙伴对话', counts.conversation],
+                ] as Array<[Filter, string, number]>
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className="v2-groupItem"
+                  style={{
+                    width: '100%',
+                    background: filter === key ? 'var(--bg-hover)' : 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    fontWeight: filter === key ? 600 : 400,
+                  }}
+                  onClick={() => setFilter(filter === key ? 'all' : key)}
+                >
+                  {label}
+                  <span>{count}</span>
+                </button>
+              ))}
             </div>
             <div>
-              <h3 className="v2-groupTitle">检索范围</h3>
+              <h3 className="v2-groupTitle">检索引擎</h3>
               <p className="v2-groupNote">
-                念头原文、尝试标题与结果、已保存经验；本地子串匹配，不做语义检索，也不按相似度排序。
+                SQLite FTS5 本地全文检索 · 支持中英文分词、多词空格组合与 BM25 标题加权相关性排序（纯本地确定性算法，零向量黑盒、零联网）。
               </p>
+              {searchElapsedMs !== null && (
+                <p className="v2-groupNote" style={{ marginTop: 6 }}>
+                  本次引擎：{searchEngine === 'fts5' ? 'SQLite FTS5' : '精确子串兜底'} · 耗时 {searchElapsedMs} ms
+                </p>
+              )}
             </div>
-            <div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Button onClick={clearSearch}>返回记录概览</Button>
+              <Button variant="ghost" size="sm" disabled={rebuilding} onClick={() => void handleRebuildIndex()}>
+                {rebuilding ? '重建索引中…' : '重建全文索引'}
+              </Button>
             </div>
           </>
         ) : (
@@ -378,7 +524,11 @@ export default function SearchV2Page() {
       }
       statusRight={
         isSearching ? (
-          <span>{loading ? '检索中…' : '本地库'}</span>
+          <span>
+            {loading
+              ? '检索中…'
+              : `${searchEngine === 'fts5' ? 'FTS5' : '子串'}${searchElapsedMs !== null ? ` · ${searchElapsedMs} ms` : ''}`}
+          </span>
         ) : (
           <span>{schedules.length > 0 ? `今天 ${schedules.length} 项安排` : '今天没有安排'}</span>
         )
@@ -414,7 +564,7 @@ export default function SearchV2Page() {
               const composing = e.nativeEvent.isComposing || e.keyCode === 229;
               if (e.key === 'Enter' && !composing) submitSearch();
             }}
-            placeholder="搜念头原文、尝试标题或结果"
+            placeholder="全文检索：念头、实践、经验、日记、主题、资料、记忆或对话（支持多词空格组合）"
             aria-label="搜索"
           />
           {input && (
@@ -427,10 +577,16 @@ export default function SearchV2Page() {
           <Segment
             ariaLabel="结果类型"
             items={[
-              { value: 'all' as Filter, label: `全部 ${total}` },
+              { value: 'all' as Filter, label: `分组 ${total}` },
+              { value: 'ranked' as Filter, label: `相关度 ${unifiedHits.length}` },
               { value: 'capture' as Filter, label: `念头 ${counts.capture}` },
-              { value: 'attempt' as Filter, label: `尝试 ${counts.attempt}` },
+              { value: 'attempt' as Filter, label: `实践 ${counts.attempt}` },
               { value: 'experience' as Filter, label: `经验 ${counts.experience}` },
+              ...(counts.diary > 0 ? [{ value: 'diary' as Filter, label: `日记 ${counts.diary}` }] : []),
+              ...(counts.topic > 0 ? [{ value: 'topic' as Filter, label: `主题 ${counts.topic}` }] : []),
+              ...(counts.resource > 0 ? [{ value: 'resource' as Filter, label: `资料 ${counts.resource}` }] : []),
+              ...(counts.memory > 0 ? [{ value: 'memory' as Filter, label: `记忆 ${counts.memory}` }] : []),
+              ...(counts.conversation > 0 ? [{ value: 'conversation' as Filter, label: `对话 ${counts.conversation}` }] : []),
             ]}
             value={filter}
             onChange={setFilter}
@@ -533,7 +689,7 @@ export default function SearchV2Page() {
             <StateView
               kind="empty"
               title={`没有命中「${query}」`}
-              description="本地子串匹配未找到包含该词的念头、尝试或经验。可以换个关键词，或返回记录概览。"
+              description="本地 FTS5 全文检索未在念头、实践、经验、成长日记、主题、资料、记忆或对话中找到匹配项。可以换个关键词、减少组合词，或返回记录概览。"
               action={
                 <Button variant="ghost" size="sm" onClick={clearSearch}>
                   返回记录概览
@@ -543,7 +699,23 @@ export default function SearchV2Page() {
             />
           )}
 
-          {showCapture && captures.length > 0 && (
+          {isRankedView && unifiedHits.length > 0 && (
+            <Module title="综合相关度排序（BM25）" count={unifiedHits.length}>
+              {unifiedHits.map((u, i) => (
+                <Row
+                  key={u.docKey}
+                  index={i}
+                  time={dayLabel(u.updatedAt, timezone, todayDateKey(timezone))}
+                  to={withReturnTo(u.href, currentLoc)}
+                  title={markTerms(u.title, activeTerms)}
+                  sub={u.snippet && u.snippet !== u.title ? markTerms(u.snippet, activeTerms) : undefined}
+                  side={<Pill kind={u.entityType === 'experience' ? 'done' : 'idle'}>{u.badge}</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showCapture && captures.length > 0 && (
             <Module title="念头" count={captures.length}>
               {captures.map((c, i) => (
                 <Row
@@ -551,16 +723,16 @@ export default function SearchV2Page() {
                   index={i}
                   time={c.matchField || '原文'}
                   to={withReturnTo('/capture/' + c.id, currentLoc)}
-                  title={mark(c.rawText, query)}
-                  sub={c.snippet && c.snippet !== c.rawText ? mark(c.snippet, query) : undefined}
+                  title={markTerms(c.rawText, activeTerms)}
+                  sub={c.snippet && c.snippet !== c.rawText ? markTerms(c.snippet, activeTerms) : undefined}
                   side={<Pill kind="idle">{c.archived ? '已归档' : '念头'}</Pill>}
                 />
               ))}
             </Module>
           )}
 
-          {showAttempt && attempts.length > 0 && (
-            <Module title="尝试" count={attempts.length}>
+          {!isRankedView && showAttempt && attempts.length > 0 && (
+            <Module title="实践尝试" count={attempts.length}>
               {attempts.map((a, i) => {
                 const st = searchAttemptState(a);
                 return (
@@ -569,8 +741,8 @@ export default function SearchV2Page() {
                     index={i}
                     time={st.label}
                     to={withReturnTo('/attempt/' + a.id, currentLoc)}
-                    title={mark(a.step, query)}
-                    sub={a.resultText ? mark(a.resultText, query) : undefined}
+                    title={markTerms(a.step, activeTerms)}
+                    sub={a.resultText ? markTerms(a.resultText, activeTerms) : undefined}
                     side={<Pill kind={st.kind}>{st.label}</Pill>}
                   />
                 );
@@ -578,17 +750,97 @@ export default function SearchV2Page() {
             </Module>
           )}
 
-          {showExperience && experiences.length > 0 && (
-            <Module title="经验" count={experiences.length}>
+          {!isRankedView && showExperience && experiences.length > 0 && (
+            <Module title="经验笔记" count={experiences.length}>
               {experiences.map((e, i) => (
                 <Row
                   key={e.id}
                   index={i}
                   time={e.matchReason || '经验'}
                   to={withReturnTo('/experience/' + e.id, currentLoc)}
-                  title={mark(e.title, query)}
-                  sub={e.snippet ? mark(e.snippet, query) : e.summary}
+                  title={markTerms(e.title, activeTerms)}
+                  sub={e.snippet ? markTerms(e.snippet, activeTerms) : e.summary}
                   side={<Pill kind="done">经验</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showDiary && diaries.length > 0 && (
+            <Module title="成长日记" count={diaries.length}>
+              {diaries.map((d, i) => (
+                <Row
+                  key={d.id}
+                  index={i}
+                  time={d.dateKey}
+                  to={withReturnTo(`/diary?view=daily&date=${encodeURIComponent(d.dateKey)}`, currentLoc)}
+                  title={markTerms(d.title, activeTerms)}
+                  sub={d.snippet ? markTerms(d.snippet, activeTerms) : undefined}
+                  side={<Pill kind={d.status === 'user_confirmed' ? 'done' : 'idle'}>日记</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showTopic && topicHits.length > 0 && (
+            <Module title="主题" count={topicHits.length}>
+              {topicHits.map((t, i) => (
+                <Row
+                  key={t.id}
+                  index={i}
+                  time={dayLabel(t.updatedAt, timezone, todayDateKey(timezone))}
+                  to={withReturnTo('/topics/' + t.id, currentLoc)}
+                  title={markTerms(t.title, activeTerms)}
+                  sub={t.snippet ? markTerms(t.snippet, activeTerms) : undefined}
+                  side={<Pill kind="idle">{t.archived ? '已归档' : '主题'}</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showResource && resourceHits.length > 0 && (
+            <Module title="本地资料" count={resourceHits.length}>
+              {resourceHits.map((r, i) => (
+                <Row
+                  key={r.id}
+                  index={i}
+                  time={r.resourceType.toUpperCase()}
+                  to={withReturnTo('/resource/' + r.id, currentLoc)}
+                  title={markTerms(r.title, activeTerms)}
+                  sub={r.snippet ? markTerms(r.snippet, activeTerms) : undefined}
+                  side={<Pill kind="idle">资料</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showMemory && memoryHits.length > 0 && (
+            <Module title="长期记忆" count={memoryHits.length}>
+              {memoryHits.map((m, i) => (
+                <Row
+                  key={m.id}
+                  index={i}
+                  time={m.status === 'candidate' ? '待确认' : '已生效'}
+                  to={withReturnTo(`/memories?focus=${encodeURIComponent(m.id)}`, currentLoc)}
+                  title={markTerms(m.title || m.content.slice(0, 60), activeTerms)}
+                  sub={m.snippet ? markTerms(m.snippet, activeTerms) : undefined}
+                  side={<Pill kind={m.status === 'active' ? 'done' : 'partial'}>{m.status === 'active' ? '记忆' : '候选'}</Pill>}
+                />
+              ))}
+            </Module>
+          )}
+
+          {!isRankedView && showConversation && conversationHits.length > 0 && (
+            <Module title="AI 伙伴对话" count={conversationHits.length}>
+              {conversationHits.map((cv, i) => (
+                <Row
+                  key={cv.id}
+                  index={i}
+                  time={dayLabel(cv.updatedAt, timezone, todayDateKey(timezone))}
+                  to={withReturnTo(`/?conversation=${encodeURIComponent(cv.id)}`, currentLoc)}
+                  title={markTerms(cv.title, activeTerms)}
+                  sub={cv.snippet ? markTerms(cv.snippet, activeTerms) : undefined}
+                  side={<Pill kind="idle">{cv.messageCount} 条消息</Pill>}
                 />
               ))}
             </Module>

@@ -44,9 +44,9 @@ import type {
   AttemptDeletePreview,
   AttemptSchedulesResponse,
   FutureScheduleAction,
-  SearchAttemptHit,
-  SearchCaptureHit,
-  SearchExperienceHit,
+  FtsEntityType,
+  FtsIndexStats,
+  SearchResponse,
   ResearchPreview,
   ResearchPublic,
   ResearchListItem,
@@ -1499,14 +1499,21 @@ export const api = {
     return request('/workspace/sample-seed', { method: 'DELETE' });
   },
 
-  // 搜索
-  async search(q: string) {
-    return request<{
-      query: string;
-      captures: SearchCaptureHit[];
-      attempts: SearchAttemptHit[];
-      experiences?: SearchExperienceHit[];
-    }>(`/search?q=${encodeURIComponent(q)}`);
+  // 全文搜索（SQLite FTS5，支持全部 8 类资产与多词检索）
+  async search(q: string, opts?: { types?: FtsEntityType[]; limit?: number }) {
+    const sp = new URLSearchParams();
+    sp.set('q', q);
+    if (opts?.types && opts.types.length > 0) sp.set('types', opts.types.join(','));
+    if (opts?.limit && opts.limit > 0) sp.set('limit', String(opts.limit));
+    return request<SearchResponse>(`/search?${sp.toString()}`);
+  },
+
+  async getSearchStats() {
+    return request<FtsIndexStats>('/search/stats');
+  },
+
+  async rebuildSearchIndex() {
+    return request<FtsIndexStats>('/search/rebuild', { method: 'POST', body: '{}' });
   },
 
   // 研究一下（GitHub 开源项目调研）

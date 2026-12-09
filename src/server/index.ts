@@ -50,6 +50,13 @@ import {
   generateMarkdownVaultExport,
   MarkdownVaultExportError,
 } from './markdownVaultExport';
+import {
+  FTS_ENTITY_TYPES,
+  getFtsIndexStats,
+  rebuildFtsIndex,
+  runFullTextSearch,
+  type FtsEntityType,
+} from './ftsSearchService';
 import { cancelAllTurns, recoverInterruptedTurns } from './conversationService';
 
 // 尝试文本上限：此前服务端完全没有校验，直连 API 可以写任意长度（实测 2 万字返回 200）
@@ -179,7 +186,6 @@ import {
   getExperienceExportRows,
   invalidateExperienceSourcesForDeletedAttempts,
   invalidateExperienceSourcesForDeletedCapture,
-  searchExperiences,
 } from './experienceService';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1338,66 +1344,39 @@ fastify.delete('/api/attempt_references/:id', { preHandler: requireAuth }, async
   return { ok: true, deletedRefId: id };
 });
 
-// ---------- 统一搜索 ----------
-// 覆盖：念头原文、尝试步骤、尝试结果；返回匹配字段 + 摘要 + 所属记录
+// ---------- 统一本地 FTS5 全文检索（SEARCH-FTS5-001） ----------
+// 覆盖全部 8 大资产：念头、实践、经验、成长日记、主题、资料（含切片）、长期记忆、AI 伙伴对话；
+// 100% 向后兼容旧字段（query / captures / attempts / experiences），并附带 BM25 排序、多词 terms 与耗时。
 fastify.get('/api/search', { preHandler: requireAuth }, async (req, reply) => {
-  const { q } = req.query as { q?: string };
+  const { q, types: rawTypes, limit: rawLimit } = req.query as {
+    q?: string;
+    types?: string;
+    limit?: string;
+  };
   const term = (q ?? '').trim();
   if (!term) return reply.code(400).send({ error: 'q required' });
 
-  const like = `%${term}%`;
-  const captureRows = await db
-    .select()
-    .from(captures)
-    .where(and(sql`${captures.rawText} LIKE ${like}`, sql`${captures.kind} = 'thought'`))
-    .orderBy(desc(captures.createdAt))
-    .limit(50);
+  let types: FtsEntityType[] | undefined;
+  if (typeof rawTypes === 'string' && rawTypes.trim()) {
+    const parsed = rawTypes
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s): s is FtsEntityType => (FTS_ENTITY_TYPES as readonly string[]).includes(s));
+    if (parsed.length > 0) types = parsed;
+  }
 
-  const attemptRows = await db
-    .select()
-    .from(attempts)
-    .where(sql`${attempts.step} LIKE ${like} OR ${attempts.resultText} LIKE ${like}`)
-    .orderBy(desc(attempts.createdAt))
-    .limit(50);
+  const parsedLimit = rawLimit ? Number(rawLimit) : NaN;
+  const limitPerType = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(100, Math.floor(parsedLimit)) : 50;
 
-  const snippet = (text: string | null, max = 80) => {
-    if (!text) return '';
-    const idx = text.toLowerCase().indexOf(term.toLowerCase());
-    if (idx < 0) return text.slice(0, max);
-    const start = Math.max(0, idx - 20);
-    return (
-      (start > 0 ? '…' : '') +
-      text.slice(start, start + max) +
-      (start + max < text.length ? '…' : '')
-    );
-  };
+  return runFullTextSearch(term, { types, limitPerType });
+});
 
-  return {
-    query: term,
-    // 经验摘要单独返回，命中原因明确；打开后仍需回到下方原始记录核对。
-    experiences: searchExperiences(term, 12),
-    captures: captureRows.map((c) => ({
-      id: c.id,
-      rawText: c.rawText,
-      archived: c.archivedAt !== null,
-      snippet: snippet(c.rawText),
-      matchField: 'capture.rawText',
-    })),
-    attempts: attemptRows.map((a) => {
-      const inStep = a.step.toLowerCase().includes(term.toLowerCase());
-      const inResult = (a.resultText ?? '').toLowerCase().includes(term.toLowerCase());
-      return {
-        id: a.id,
-        captureId: a.captureId,
-        step: a.step,
-        state: a.state,
-        resultText: a.resultText,
-        outcome: a.outcome,
-        snippet: inStep ? snippet(a.step) : snippet(a.resultText),
-        matchField: inStep ? 'attempt.step' : inResult ? 'attempt.resultText' : 'attempt.step',
-      };
-    }),
-  };
+fastify.get('/api/search/stats', { preHandler: requireAuth }, async () => {
+  return getFtsIndexStats();
+});
+
+fastify.post('/api/search/rebuild', { preHandler: requireAuth }, async () => {
+  return rebuildFtsIndex();
 });
 
 // ---------- 数据导出 ----------

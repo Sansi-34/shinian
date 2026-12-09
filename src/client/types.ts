@@ -95,9 +95,20 @@ export type ReferenceTo = AttemptReference & {
   } | null;
 };
 
+export type FtsEntityType =
+  | 'capture'
+  | 'attempt'
+  | 'experience'
+  | 'diary'
+  | 'topic'
+  | 'resource'
+  | 'memory'
+  | 'conversation';
+
 export type SearchExperienceHit = ExperienceListItem & {
   matchReason: string;
   snippet: string;
+  score?: number;
 };
 
 export type SearchCaptureHit = {
@@ -106,17 +117,117 @@ export type SearchCaptureHit = {
   archived: boolean;
   snippet: string;
   matchField: string;
+  score?: number;
+  createdAt?: number;
+  updatedAt?: number;
 };
 
 export type SearchAttemptHit = {
   id: string;
-  captureId: string;
+  captureId: string | null;
   step: string;
   state: AttemptState;
   resultText: string | null;
   outcome: AttemptOutcome | null;
   snippet: string;
   matchField: string;
+  score?: number;
+  updatedAt?: number;
+};
+
+export type SearchDiaryHit = {
+  id: string;
+  dateKey: string;
+  title: string;
+  status: string;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchTopicHit = {
+  id: string;
+  title: string;
+  description: string | null;
+  exploringQuestion: string | null;
+  archived: boolean;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchResourceHit = {
+  id: string;
+  title: string;
+  resourceType: string;
+  description: string | null;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchMemoryHit = {
+  id: string;
+  kind: string;
+  title: string | null;
+  content: string;
+  status: string;
+  scope: string;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchConversationHit = {
+  id: string;
+  title: string;
+  status: string;
+  messageCount: number;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchUnifiedHit = {
+  docKey: string;
+  entityType: FtsEntityType;
+  id: string;
+  title: string;
+  snippet: string;
+  matchField: string;
+  href: string;
+  score: number;
+  updatedAt: number;
+  badge: string;
+};
+
+export type SearchResponse = {
+  query: string;
+  engine?: 'fts5' | 'like_fallback';
+  elapsedMs?: number;
+  terms?: string[];
+  totalHits?: number;
+  captures: SearchCaptureHit[];
+  attempts: SearchAttemptHit[];
+  experiences?: SearchExperienceHit[];
+  diaries?: SearchDiaryHit[];
+  topics?: SearchTopicHit[];
+  resources?: SearchResourceHit[];
+  memories?: SearchMemoryHit[];
+  conversations?: SearchConversationHit[];
+  unified?: SearchUnifiedHit[];
+};
+
+export type FtsIndexStats = {
+  ready: boolean;
+  totalDocs: number;
+  counts: Record<FtsEntityType, number>;
+  lastIndexedAt: number | null;
 };
 
 export type DeletePreview = {
