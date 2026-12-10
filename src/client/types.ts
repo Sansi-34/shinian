@@ -2877,6 +2877,16 @@ export type AgentWithheldContext = {
   reason: string;
 };
 
+/** 本轮实时联网检索或网页正文读取到的结构化公开来源（用于前端参考卡片与一键收藏） */
+export type CompanionWebSource = {
+  title: string;
+  url: string;
+  snippet: string;
+  engine: string;
+  kind: 'search_hit' | 'webpage';
+  publishedAt?: string | null;
+};
+
 /** 后端真实出站与来源披露契约（POST /api/ai/chat、POST /api/ai/respond 与 ContextEngine） */
 export type ContextDisclosure = {
   candidates: ContextDisclosureCandidate[];
@@ -2905,6 +2915,8 @@ export type ContextDisclosure = {
   budget?: ContextBudgetPlan;
   /** 本次纳入的工具结果摘要（contextEngine.ts:1032） */
   toolResults?: Array<{ toolId: string; title: string | null; chars: number }>;
+  /** 本次实时联网检索/网页读取到的结构化公开来源 */
+  webSources?: CompanionWebSource[];
 };
 
 export type OutboundSummary = {
@@ -3828,6 +3840,8 @@ export type CompanionChatResponse = {
   /** 兼容旧版：直接返回的已发送来源对象列表 */
   sent?: CompanionSentItem[];
   steps?: CompanionToolStep[];
+  /** 本轮实时联网检索/网页读取到的结构化公开来源 */
+  webSources?: CompanionWebSource[];
   degraded: string;
   observability?: {
     promptVersion?: string;
@@ -4598,6 +4612,72 @@ export type SyncTestResult = {
   counts?: Record<string, number>;
   elapsedMs: number;
   error?: string;
+};
+
+/* ============================================================================
+ *  BRIEFING-001：每日早报与晚间自动汇总日记草稿类型
+ * ========================================================================== */
+
+export type MorningBriefCaptureItem = {
+  id: string;
+  kind: string;
+  excerpt: string;
+  createdAt: number;
+};
+
+export type MorningBriefReport = {
+  dateKey: string;
+  weekday: string;
+  localTime: string;
+  currentBucket: Exclude<TimeBucket, 'later'>;
+  timezone: string;
+  greeting: string;
+  recommendedTab: 'morning' | 'evening';
+  focusHeadline: string;
+  topPriorities: TodayTodoItem[];
+  schedules: TodayScheduleItem[];
+  buckets: TodayOverview['buckets'];
+  recentCaptures: MorningBriefCaptureItem[];
+  yesterdayOpenCount: number;
+  todayDiaryStatus: 'none' | 'draft_generated' | 'user_editing' | 'user_confirmed' | 'dismissed';
+  counts: {
+    schedules: number;
+    todos: number;
+    p0Todos: number;
+    recentCaptures: number;
+  };
+};
+
+export type EveningDiaryDraftResult = {
+  dateKey: string;
+  timezone: string;
+  generatedBy: 'ai_assisted' | 'local_deterministic';
+  aiModelLabel: string | null;
+  aiFallbackReason: string | null;
+  bodyMarkdown: string;
+  counts: {
+    captures: number;
+    completedAttempts: number;
+    activeAttempts: number;
+    experiences: number;
+    schedules: number;
+    resources: number;
+    totalMaterials: number;
+  };
+  sources: Array<{
+    sourceRef: string;
+    title: string;
+    excerptSnapshot: string;
+    href: string | null;
+    epistemicKind: 'fact' | 'user_feeling' | 'ai_inference' | 'ai_suggestion';
+  }>;
+  existingDiary: {
+    id: string;
+    status: string;
+    revision: number;
+    lockVersion: number;
+    bodyMarkdown: string;
+  } | null;
 };
 
 export type SyncRunSummary = {

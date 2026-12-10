@@ -39,6 +39,7 @@ const GraphV2Page = lazy(() => import('./v2/GraphV2Page'));
 const WorkspaceV2Page = lazy(() => import('./v2/WorkspaceV2Page'));
 const GrowthDiaryV2Page = lazy(() => import('./v2/GrowthDiaryV2Page'));
 const SettingsV2Page = lazy(() => import('./v2/SettingsV2Page'));
+const QuickCapturePage = lazy(() => import('./v2/QuickCapturePage'));
 
 // ---- 旧版兼容与二级页（按需加载） ----
 const LoginPage = lazy(() => import('./pages/LoginPage'));
@@ -130,6 +131,7 @@ function Shell() {
     '/diary',
     '/settings',
     '/settings/ai',
+    '/quick-capture',
   ];
   const v2Mode =
     location.pathname === '/kit' ||
@@ -146,7 +148,9 @@ function Shell() {
     location.pathname.startsWith('/capture/') ||
     location.pathname.startsWith('/attempt/');
   const isLogin = location.pathname === '/login';
-  const showLegacyRail = !v2Mode && !isLogin;
+  const isQuickCapture = location.pathname === '/quick-capture';
+  const isStandalone = isLogin || isQuickCapture;
+  const showLegacyRail = !v2Mode && !isStandalone;
   const isWideLegacy =
     (location.pathname.startsWith('/research/') && !location.pathname.startsWith('/research/explore/')) ||
     location.pathname === '/review' ||
@@ -154,7 +158,7 @@ function Shell() {
 
   return (
     <div
-      className={`app${v2Mode ? ' v2-mode' : ''}${showLegacyRail ? ' legacy-with-rail' : ''}${isWideLegacy ? ' wide' : ''}${isLogin ? ' no-shell' : ''}`}
+      className={`app${v2Mode ? ' v2-mode' : ''}${showLegacyRail ? ' legacy-with-rail' : ''}${isWideLegacy ? ' wide' : ''}${isStandalone ? ' no-shell' : ''}`}
       data-v2-theme={showLegacyRail ? v2Theme : undefined}
     >
       {showLegacyRail && (
@@ -167,7 +171,7 @@ function Shell() {
         </>
       )}
 
-      {!isLogin && <CommandPalette />}
+      {!isStandalone && <CommandPalette />}
 
       <main className="app-main">
         <Suspense fallback={<RouteFallback />}>
@@ -190,6 +194,7 @@ function Shell() {
             <Route path="/attempt/:attemptId" element={<AttemptV2Page />} />
             <Route path="/workspace" element={<WorkspaceV2Page />} />
             <Route path="/diary" element={<GrowthDiaryV2Page />} />
+            <Route path="/quick-capture" element={<QuickCapturePage />} />
             <Route path="/settings" element={<SettingsV2Page />} />
             <Route path="/settings/ai" element={<SettingsV2Page defaultSection="ai" />} />
             <Route path="/settings/legacy" element={<SettingsAiPage />} />

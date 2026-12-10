@@ -35,6 +35,7 @@ import { dayLabel } from './format';
 import V2Shell from './V2Shell';
 import Pill from './ui/Pill';
 import Spinner from './ui/Spinner';
+import DailyBriefingModal from './home/DailyBriefingModal';
 import CognitiveEvolutionView from './diary/CognitiveEvolutionView';
 import DailyDiaryView from './diary/DailyDiaryView';
 import GrowthTimelineView from './diary/GrowthTimelineView';
@@ -197,6 +198,7 @@ export default function GrowthDiaryV2Page() {
 
   // 右侧「来源与历史版本」联动状态
   const [previewRevision, setPreviewRevision] = useState<DailyDiaryRevisionSnapshot | null>(null);
+  const [eveningBriefOpen, setEveningBriefOpen] = useState(false);
   const [inspectedEvent, setInspectedEvent] = useState<GrowthTimelineEvent | null>(null);
   const [inspectedEvolution, setInspectedEvolution] = useState<CognitiveEvolutionItem | null>(null);
   const [inspectedReview, setInspectedReview] = useState<ReviewPublic | null>(null);
@@ -750,6 +752,14 @@ export default function GrowthDiaryV2Page() {
           <button
             type="button"
             className={styles.quietBtn}
+            onClick={() => setEveningBriefOpen(true)}
+            data-testid="diary-open-evening-summary"
+          >
+            🌙 一键汇总今日日记草稿
+          </button>
+          <button
+            type="button"
+            className={styles.quietBtn}
             onClick={() => navigateTab('timeline')}
           >
             浏览成长时间线
@@ -1084,6 +1094,17 @@ export default function GrowthDiaryV2Page() {
           )}
         </>
       )}
+
+      <DailyBriefingModal
+        open={eveningBriefOpen}
+        initialTab="evening"
+        timezone={timezone}
+        dateKey={todayKey}
+        aiReady={!desktop.workspace.offlineOnly}
+        useMemory={true}
+        onClose={() => setEveningBriefOpen(false)}
+        onDataChanged={() => void loadWorkspaceData(true)}
+      />
     </V2Shell>
   );
 }

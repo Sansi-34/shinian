@@ -25,6 +25,7 @@ import type { MemorySettingConfirmationState } from '../preferences';
 import { useDesktop } from '../desktop/DesktopContext';
 import Pill from '../ui/Pill';
 import { withReturnTo } from '../ui/ReturnBar';
+import type { BriefingTab } from './DailyBriefingModal';
 import styles from './TodayContextPanel.module.css';
 
 export interface TodayContextPanelProps {
@@ -46,6 +47,7 @@ export interface TodayContextPanelProps {
   turnCount: number;
   todayRefreshKey?: number;
   onTodayOverviewChange?: (overview: TodayOverview) => void;
+  onOpenBriefing?: (tab: BriefingTab) => void;
   onSwitchToDirectCapture: () => void;
 }
 
@@ -70,6 +72,7 @@ export default function TodayContextPanel({
   turnCount,
   todayRefreshKey = 0,
   onTodayOverviewChange,
+  onOpenBriefing,
   onSwitchToDirectCapture,
 }: TodayContextPanelProps) {
   const [tz] = useDisplayTimezone();
@@ -106,6 +109,23 @@ export default function TodayContextPanel({
     };
   }, [loadPanelData, todayRefreshKey]);
 
+  // 订阅同源 BroadcastChannel：全局速记浮窗保存新念头/外部资料后实时刷新今日面板
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let ch: BroadcastChannel | null = null;
+    try {
+      ch = new BroadcastChannel('shinian:data-sync');
+      ch.onmessage = () => {
+        void loadPanelData();
+      };
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      ch?.close();
+    };
+  }, [loadPanelData]);
+
   async function handleCompleteTodo(todo: TodayTodoItem) {
     if (completingTodoId) return;
     setCompletingTodoId(todo.id);
@@ -129,6 +149,40 @@ export default function TodayContextPanel({
 
   return (
     <div className={styles.panel}>
+      {/* 高频日间工作流入口：每日早报、晚间日记草稿与全局速记快捷键 */}
+      <section className={styles.block} data-testid="today-briefing-quickbar">
+        <div className={styles.briefBar}>
+          {onOpenBriefing && (
+            <>
+              <button
+                type="button"
+                className={`${styles.briefBtn} ${todayOverview?.currentBucket !== 'evening' ? styles.briefBtnPrimary : ''}`}
+                onClick={() => onOpenBriefing('morning')}
+                data-testid="today-panel-open-morning"
+              >
+                ☀️ 每日早报
+              </button>
+              <button
+                type="button"
+                className={`${styles.briefBtn} ${todayOverview?.currentBucket === 'evening' ? styles.briefBtnPrimary : ''}`}
+                onClick={() => onOpenBriefing('evening')}
+                data-testid="today-panel-open-evening"
+              >
+                🌙 晚间日记草稿
+              </button>
+            </>
+          )}
+          <Link
+            to="/quick-capture"
+            className={styles.briefBtn}
+            title="桌面端可在任意软件按 Alt+Shift+N 或 Ctrl+Shift+Space 全局秒开速记浮窗"
+            data-testid="today-panel-quick-capture"
+          >
+            ⚡ 速记 (Alt+Shift+N)
+          </Link>
+        </div>
+      </section>
+
       {/* 0. 今日时段优先级清单与日程（核心高频区） */}
       <section className={styles.block} data-testid="today-priority-checklist-section">
         <div className={styles.headRow}>

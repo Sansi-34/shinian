@@ -73,6 +73,16 @@ export const chatInput = z.strictObject({
   timezone: z.string().trim().max(100).optional(),
 });
 
+/** 实时联网检索或网页抓取到的结构化公开来源（用于前端来源卡片与一键收入资料/念头）。 */
+export type CompanionWebSource = {
+  title: string;
+  url: string;
+  snippet: string;
+  engine: string;
+  kind: 'search_hit' | 'webpage';
+  publishedAt?: string | null;
+};
+
 /** 后端返回给前端的结构化结果（§13 的状态机由前端据此区分）。 */
 export type CompanionResponse = {
   status: 'answered' | 'needs_confirmation' | 'no_evidence';
@@ -127,6 +137,8 @@ export type CompanionResponse = {
   agentWithheld?: ReadonlyArray<unknown>;
   /** 工具循环的步骤（仅 useTools 路径）。 */
   steps?: Array<{ toolId: string; permissionStatus: string; executionStatus: string }>;
+  /** 实时联网检索/网页正文读取到的结构化公开来源（仅本轮启用联网且有结果时返回）。 */
+  webSources?: CompanionWebSource[];
   degraded: string;
   /** 模型调用失败/被拒绝时的真实错误码，供持久化层准确记录 failed 状态。 */
   errorCode?: string | null;
@@ -478,6 +490,7 @@ export async function respond(
   // 将外部不可信资料通过标准 toolResults 纳入上下文与 P0-01 出站账本。
   const webToolResults: ToolResultEntry[] = [];
   const webSteps: Array<{ toolId: string; permissionStatus: string; executionStatus: string }> = [];
+  const webSources: CompanionWebSource[] = [];
   const isPureGreeting = /^(?:你好|您好|嗨|哈喽|早安|晚安|hi|hello|hey|谢谢|感谢|多谢|好的|好呀|收到|明白|ok|okay|嗯|哦|哈哈|再见|拜拜)[！!。.~～\s]*$/i.test(
     input.input.trim(),
   );
@@ -500,6 +513,13 @@ export async function respond(
               title: `网页正文：${page.title}`,
               text: `URL: ${page.url}\n标题: ${page.title}\n正文摘录:\n${page.text}`,
               permission: 'granted',
+            });
+            webSources.push({
+              title: page.title || targetUrl,
+              url: page.url,
+              snippet: page.text.replace(/\s+/g, ' ').trim().slice(0, 280),
+              engine: 'webpage',
+              kind: 'webpage',
             });
             webSteps.push({
               toolId: 'internal.fetch_webpage',
@@ -533,6 +553,16 @@ export async function respond(
               text: lines.join('\n'),
               permission: 'granted',
             });
+            for (const item of searchRes.items) {
+              webSources.push({
+                title: item.title,
+                url: item.url,
+                snippet: item.snippet,
+                engine: item.engine,
+                kind: 'search_hit',
+                ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
+              });
+            }
             webSteps.push({
               toolId: 'internal.web_search',
               permissionStatus: 'allowed',
@@ -710,6 +740,11 @@ export async function respond(
       basis: item.basis, section: item.section,
     }));
 
+  const finalDisclosure: ContextDisclosure = {
+    ...contextDisclosure(bundle, parsed.sourceRefs ?? []),
+    ...(webSources.length > 0 ? { webSources } : {}),
+  };
+
   return {
     status: 'answered',
     intent: resolution,
@@ -720,8 +755,9 @@ export async function respond(
     question: null,
     candidates: [],
     citations,
-    disclosure: contextDisclosure(bundle, parsed.sourceRefs ?? []),
+    disclosure: finalDisclosure,
     ...(webSteps.length > 0 ? { steps: webSteps } : {}),
+    ...(webSources.length > 0 ? { webSources } : {}),
     degraded: 'none',
     observability: {
       promptVersion: COMPANION_PROMPT_VERSION,

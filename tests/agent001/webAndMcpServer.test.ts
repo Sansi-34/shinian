@@ -609,3 +609,116 @@ test('A10 Markdown 解析器：GFM 表格、粗体嵌套行内代码、外链安
   const xssTokens = md.parseInlineTokens('[点我](javascript:alert(1))');
   assert.equal(xssTokens.some((t) => t.type === 'link'), false);
 });
+
+test('A11 每日早报（GET /api/briefing/morning）与晚间自动汇总日记草稿（确认前绝不静默落正式日记）', async () => {
+  // 1) 创建今日 1 条念头与 1 条待办实践
+  const capRes = await fetch(`${baseUrl}/api/captures`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ rawText: '今天把速记浮窗和每日早报打通了，体验流畅很多。' }),
+  });
+  assert.ok(capRes.status === 200 || capRes.status === 201, `expected 200/201, got ${capRes.status}`);
+  const capPayload = (await capRes.json()) as { capture?: { id: string }; id?: string };
+  const capId = capPayload.capture?.id ?? capPayload.id ?? '';
+  assert.ok(capId.length > 0);
+
+  const attRes = await fetch(`${baseUrl}/api/captures/${capId}/attempts`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({
+      step: '[上午 · P0] 联调 Hob MCP 与全局速记浮窗',
+      operationId: 'test-a11-attempt-1',
+    }),
+  });
+  assert.ok(attRes.status === 200 || attRes.status === 201, `expected 200/201, got ${attRes.status}`);
+
+  // 2) 拉取每日早报
+  const morningRes = await fetch(`${baseUrl}/api/briefing/morning?timezone=Asia%2FShanghai`, {
+    headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
+  });
+  assert.equal(morningRes.status, 200);
+  const morning = (await morningRes.json()) as {
+    dateKey: string;
+    greeting: string;
+    focusHeadline: string;
+    topPriorities: Array<{ cleanTitle: string; priority: string }>;
+    recentCaptures: Array<{ id: string; excerpt: string }>;
+  };
+  assert.match(morning.dateKey, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(morning.greeting.length > 0);
+  assert.ok(morning.recentCaptures.some((c) => c.id === capId));
+  assert.ok(morning.topPriorities.some((t) => t.cleanTitle.includes('联调 Hob MCP') && t.priority === 'P0'));
+
+  // 3) 生成晚间日记草稿（纯本地确定性模式）：绝不静默写入正式成长日记
+  const eveningRes = await fetch(`${baseUrl}/api/briefing/evening-draft`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ dateKey: morning.dateKey, timezone: 'Asia/Shanghai', useAi: false }),
+  });
+  assert.equal(eveningRes.status, 200);
+  const evening = (await eveningRes.json()) as {
+    dateKey: string;
+    generatedBy: string;
+    bodyMarkdown: string;
+    counts: { captures: number; totalMaterials: number };
+    sources: Array<{ sourceRef: string }>;
+    existingDiary: { status: string } | null;
+  };
+  assert.equal(evening.dateKey, morning.dateKey);
+  assert.equal(evening.generatedBy, 'local_deterministic');
+  assert.ok(evening.counts.captures >= 1);
+  assert.ok(evening.bodyMarkdown.includes('速记浮窗'));
+  assert.ok(evening.sources.some((s) => s.sourceRef === `capture:${capId}`));
+  assert.equal(evening.existingDiary, null);
+
+  // 校验此时服务端仍无已确认日记（严禁未确认静默入库）
+  const beforeConfirm = await fetch(`${baseUrl}/api/diaries/${morning.dateKey}`, {
+    headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
+  });
+  assert.equal(beforeConfirm.status, 200);
+  const beforeData = (await beforeConfirm.json()) as { diary: unknown };
+  assert.equal(beforeData.diary, null);
+
+  // 4) 用户显式确认入库后，再次拉取晚间草稿应如实回报 existingDiary=user_confirmed 且绝不覆盖原正文
+  const confirmRes = await fetch(`${baseUrl}/api/diaries/${morning.dateKey}/confirm`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({
+      bodyMarkdown: evening.bodyMarkdown + '\n\n手写补充：今天节奏很好。',
+      timezone: 'Asia/Shanghai',
+      origin: 'manual',
+      sources: evening.sources,
+      note: '测试晚间汇总确认',
+    }),
+  });
+  assert.equal(confirmRes.status, 200);
+
+  const afterEveningRes = await fetch(`${baseUrl}/api/briefing/evening-draft`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ dateKey: morning.dateKey, timezone: 'Asia/Shanghai', useAi: false }),
+  });
+  assert.equal(afterEveningRes.status, 200);
+  const afterEvening = (await afterEveningRes.json()) as {
+    existingDiary: { status: string; bodyMarkdown: string } | null;
+  };
+  assert.equal(afterEvening.existingDiary?.status, 'user_confirmed');
+  assert.ok(afterEvening.existingDiary?.bodyMarkdown.includes('手写补充：今天节奏很好'));
+});
+
+test('A12 联网来源卡片透传与 Electron 全局快捷键速记浮窗生命周期护栏', () => {
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'desktop/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes('globalShortcut.register'), 'desktop/main.ts 必须注册全局速记快捷键');
+  assert.ok(mainSrc.includes('Alt+Shift+N'), 'desktop/main.ts 必须包含 Alt+Shift+N 快捷键');
+  assert.ok(mainSrc.includes('destroyQuickCaptureWindow()'), '主窗关闭与停机必须销毁速记浮窗防残留进程');
+  assert.ok(mainSrc.includes('unregisterQuickCaptureShortcuts()'), '停机必须注销全局快捷键');
+
+  const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/client/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('path="/quick-capture"'), 'App.tsx 必须注册 /quick-capture 速记浮窗路由');
+
+  const turnViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/client/v2/companion/CompanionTurnView.tsx'), 'utf8');
+  assert.ok(turnViewSrc.includes('WebSourcesCards'), 'CompanionTurnView 必须挂载联网来源卡片组件');
+
+  const companionSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/server/companion.ts'), 'utf8');
+  assert.ok(companionSrc.includes('webSources'), 'companion.ts 必须返回并持久化 webSources');
+});

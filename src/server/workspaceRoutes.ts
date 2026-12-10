@@ -19,6 +19,7 @@ import * as conversationTurn from './conversationTurn';
 import * as diaries from './diaryService';
 import * as sampleSeed from './sampleSeedService';
 import * as dailyPlanner from './dailyPlannerService';
+import * as dailyBrief from './dailyBriefService';
 import * as webAccess from './webAccessService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
@@ -974,6 +975,42 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
   }, (req) => {
     const query = z.strictObject({ timezone: z.string().trim().max(100).optional() }).parse(req.query);
     return dailyPlanner.getTodayOverview({ timezone: query.timezone });
+  });
+
+  // BRIEFING-001：每日早报（确定性本地秒出）& 晚间自动汇总日记草稿（只生成草稿，用户确认才入库）
+  bind('GET', '/api/briefing/morning', 'Get deterministic daily morning briefing (schedules, priorities, recent captures)', {
+    query: z.strictObject({
+      timezone: z.string().trim().max(100).optional(),
+    }),
+    result: z.unknown(),
+  }, (req) => {
+    const query = z.strictObject({ timezone: z.string().trim().max(100).optional() }).parse(req.query);
+    return dailyBrief.buildMorningBrief({ timezone: query.timezone });
+  });
+
+  bind('POST', '/api/briefing/evening-draft', 'Generate an editable evening growth diary summary draft without overwriting confirmed diary', {
+    body: z.strictObject({
+      dateKey: diaries.dateKeySchema.optional(),
+      timezone: z.string().trim().max(100).optional(),
+      useAi: z.boolean().optional(),
+      useMemory: z.boolean().optional(),
+    }),
+    result: z.unknown(),
+  }, async (req, reply) => {
+    const body = z.strictObject({
+      dateKey: diaries.dateKeySchema.optional(),
+      timezone: z.string().trim().max(100).optional(),
+      useAi: z.boolean().optional(),
+      useMemory: z.boolean().optional(),
+    }).parse(req.body ?? {});
+    return dailyBrief.buildEveningDiaryDraft({
+      accountId: req.session.accountId!,
+      dateKey: body.dateKey,
+      timezone: body.timezone,
+      useAi: body.useAi,
+      useMemory: body.useMemory,
+      signal: responseSignal(reply),
+    });
   });
 
   bind('POST', '/api/ai/daily-plan/propose', 'Analyze conversation/requirements into a time-bucket priority plan proposal', {

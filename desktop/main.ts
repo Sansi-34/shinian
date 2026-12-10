@@ -42,7 +42,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, safeStorage, screen, session, shell } from 'electron';
 import type {
   MenuItemConstructorOptions,
   MessageBoxOptions,
@@ -263,6 +263,8 @@ function syncLocalMcpDiscovery(port: number | null): void {
 let desktopToken: string | null = null;
 
 let mainWindow: BrowserWindow | null = null;
+let quickCaptureWindow: BrowserWindow | null = null;
+let registeredQuickCaptureShortcuts: string[] = [];
 let ipcGuard: IpcGuard | null = null;
 let sessionConfigured = false;
 /** 启动窗口尚未展示前收到第二次双击请求时置位，窗口就绪后立刻唤至前台。 */
@@ -1434,6 +1436,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
         logLine('warn', `Core ready 端口变化：${String(corePort)} → ${ready.port}，重绑令牌并重载窗口`);
         corePort = ready.port;
         syncLocalMcpDiscovery(ready.port);
+        destroyQuickCaptureWindow();
         const window = mainWindow;
         if (window !== null && !window.isDestroyed()) {
           bindDesktopTokenToWebContents(window);
@@ -1858,6 +1861,153 @@ function bindDesktopTokenToWebContents(window: BrowserWindow): void {
   }
 }
 
+/** 销毁全局速记浮窗并清理其内存令牌绑定。 */
+function destroyQuickCaptureWindow(): void {
+  const win = quickCaptureWindow;
+  quickCaptureWindow = null;
+  if (!win || win.isDestroyed()) return;
+  const wcId = win.webContents.id;
+  trustedWebContents.delete(wcId);
+  sessionTokens.delete(wcId);
+  try {
+    win.destroy();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 将速记浮窗定位到当前鼠标所在显示器工作区水平居中偏上（Spotlight 黄金视觉位）。 */
+function positionQuickCaptureWindow(win: BrowserWindow): void {
+  try {
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const area = display.workArea;
+    const [w] = win.getSize();
+    const x = Math.round(area.x + (area.width - w) / 2);
+    const y = Math.round(area.y + Math.max(48, Math.min(180, area.height * 0.2)));
+    win.setPosition(x, y, false);
+  } catch {
+    win.center();
+  }
+}
+
+/** 呼出或切换「系统级速记浮窗」（加载 /quick-capture，1 秒随手记念头/存链接）。 */
+function toggleQuickCaptureWindow(forceShow = false): void {
+  if (exitLatch || shuttingDown) return;
+  const port = corePort;
+  if (port === null) {
+    focusMainWindow();
+    return;
+  }
+
+  if (quickCaptureWindow !== null && !quickCaptureWindow.isDestroyed()) {
+    if (quickCaptureWindow.isVisible() && !forceShow) {
+      quickCaptureWindow.hide();
+      return;
+    }
+    bindDesktopTokenToWebContents(quickCaptureWindow);
+    positionQuickCaptureWindow(quickCaptureWindow);
+    quickCaptureWindow.show();
+    quickCaptureWindow.focus();
+    return;
+  }
+
+  const windowIcon = resolveWindowIcon();
+  const win = new BrowserWindow({
+    width: 580,
+    height: 336,
+    minWidth: 460,
+    minHeight: 260,
+    show: false,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    backgroundColor: '#121318',
+    title: '拾念 · 速记',
+    ...(windowIcon ? { icon: windowIcon } : {}),
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      preload: preloadFilePath(),
+      partition: SESSION_PARTITION,
+      devTools: !app.isPackaged,
+      spellcheck: false,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: false,
+    },
+  });
+
+  quickCaptureWindow = win;
+  const wcId = win.webContents.id;
+  bindDesktopTokenToWebContents(win);
+  hardenWebContents(win);
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    positionQuickCaptureWindow(win);
+    win.show();
+    win.focus();
+  });
+
+  // 常规使用期间点击关闭或 Esc（window.close）时仅隐藏以实现 <30ms 秒开复用；停机或主窗已关时正常销毁
+  win.on('close', (event) => {
+    if (!exitLatch && !shuttingDown && mainWindow !== null && !mainWindow.isDestroyed()) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  win.on('closed', () => {
+    trustedWebContents.delete(wcId);
+    sessionTokens.delete(wcId);
+    if (quickCaptureWindow === win) quickCaptureWindow = null;
+  });
+
+  void win.loadURL(`http://127.0.0.1:${port}/quick-capture`).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : 'unknown';
+    logLine('warn', `速记浮窗加载失败：${detail}`);
+  });
+}
+
+/** 幂等注册系统级全局速记快捷键（Alt+Shift+N 与备用 CommandOrControl+Shift+Space）。 */
+function registerQuickCaptureShortcuts(): void {
+  if (registeredQuickCaptureShortcuts.length > 0 || exitLatch || shuttingDown) return;
+  const candidates = ['Alt+Shift+N', 'CommandOrControl+Shift+Space'];
+  const bound: string[] = [];
+  for (const accelerator of candidates) {
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        toggleQuickCaptureWindow(false);
+      });
+      if (ok) bound.push(accelerator);
+    } catch {
+      /* 忽略被系统或其他应用占用的快捷键 */
+    }
+  }
+  registeredQuickCaptureShortcuts = bound;
+  if (bound.length > 0) {
+    logLine('info', `系统级全局速记快捷键已注册：${bound.join(' / ')}`);
+  } else {
+    logLine('warn', '未能注册系统级全局速记快捷键（可能与其他应用冲突），仍可通过菜单「应用 → 速记浮窗」打开。');
+  }
+}
+
+function unregisterQuickCaptureShortcuts(): void {
+  if (registeredQuickCaptureShortcuts.length === 0) return;
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* ignore */
+  }
+  registeredQuickCaptureShortcuts = [];
+}
+
 function createMainWindow(port: number): BrowserWindow {
   const geometry = resolveWindowGeometry();
   const windowIcon = resolveWindowIcon();
@@ -1927,8 +2077,14 @@ function createMainWindow(port: number): BrowserWindow {
   window.on('closed', () => {
     trustedWebContents.delete(windowWebContentsId);
     sessionTokens.delete(windowWebContentsId);
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      // 主窗口关闭时同步销毁隐藏的速记浮窗，确保 window-all-closed 正常触发并优雅释锁
+      destroyQuickCaptureWindow();
+    }
   });
+
+  registerQuickCaptureShortcuts();
 
   void window.loadURL(`http://127.0.0.1:${port}/`).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : 'unknown';
@@ -2188,6 +2344,14 @@ function installApplicationMenu(): void {
     {
       label: '应用',
       submenu: [
+        {
+          label: '速记浮窗（随手记念头/存链接）',
+          accelerator: 'Alt+Shift+N',
+          click: () => {
+            toggleQuickCaptureWindow(true);
+          },
+        },
+        { type: 'separator' },
         {
           label: '关于拾念 SHINIAN',
           click: () => {
@@ -3168,6 +3332,8 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
   //    若本函数已经是链内动作（例如链内抛出未捕获异常触发停机），直接执行以免自锁；
   //    门闩已保证不会有新的编排动作入队。
   const runCleanup = async (): Promise<void> => {
+    unregisterQuickCaptureShortcuts();
+    destroyQuickCaptureWindow();
     flushWindowGeometry(mainWindow);
     try {
       await appConfigWriteChain;

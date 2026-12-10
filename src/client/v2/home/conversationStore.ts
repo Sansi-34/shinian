@@ -164,6 +164,7 @@ function disclosureToTurnFields(
   | 'deliveryState'
   | 'deliveryNote'
   | 'citationState'
+  | 'webSources'
 > {
   const d = (msg.disclosure ?? null) as ContextDisclosure | null;
   if (!d) {
@@ -179,6 +180,7 @@ function disclosureToTurnFields(
       deliveryState: isDenied ? 'denied_not_sent' : 'sent',
       deliveryNote: isDenied ? '服务端出站授权门禁拦截了本轮请求，该轮未向模型发送内容。' : null,
       citationState: null,
+      webSources: [],
     };
   }
   const sentSources: CompanionSentItem[] = (d.sent ?? []).map((ref) => {
@@ -216,6 +218,7 @@ function disclosureToTurnFields(
         ? '连接失败或超时，无法确认外部模型是否收到该轮请求。'
         : null,
     citationState: d.citationState ?? null,
+    webSources: Array.isArray(d.webSources) ? d.webSources : [],
   };
 }
 
@@ -282,6 +285,7 @@ export function createBaseCompanionTurn(params: {
     topicId: params.topicId ?? null,
     topicTitle: params.topicTitle ?? null,
     toolSteps: [],
+    webSources: [],
     degraded: 'none',
     modelId: params.modelId ?? null,
     elapsedMs: null,
@@ -375,6 +379,10 @@ export function mergePersistedMessagesToTurns(
           citations: prev.citations.length > 0 ? prev.citations : target.citations,
           candidateSources: prev.candidateSources.length > 0 ? prev.candidateSources : target.candidateSources,
           toolSteps: prev.toolSteps.length > 0 ? prev.toolSteps : target.toolSteps,
+          webSources:
+            (target.webSources && target.webSources.length > 0)
+              ? target.webSources
+              : (prev.webSources ?? []),
           elapsedMs: prev.elapsedMs ?? target.elapsedMs,
           outboundRounds: prev.outboundRounds ?? target.outboundRounds,
           agentMemoryRevoked: prev.agentMemoryRevoked ?? target.agentMemoryRevoked,
@@ -1128,6 +1136,7 @@ function applyResponseToTurn(
     topicId: meta.topicId,
     topicTitle: meta.topicTitle,
     toolSteps: chatRes.steps ?? [],
+    webSources: chatRes.webSources ?? disclosure?.webSources ?? turn.webSources ?? [],
     degraded: chatRes.degraded || 'none',
     modelId: meta.modelId ?? turn.modelId,
     elapsedMs:

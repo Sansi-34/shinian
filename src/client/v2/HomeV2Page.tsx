@@ -70,6 +70,7 @@ import V2Shell from './V2Shell';
 import { useDesktop } from './desktop/DesktopContext';
 import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import TodayContextPanel from './home/TodayContextPanel';
+import DailyBriefingModal, { type BriefingTab } from './home/DailyBriefingModal';
 import OnboardingGuideCard from './home/OnboardingGuideCard';
 import {
   archiveVaultConversation,
@@ -404,6 +405,10 @@ export default function HomeV2Page() {
   const vaultId = workspace.vault?.vaultId ?? 'default';
   const [todayOverview, setTodayOverview] = useState<TodayOverview | null>(null);
   const [todayRefreshKey, setTodayRefreshKey] = useState(0);
+  const [briefingModal, setBriefingModal] = useState<{ open: boolean; tab: BriefingTab }>({
+    open: false,
+    tab: 'morning',
+  });
   // 输入框 @ 实时引用笔记/主题/经验/资料（FTS5 驱动）
   const [mentionedRefs, setMentionedRefs] = useState<Array<{ ref: string; title: string; badge: string }>>([]);
   const [mentionAnchor, setMentionAnchor] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -438,6 +443,23 @@ export default function HomeV2Page() {
       });
     return () => {
       alive = false;
+    };
+  }, []);
+
+  // 订阅同源 BroadcastChannel：速记浮窗保存新念头或外部资料后自动刷新首页侧栏与今日实况
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let ch: BroadcastChannel | null = null;
+    try {
+      ch = new BroadcastChannel('shinian:data-sync');
+      ch.onmessage = () => {
+        setTodayRefreshKey((k) => k + 1);
+      };
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      ch?.close();
     };
   }, []);
 
@@ -5679,6 +5701,7 @@ export default function HomeV2Page() {
           turnCount={turns.length}
           todayRefreshKey={todayRefreshKey}
           onTodayOverviewChange={setTodayOverview}
+          onOpenBriefing={(tab) => setBriefingModal({ open: true, tab })}
           onSwitchToDirectCapture={() => {
             selectMode('capture');
             textareaRef.current?.focus();
@@ -5726,6 +5749,22 @@ export default function HomeV2Page() {
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              className={styles.canvasGhostBtn}
+              onClick={() =>
+                setBriefingModal({
+                  open: true,
+                  tab: todayOverview?.currentBucket === 'evening' ? 'evening' : 'morning',
+                })
+              }
+              title="查看今日早报或一键生成晚间成长日记草稿（经你确认才入库）"
+              data-testid="home-topbar-briefing-btn"
+            >
+              <span>
+                {todayOverview?.currentBucket === 'evening' ? '🌙 晚间日记草稿' : '☀️ 每日早报'}
+              </span>
+            </button>
             <button
               type="button"
               className={`${styles.canvasGhostBtn}${rightPanelOpen ? ' ' + styles.canvasGhostBtnActive : ''}`}
@@ -7521,6 +7560,19 @@ export default function HomeV2Page() {
           }}
         />
       )}
+
+      <DailyBriefingModal
+        open={briefingModal.open}
+        initialTab={briefingModal.tab}
+        timezone={timezone}
+        aiReady={!offlineLocked && Boolean(aiSettings?.configured && aiSettings?.config?.enabled)}
+        useMemory={effectiveUseMemory}
+        onClose={() => setBriefingModal((prev) => ({ ...prev, open: false }))}
+        onDataChanged={() => {
+          setTodayRefreshKey((k) => k + 1);
+          void loadSidebar();
+        }}
+      />
     </V2Shell>
   );
 }

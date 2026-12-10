@@ -14,6 +14,7 @@ import type {
   CompanionIntent,
   CompanionSentItem,
   CompanionToolStep,
+  CompanionWebSource,
   ContextDisclosureCandidate,
   DailyPlanProposal,
   MemoryCandidateConflict,
@@ -42,6 +43,7 @@ import ContextSourcesPanel, {
 import MemorySuggestionBanner from '../memory/MemorySuggestionBanner';
 import CompanionToolStatus, { type RealStageKind } from './CompanionToolStatus';
 import DailyPlanCard from './DailyPlanCard';
+import WebSourcesCards from './WebSourcesCards';
 import {
   AmbiguityConfirmCard,
   InlineKnowledgeSuggestionCard,
@@ -113,6 +115,8 @@ export type CompanionTurn = {
   topicId: string | null;
   topicTitle: string | null;
   toolSteps: CompanionToolStep[];
+  /** 本轮实时联网检索/网页正文读取到的结构化公开来源（持久化于 disclosure.webSources） */
+  webSources?: CompanionWebSource[];
   degraded: string;
   modelId: string | null;
   elapsedMs: number | null;
@@ -344,6 +348,11 @@ export default function CompanionTurnView({
 
       {/* AI 主体自然回应 */}
       {turn.answer && <RichReplyText text={turn.answer} />}
+
+      {/* 联网参考来源结构化卡片：支持一键存为外部资料或记成念头 */}
+      {!turn.loading && turn.webSources && turn.webSources.length > 0 && (
+        <WebSourcesCards sources={turn.webSources} onSaved={onRefreshSidebar} />
+      )}
 
       {/* 上下文透明化：严格复用后端 OutboundLedger 与 ContextDisclosure 展示真实出站状态 */}
       {(turn.answer || isNonStandardDelivery) && (

@@ -1192,6 +1192,15 @@ export type ContextDisclosure = {
   budget?: ContextBudgetPlan;
   /** 本次纳入的工具结果条目（不含正文以外的任何推断）。 */
   toolResults?: Array<{ toolId: string; title: string | null; chars: number }>;
+  /** 本次实时联网检索或网页读取到的结构化公开来源（供前端展示参考卡片与一键收藏）。 */
+  webSources?: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    engine: string;
+    kind: 'search_hit' | 'webpage';
+    publishedAt?: string | null;
+  }>;
 };
 
 /**

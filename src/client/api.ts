@@ -177,6 +177,8 @@ import type {
   SyncRemoteConfigView,
   SyncTestResult,
   SyncRunSummary,
+  MorningBriefReport,
+  EveningDiaryDraftResult,
 } from './types';
 
 const API_BASE = '/api';
@@ -3540,6 +3542,29 @@ export const api = {
     if (timezone?.trim()) q.set('timezone', timezone.trim());
     const qs = q.toString();
     return request<TodayOverview>(qs ? `/today/overview?${qs}` : '/today/overview');
+  },
+
+  async getMorningBrief(timezone?: string, signal?: AbortSignal): Promise<MorningBriefReport> {
+    const q = new URLSearchParams();
+    if (timezone?.trim()) q.set('timezone', timezone.trim());
+    const qs = q.toString();
+    return request<MorningBriefReport>(qs ? `/briefing/morning?${qs}` : '/briefing/morning', { signal });
+  },
+
+  async generateEveningDiaryDraft(
+    input: { dateKey?: string; timezone?: string; useAi?: boolean; useMemory?: boolean } = {},
+    signal?: AbortSignal
+  ): Promise<EveningDiaryDraftResult> {
+    const body: Record<string, unknown> = {};
+    if (input.dateKey?.trim()) body.dateKey = input.dateKey.trim();
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim();
+    if (typeof input.useAi === 'boolean') body.useAi = input.useAi;
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    return request<EveningDiaryDraftResult>('/briefing/evening-draft', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
   },
 
   async proposeDailyPlan(
