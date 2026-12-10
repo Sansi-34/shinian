@@ -1,0 +1,29 @@
+{
+  "name": "shinian",
+  "displayName": "拾念 SHINIAN 外脑",
+  "version": "0.2.0",
+  "description": "连接你的「拾念 SHINIAN」个人知识与成长系统（Local-first 外脑）。支持 FTS5 全文检索、念头/文章/经验增删改查、主题归档、今日时段待办与成长日记读写，所有操作均受作用域权限与完整审计日志保护。",
+  "userConfig": {
+    "SHINIAN_AGENT_TOKEN": {
+      "type": "string",
+      "title": "拾念 Agent Token",
+      "description": "在「拾念桌面版 → 设置 → 联网与 Agent 接入」中点击「签发新令牌」生成（以 shn_ 开头）。建议按需勾选只读或读写作用域。",
+      "required": true,
+      "sensitive": true
+    },
+    "SHINIAN_MCP_URL": {
+      "type": "string",
+      "title": "拾念 MCP 地址",
+      "description": "连接本机拾念桌面版请保持默认 auto（会自动读取 ~/.shinian-mcp-endpoint.json，桌面版重启换端口也无需修改）；若连接云端 Docker 版，填写完整地址如 https://your-domain.com/mcp。",
+      "default": "auto"
+    }
+  },
+  "extensions": {
+    "com.hob.plugins": {
+      "icon": "icon.svg",
+      "publisher": "SHINIAN",
+      "categories": ["productivity"],
+      "permissions": ["network"]
+    }
+  }
+}

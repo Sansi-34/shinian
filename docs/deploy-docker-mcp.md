@@ -10,6 +10,7 @@
 
 | 接入方式 | 端点 / 命令 | 适用 Personal Agent 类型 | 特点 |
 | :--- | :--- | :--- | :--- |
+| **0. Hob 原生插件（最推荐本机 Hob）** | `node scripts/install-hob-plugin.mjs` | Hob / 魔改 Hob（`~/.hob/plugins/shinian`） | 原生图形化密码框配置 Token、端口 `auto` 自动发现、直连 14 个工具 |
 | **1. MCP Streamable HTTP（推荐）** | `POST https://<你的域名>/mcp` | 原生支持远程 MCP HTTP 的 Agent（现代 Muse、Claude、Cursor、支持 MCP 插件的 Grok Bot） | 零本地脚本，直接远端读写 14 个外脑工具 + 3 类资源 |
 | **2. MCP Stdio 本地桥接** | `node scripts/shinian-mcp-stdio.mjs` | 仅支持本地命令行 `stdio` MCP 的魔改 Hob / 桌面 Agent 客户端 | 零 npm 依赖，只需 Node.js ≥ 20，自动桥接到远程/本地拾念 |
 | **3. OpenAPI 3.1 / REST API** | `https://<你的域名>/api/agent/v1/*`<br>Schema: `/api/agent/v1/openapi.json` | 不支持 MCP、只支持 Function Calling / HTTP Tool / Custom Action 的自改 Bot（Grok Bot、魔改 Hob 插件等） | 标准 JSON REST CRUD，一条 `curl` 就能测通 |

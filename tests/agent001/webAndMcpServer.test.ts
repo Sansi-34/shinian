@@ -722,3 +722,94 @@ test('A12 联网来源卡片透传与 Electron 全局快捷键速记浮窗生命
   const companionSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/server/companion.ts'), 'utf8');
   assert.ok(companionSrc.includes('webSources'), 'companion.ts 必须返回并持久化 webSources');
 });
+
+test('A13 Hob 原生插件包完整性与 MCP Stdio 桥接子进程真实握手（2025-11-25）+ 工具调用', async () => {
+  const { spawn } = await import('node:child_process');
+  const pluginDir = path.join(REPO_ROOT, 'integrations', 'hob-plugin');
+  const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8')) as {
+    name: string;
+    userConfig: Record<string, unknown>;
+  };
+  const mcpCfg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp.json'), 'utf8')) as {
+    mcpServers: Record<string, { command: string; args: string[] }>;
+  };
+  assert.equal(manifest.name, 'shinian');
+  assert.ok(manifest.userConfig.SHINIAN_AGENT_TOKEN);
+  assert.ok(manifest.userConfig.SHINIAN_MCP_URL);
+  assert.equal(mcpCfg.mcpServers.shinian?.command, 'node');
+  assert.equal(fs.existsSync(path.join(pluginDir, 'bridge.mjs')), true);
+  assert.equal(fs.existsSync(path.join(pluginDir, 'icon.svg')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'install-hob-plugin.mjs')), true);
+
+  // 签发令牌并通过真实 Stdio 桥接子进程握手（模拟 Hob pi-mcp 行为）
+  const tokRes = await fetch(`${baseUrl}/api/settings/agent-tokens`, {
+    method: 'POST',
+    headers: desktopHeaders(),
+    body: JSON.stringify({ name: 'Hob Stdio Bridge Test', scopes: ['read', 'write'] }),
+  });
+  assert.equal(tokRes.status, 201);
+  const { secretToken } = (await tokRes.json()) as { secretToken: string };
+
+  const child = spawn(process.execPath, [path.join(pluginDir, 'bridge.mjs')], {
+    env: {
+      ...process.env,
+      SHINIAN_MCP_URL: `${baseUrl}/mcp`,
+      SHINIAN_AGENT_TOKEN: secretToken,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const responses: Array<Record<string, unknown>> = [];
+  let buf = '';
+  const waiters: Array<() => void> = [];
+  child.stdout.on('data', (chunk: Buffer) => {
+    buf += chunk.toString('utf8');
+    let nl = buf.indexOf('\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) {
+        responses.push(JSON.parse(line) as Record<string, unknown>);
+        while (waiters.length > 0) waiters.shift()?.();
+      }
+      nl = buf.indexOf('\n');
+    }
+  });
+
+  const waitForCount = async (n: number) => {
+    const deadline = Date.now() + 8000;
+    while (responses.length < n) {
+      if (Date.now() > deadline) throw new Error(`等待 Stdio 桥接响应超时（期望 ${n}，实际 ${responses.length}）`);
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+        setTimeout(resolve, 100);
+      });
+    }
+  };
+
+  try {
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'hob-test', version: '1.0' } },
+      }) + '\n',
+    );
+    await waitForCount(1);
+    const initResp = responses[0] as { id: number; result: { protocolVersion: string } };
+    assert.equal(initResp.id, 1);
+    assert.equal(initResp.result.protocolVersion, '2025-11-25');
+
+    // 发送无 id 的 notifications/initialized 不得产生错误回包
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+    await waitForCount(2);
+    const toolsResp = responses[1] as { id: number; result: { tools: Array<{ name: string }> } };
+    assert.equal(toolsResp.id, 2);
+    assert.ok(toolsResp.result.tools.length >= 14);
+    assert.ok(toolsResp.result.tools.some((t) => t.name === 'shinian_search'));
+  } finally {
+    child.kill();
+  }
+});

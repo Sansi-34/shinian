@@ -3,15 +3,15 @@
  * 拾念 SHINIAN · 零依赖 MCP Stdio → Streamable HTTP 桥接脚本（AGENT-MCP-001）
  *
  * 适用场景：
- *  - 任何支持本地 stdio 命令拉起 MCP Server 的 Personal Agent（如魔改 Hob、Muse、Claude Desktop、Cursor 等），
- *    无需额外安装 npm 包，直接用本机 Node.js >= 20 运行此脚本即可桥接到本地桌面版或云端 Docker 版拾念。
+ *  - Hob 原生插件（integrations/hob-plugin/bridge.mjs）、魔改 Hob、Muse、Grok Bot、Claude Desktop、Cursor 等
+ *    任何支持本地 stdio 命令拉起 MCP Server 的 Personal Agent。
  *
  * 环境变量：
  *  - SHINIAN_MCP_URL：
  *      · 留空或设为 "auto"（推荐本机桌面版）：每次请求自动读取 `~/.shinian-mcp-endpoint.json` 中正在运行的
- *        拾念桌面版实时端口（桌面版重启换端口也无需改 Hob 配置、无需重启 Hob！）；若未启动桌面版则回落 http://127.0.0.1:3000/mcp；
+ *        拾念桌面版实时端口（桌面版重启换端口也无需改配置、无需重启 Hob！）；若未启动则回落 http://127.0.0.1:3000/mcp；
  *      · 指定固定地址：例如 https://shinian.example.com/mcp 或 http://127.0.0.1:3000/mcp。
- *  - SHINIAN_AGENT_TOKEN：在「拾念 → 设置 → 联网与 Agent 接入」签发的 shn_... 令牌
+ *  - SHINIAN_AGENT_TOKEN：在「拾念 → 设置 → 联网与 Agent 接入」签发的 shn_... 令牌。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +24,7 @@ const discoveryFile = path.join(os.homedir(), '.shinian-mcp-endpoint.json');
 
 if (!token) {
   process.stderr.write(
-    '[shinian-mcp-stdio] 缺少环境变量 SHINIAN_AGENT_TOKEN（请在拾念「设置 → 联网与 Agent 接入」创建 Token）。\n',
+    '[shinian-mcp-stdio] 缺少环境变量 SHINIAN_AGENT_TOKEN（请在拾念「设置 → 联网与 Agent 接入」创建 Token 后填入插件配置）。\n',
   );
   process.exit(1);
 }
@@ -70,6 +70,12 @@ rl.on('line', async (line) => {
     return;
   }
 
+  const isNotification =
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    !('id' in parsed);
+
   const endpoint = resolveEndpoint();
   try {
     const res = await fetch(endpoint, {
@@ -82,7 +88,7 @@ rl.on('line', async (line) => {
       body: JSON.stringify(parsed),
     });
 
-    if (res.status === 202 || res.status === 204) {
+    if (res.status === 202 || res.status === 204 || isNotification) {
       return;
     }
 
@@ -90,12 +96,18 @@ rl.on('line', async (line) => {
     if (!res.ok) {
       const id = parsed && typeof parsed === 'object' && 'id' in parsed ? parsed.id : null;
       if (id !== undefined) {
+        const hint =
+          res.status === 401
+            ? '令牌无效、已停用或已吊销，请检查拾念「设置 → 联网与 Agent 接入」中的 Token。'
+            : res.status === 403
+              ? '当前 Token 权限不足（缺少 read/write/delete 对应作用域）。'
+              : text.slice(0, 300);
         writeJsonLine({
           jsonrpc: '2.0',
           id,
           error: {
             code: -32000,
-            message: `HTTP ${res.status} (${endpoint}): ${text.slice(0, 300)}`,
+            message: `HTTP ${res.status} (${endpoint}): ${hint}`,
           },
         });
       }
@@ -106,6 +118,7 @@ rl.on('line', async (line) => {
       process.stdout.write(`${text.trim()}\n`);
     }
   } catch (err) {
+    if (isNotification) return;
     const id = parsed && typeof parsed === 'object' && 'id' in parsed ? parsed.id : null;
     if (id !== undefined) {
       writeJsonLine({
@@ -113,7 +126,7 @@ rl.on('line', async (line) => {
         id,
         error: {
           code: -32001,
-          message: `无法连接拾念服务（${endpoint}，请确认拾念桌面版或服务已启动）：${err instanceof Error ? err.message : String(err)}`,
+          message: `无法连接拾念服务（${endpoint}，请确认拾念桌面版已启动或云端地址正确）：${err instanceof Error ? err.message : String(err)}`,
         },
       });
     }
