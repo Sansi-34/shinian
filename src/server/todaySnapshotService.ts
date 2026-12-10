@@ -51,6 +51,9 @@ export interface TodayTodoItem {
   cleanTitle: string;
   bucket: TimeBucket;
   priority: PlanPriority;
+  state: string;
+  completed: boolean;
+  revision: number;
   scheduledStartTime: string | null;
   scheduledEndTime: string | null;
   createdAt: number;
@@ -78,6 +81,7 @@ export interface TodayOverview {
     schedules: number;
     todos: number;
     p0Todos: number;
+    completedToday: number;
   };
 }
 
@@ -218,6 +222,8 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
     id: string;
     capture_id: string | null;
     step: string;
+    state: string;
+    revision: number;
     created_at: number;
     updated_at: number;
   };
@@ -225,15 +231,18 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
   try {
     attemptRows = sqlite
       .prepare(
-        `SELECT a.id, a.capture_id, a.step, a.created_at, a.updated_at
+        `SELECT a.id, a.capture_id, a.step, a.state, a.revision, a.created_at, a.updated_at
            FROM attempts a
            LEFT JOIN captures c ON c.id = a.capture_id
-          WHERE a.state = 'todo'
+          WHERE (
+                  a.state IN ('todo', 'in_progress')
+                  OR (a.state = 'done' AND a.updated_at >= ? AND a.updated_at < ?)
+                )
             AND (c.id IS NULL OR c.archived_at IS NULL)
-          ORDER BY a.updated_at DESC, a.created_at DESC
-          LIMIT 24`,
+          ORDER BY a.created_at DESC
+          LIMIT 30`,
       )
-      .all() as AttemptTodoRow[];
+      .all(dayStart, dayEnd) as AttemptTodoRow[];
   } catch {
     attemptRows = [];
   }
@@ -249,6 +258,9 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
       cleanTitle: parsed.cleanTitle,
       bucket: parsed.bucket,
       priority: parsed.priority,
+      state: row.state,
+      completed: row.state === 'done',
+      revision: row.revision ?? 1,
       scheduledStartTime: sched?.startTime ?? null,
       scheduledEndTime: sched?.endTime ?? null,
       createdAt: row.created_at,
@@ -270,7 +282,7 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
       (a, b) =>
         priorityRank[a.priority] - priorityRank[b.priority]
         || (a.scheduledStartTime ?? '99:99').localeCompare(b.scheduledStartTime ?? '99:99')
-        || b.updatedAt - a.updatedAt,
+        || b.createdAt - a.createdAt,
     );
   }
 
@@ -289,6 +301,9 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
     recentDiaries = [];
   }
 
+  const openOnly = todos.filter((t) => !t.completed);
+  const completedToday = todos.length - openOnly.length;
+
   return {
     dateKey: localDate.text,
     weekday,
@@ -301,8 +316,9 @@ export function getTodayOverview(options: { timezone?: string | null; nowMs?: nu
     recentDiaries,
     counts: {
       schedules: schedules.length,
-      todos: todos.length,
-      p0Todos: todos.filter((t) => t.priority === 'P0').length,
+      todos: openOnly.length,
+      p0Todos: openOnly.filter((t) => t.priority === 'P0').length,
+      completedToday,
     },
   };
 }
@@ -343,7 +359,9 @@ export function buildTodayBriefForAi(options: {
     ...overview.buckets.afternoon,
     ...overview.buckets.evening,
     ...overview.buckets.later,
-  ].slice(0, 10);
+  ]
+    .filter((t) => !t.completed)
+    .slice(0, 10);
 
   const openTodos = orderedTodos.map(
     (t) => `${formatTodoPrefix(t.bucket, t.priority)} ${t.cleanTitle.slice(0, 80)}`,

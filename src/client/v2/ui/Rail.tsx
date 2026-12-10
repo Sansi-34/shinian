@@ -1,14 +1,21 @@
-// V2 / 桌面统一导航栏（DESKTOP-006-UI 信息架构收敛）：
-//  - 六大核心空间清晰置顶/主位：今天、念头、主题、知识大脑、成长、设置；
-//  - 扩展工作台（规划、日程、经验库、个人资料、个人记忆、深度研究、问我的记录、阶段回顾、操作动态）
-//    收纳于默认折叠、可记忆状态的「更多空间」分组，零删减必要能力、大幅减少视觉拥挤；
-//  - 重复入口去重：工作空间切换由顶栏 Vault 药丸与「设置 → 工作空间」统一承载，
-//    仅在 Vault 异常或主密钥保护降级时在底部显式警示直达 `/workspace`；
-//    低频停机灾备统一归入「设置 → 备份与恢复」与命令面板（⌘/Ctrl+K）。
+// V2 / 桌面统一导航单侧栏（macOS Tahoe 磨砂毛玻璃 × 拾念原生 1.75px 克制单色线性图标）：
+//  - 顶部整合折叠开关、快速开启新对话与 Spotlight 风格磨砂搜索槽（⌘/Ctrl+K），彻底取代旧顶栏；
+//  - 100% 延续拾念原有 1.75px 单色几何线性图标（今天、念头、主题、知识大脑、成长 + 默认折叠的「更多空间」）；
+//  - 中部自然收纳「最近对话」轻量列表，取代首页原本占宽的第二侧栏；
+//  - 底部整合「设置」与「浅色/深色」单色线性切换图标，彻底取代旧底部状态栏。
 import { useEffect, useState } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import api from '../../api';
+import type { Conversation } from '../../types';
 import { useDesktop } from '../desktop/DesktopContext';
+import {
+  deleteVaultConversation,
+  getVaultConversationSnapshot,
+  hydrateVaultConversations,
+  selectVaultConversation,
+  startNewBlankConversation,
+  subscribeVaultConversations,
+} from '../home/conversationStore';
 import { preloadRouteChunk } from '../routePreloader';
 import { useV2Theme } from '../theme';
 import styles from './Rail.module.css';
@@ -59,9 +66,11 @@ const ICONS = {
   moon: 'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',
   out: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
   chevron: 'm9 6 6 6-6 6',
+  plus: 'M12 5v14M5 12h14',
+  sidebar: 'M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5zM9 4v16',
 } as const;
 
-function Icon({ name, size = 17 }: { name: IconName; size?: number }) {
+function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
     <svg
       width={size}
@@ -118,9 +127,31 @@ function NavItem({
 
 export default function Rail() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [moreOpen, setMoreOpen] = useState(false);
   const [theme, changeTheme] = useV2Theme();
-  const { workspace, runtimeStatus, sidebarCollapsed, moreSpacesOpen, setMoreSpacesOpen } = useDesktop();
+  const {
+    workspace,
+    runtimeStatus,
+    sidebarCollapsed,
+    toggleSidebar,
+    moreSpacesOpen,
+    setMoreSpacesOpen,
+    setCommandOpen,
+    modKey,
+  } = useDesktop();
+
+  const vaultId = workspace.vault?.vaultId ?? 'default';
+  const [convSnap, setConvSnap] = useState(() => getVaultConversationSnapshot(vaultId));
+
+  useEffect(() => {
+    setConvSnap(getVaultConversationSnapshot(vaultId));
+    const unsub = subscribeVaultConversations(vaultId, () => {
+      setConvSnap(getVaultConversationSnapshot(vaultId));
+    });
+    void hydrateVaultConversations(vaultId);
+    return unsub;
+  }, [vaultId]);
 
   const isDesktop = workspace.mode === 'desktop';
   const vaultAlert = isDesktop && runtimeStatus.showRailAlert;
@@ -145,68 +176,196 @@ export default function Rail() {
     window.location.assign('/login');
   }
 
+  function handleStartNewChat() {
+    startNewBlankConversation(vaultId);
+    if (location.pathname !== '/') {
+      navigate('/');
+    }
+  }
+
+  function handleSelectConversation(conv: Conversation) {
+    void selectVaultConversation(vaultId, conv.id);
+    if (location.pathname !== '/') {
+      navigate('/');
+    }
+  }
+
   return (
     <>
       <aside
         className={`${styles.rail} ${sidebarCollapsed ? styles.collapsed : styles.expanded}`}
         aria-label="主导航"
       >
+        {/* 桌面端侧栏头部：极简应用标识 + 折叠侧栏 + 开启新对话 */}
+        <div className={`${styles.headerArea} ${styles.desktopOnly}`}>
+          {!sidebarCollapsed && <span className={styles.brandName}>拾念</span>}
+          <div className={styles.headerActions}>
+            <button
+              type="button"
+              className={styles.iconActionBtn}
+              onClick={toggleSidebar}
+              title={sidebarCollapsed ? `展开侧边栏 (${modKey}+B)` : `折叠侧边栏 (${modKey}+B)`}
+              aria-label={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
+              data-testid="topbar-sidebar-toggle"
+            >
+              <Icon name="sidebar" size={15} />
+            </button>
+            {!sidebarCollapsed && (
+              <button
+                type="button"
+                className={styles.iconActionBtn}
+                onClick={handleStartNewChat}
+                title="开启新对话"
+                aria-label="开启新对话"
+                data-testid="rail-new-chat-btn"
+              >
+                <Icon name="plus" size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Spotlight 风格磨砂搜索槽 */}
+        <div className={`${styles.searchWrap} ${styles.desktopOnly}`}>
+          {!sidebarCollapsed ? (
+            <button
+              type="button"
+              className={styles.searchSlot}
+              onClick={() => setCommandOpen(true)}
+              aria-label={`打开全局搜索与命令面板 (${modKey}+K)`}
+              data-testid="rail-search-trigger"
+            >
+              <span className={styles.searchSlotLeft}>
+                <Icon name="search" size={13} />
+                <span>搜索</span>
+              </span>
+              <kbd className={styles.searchKbd}>{modKey === '⌘' ? '⌘K' : 'Ctrl K'}</kbd>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.link}
+              onClick={() => setCommandOpen(true)}
+              aria-label="搜索"
+              title={`搜索 (${modKey}+K)`}
+            >
+              <span className={styles.iconBox}>
+                <Icon name="search" size={16} />
+              </span>
+              <span className={styles.tip}>搜索</span>
+            </button>
+          )}
+        </div>
+
         <div className={styles.scrollArea}>
           <div className={styles.group}>
-            {!sidebarCollapsed && <div className={styles.sectionTitle}>工作空间</div>}
             {CORE_SPACES.map((item) => (
               <NavItem key={item.to} item={item} collapsed={sidebarCollapsed} />
             ))}
+
+            {/* 展开态：默认折叠的「更多空间」线性行 */}
+            {!sidebarCollapsed ? (
+              <div className={styles.desktopOnly}>
+                <button
+                  type="button"
+                  className={styles.moreRowBtn}
+                  onClick={() => setMoreSpacesOpen(!moreSpacesOpen)}
+                  aria-expanded={moreSpacesOpen}
+                >
+                  <span className={styles.moreRowLeft}>
+                    <span className={styles.iconBox}>
+                      <Icon name="dots" size={16} />
+                    </span>
+                    <span>更多空间</span>
+                    {inWorkspaces && !moreSpacesOpen && (
+                      <span className={styles.activeDot} aria-label="当前位于扩展空间内" />
+                    )}
+                  </span>
+                  <span className={`${styles.chevron} ${moreSpacesOpen ? styles.chevronOpen : ''}`}>
+                    <Icon name="chevron" size={13} />
+                  </span>
+                </button>
+                {moreSpacesOpen && (
+                  <div className={styles.subGroup}>
+                    {WORKSPACES.map((item) => (
+                      <NavItem key={item.to} item={item} collapsed={false} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className={styles.desktopOnly}>
+                <button
+                  type="button"
+                  className={[styles.link, moreOpen || inWorkspaces ? styles.active : '']
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => setMoreOpen((v) => !v)}
+                  aria-label="更多空间"
+                  aria-expanded={moreOpen}
+                  aria-haspopup="menu"
+                >
+                  <span className={styles.iconBox}>
+                    <Icon name="dots" />
+                  </span>
+                  <span className={styles.tip}>更多空间</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className={`${styles.sep} ${styles.desktopOnly}`} aria-hidden="true" />
-
-          {/* 展开态：默认折叠的扩展工作台，保持主导航安静收敛，不删减任何既有能力 */}
-          {!sidebarCollapsed ? (
-            <div className={`${styles.group} ${styles.desktopOnly}`}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                onClick={() => setMoreSpacesOpen(!moreSpacesOpen)}
-                aria-expanded={moreSpacesOpen}
-              >
-                <span className={styles.sectionToggleLabel}>
-                  <span>更多空间</span>
-                  {inWorkspaces && !moreSpacesOpen && (
-                    <span className={styles.activeDot} aria-label="当前位于扩展空间内" />
-                  )}
-                </span>
-                <span className={`${styles.chevron} ${moreSpacesOpen ? styles.chevronOpen : ''}`}>
-                  <Icon name="chevron" size={13} />
-                </span>
-              </button>
-              {moreSpacesOpen &&
-                WORKSPACES.map((item) => (
-                  <NavItem key={item.to} item={item} collapsed={false} />
-                ))}
-            </div>
-          ) : (
-            <div className={`${styles.group} ${styles.desktopOnly}`}>
-              <button
-                type="button"
-                className={[styles.link, moreOpen || inWorkspaces ? styles.active : '']
-                  .filter(Boolean)
-                  .join(' ')}
-                onClick={() => setMoreOpen((v) => !v)}
-                aria-label="更多空间"
-                aria-expanded={moreOpen}
-                aria-haspopup="menu"
-              >
-                <span className={styles.iconBox}>
-                  <Icon name="dots" />
-                </span>
-                <span className={styles.tip}>更多空间</span>
-              </button>
+          {/* 展开态：最近对话直接收纳在单侧栏下半区，消除臃肿第二侧栏 */}
+          {!sidebarCollapsed && (
+            <div className={`${styles.recentSection} ${styles.desktopOnly}`}>
+              <div className={styles.recentHead}>
+                <span className={styles.recentLabel}>最近对话</span>
+                <button
+                  type="button"
+                  className={styles.recentNewBtn}
+                  onClick={handleStartNewChat}
+                >
+                  + 新建
+                </button>
+              </div>
+              {convSnap.conversations.length > 0 && (
+                <div className={styles.recentList}>
+                  {convSnap.conversations.slice(0, 10).map((conv) => {
+                    const isSelected = location.pathname === '/' && convSnap.activeConversationId === conv.id;
+                    return (
+                      <div
+                        key={conv.id}
+                        className={`${styles.recentRow} ${isSelected ? styles.recentRowActive : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className={styles.recentTitleBtn}
+                          onClick={() => handleSelectConversation(conv)}
+                          title={conv.title}
+                        >
+                          {conv.title || '新对话'}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.recentDelBtn}
+                          title="删除对话"
+                          aria-label={`删除对话 ${conv.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void deleteVaultConversation(vaultId, conv);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* 底部固定区：核心第 6 项「设置」+ 仅异常/降级时高亮的工作空间安全直达 */}
+        {/* 底部极简工具栏：设置 + 浅色/深色切换（取代旧底部状态栏） */}
         <div className={styles.bottomArea}>
           {vaultAlert && (
             <NavItem
@@ -217,26 +376,59 @@ export default function Rail() {
             />
           )}
 
-          <NavItem
-            item={{ to: '/settings', label: '设置', icon: 'gear' }}
-            collapsed={sidebarCollapsed}
-            className={styles.desktopOnly}
-          />
-
-          {!isDesktop && (
-            <button
-              type="button"
-              className={`${styles.link} ${styles.desktopOnly}`}
-              onClick={() => void logout()}
-              aria-label="退出登录"
-              title={sidebarCollapsed ? '退出登录' : undefined}
-            >
-              <span className={styles.iconBox}>
-                <Icon name="out" />
-              </span>
-              <span className={styles.navLabel}>退出登录</span>
-              {sidebarCollapsed && <span className={styles.tip}>退出登录</span>}
-            </button>
+          {!sidebarCollapsed ? (
+            <div className={`${styles.bottomToolbar} ${styles.desktopOnly}`}>
+              <NavLink
+                to="/settings"
+                onMouseEnter={() => preloadRouteChunk('/settings')}
+                className={({ isActive }) =>
+                  `${styles.bottomSettingsLink} ${isActive ? styles.bottomSettingsActive : ''}`
+                }
+              >
+                <Icon name="gear" size={15} />
+                <span>设置</span>
+              </NavLink>
+              <div className={styles.bottomIcons}>
+                <button
+                  type="button"
+                  className={styles.iconActionBtn}
+                  onClick={() => changeTheme(theme === 'dark' ? 'paper' : 'dark')}
+                  title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                  aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                  data-testid="rail-theme-toggle"
+                >
+                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
+                </button>
+                {!isDesktop && (
+                  <button
+                    type="button"
+                    className={styles.iconActionBtn}
+                    onClick={() => void logout()}
+                    title="退出登录"
+                    aria-label="退出登录"
+                  >
+                    <Icon name="out" size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className={`${styles.collapsedBottomGroup} ${styles.desktopOnly}`}>
+              <NavItem item={{ to: '/settings', label: '设置', icon: 'gear' }} collapsed={true} />
+              <button
+                type="button"
+                className={styles.link}
+                onClick={() => changeTheme(theme === 'dark' ? 'paper' : 'dark')}
+                aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                data-testid="rail-theme-toggle"
+              >
+                <span className={styles.iconBox}>
+                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
+                </span>
+                <span className={styles.tip}>{theme === 'dark' ? '浅色模式' : '深色模式'}</span>
+              </button>
+            </div>
           )}
 
           {/* 移动端底栏「更多」触发钮 */}
@@ -317,7 +509,7 @@ export default function Rail() {
               }}
             >
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
-              {theme === 'dark' ? '切换到纸墨浅色' : '切换到静夜深色'}
+              {theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
             </button>
             {!isDesktop && (
               <button type="button" role="menuitem" className={styles.panelItem} onClick={() => void logout()}>

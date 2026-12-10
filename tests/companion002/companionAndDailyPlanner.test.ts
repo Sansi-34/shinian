@@ -179,6 +179,25 @@ test('C04 今日实况快照：时段归桶、P0 优先排序与非个人数据�
     assert.ok(idxP0 >= 0 && idxP2 >= 0 && idxP0 < idxP2, '同属上午时段内 P0 必须排在 P2 之前');
     assert.ok(overview.buckets.afternoon.some((t) => t.id === 'att_c04_pm'));
 
+    // 今日完成划去：标记为 done 后仍保留在今日时段安排中呈现 completed=true（支持删除线划去与点击撤销），且不计入未完成 todos
+    sqlite
+      .prepare(`UPDATE attempts SET state = 'done', revision = revision + 1, updated_at = ? WHERE id = ?`)
+      .run(now + 10, 'att_c04_p0');
+    const afterDone = todayMod.getTodayOverview({ timezone: 'Asia/Shanghai', nowMs: now + 20 });
+    const doneItem = afterDone.buckets.morning.find((t) => t.id === 'att_c04_p0');
+    assert.ok(doneItem && doneItem.completed === true, '今日内勾选完成的事项应保留在今日清单中呈现划去态');
+    assert.ok(afterDone.counts.completedToday >= 1, 'completedToday 应准确累计今日已完成项');
+    const aiBriefAfterDone = todayMod.buildTodayBriefForAi({
+      timezone: 'Asia/Shanghai',
+      includePersonal: true,
+      nowMs: now + 20,
+    });
+    assert.equal(
+      aiBriefAfterDone.openTodos.some((line) => line.includes('修复登录态失效问题')),
+      false,
+      '已划去完成的事项不应再作为未完成待办注入 AI 上下文',
+    );
+
     // includePersonal=false 时绝不携带任何日程或待办
     const clockOnly = todayMod.buildTodayBriefForAi({ timezone: 'Asia/Shanghai', includePersonal: false });
     assert.equal(clockOnly.hasPersonalData, false);

@@ -1,13 +1,12 @@
-// V2 / 桌面统一工作空间外壳：
-// 顶部工作栏（40px）+ 可折叠左侧导航（228px / 56px）+ 三栏工作区（可选二级左栏 / 中央主区 / 可按需展开右侧上下文面板）+ 底部状态栏。
-// 完全保留既有 Props 接口向后兼容，所有 V2 页面零破坏平滑升级。
+// V2 / 桌面统一工作空间外壳（macOS Tahoe 液态毛玻璃单侧栏架构）：
+// - 彻底移除顶部工程药丸栏与底部状态条（仅保留轻量浮层 Toast 通知）；
+// - 左侧磨砂半透明 Vibrancy 单侧栏 + 右侧晶莹主画布无缝一体衔接；
+// - 完全保留既有 Props 接口向后兼容，所有二级 V2 页面零破坏平滑升级。
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import DesktopTopbar from './desktop/DesktopTopbar';
 import { useDesktop } from './desktop/DesktopContext';
+import topbarStyles from './desktop/DesktopTopbar.module.css';
 import Rail from './ui/Rail';
-import StatusBar from './ui/StatusBar';
-import CosmosBackdrop from './ui/CosmosBackdrop';
 import { useV2Theme, type V2Theme } from './theme';
 import './tokens.css';
 import styles from './V2Shell.module.css';
@@ -23,8 +22,6 @@ export default function V2Shell({
   right,
   rightTitle,
   children,
-  statusLeft,
-  statusRight,
 }: {
   left?: ReactNode;
   leftTitle?: string;
@@ -34,17 +31,22 @@ export default function V2Shell({
   right?: ReactNode;
   rightTitle?: string;
   children: ReactNode;
-  statusLeft: ReactNode;
+  statusLeft?: ReactNode;
   statusRight?: ReactNode;
 }) {
-  const [theme, changeTheme] = useV2Theme();
-  const { sidebarCollapsed, rightPanelOpen, toggleRightPanel, setShortcutsOpen, modKey, runtimeStatusTone } =
+  const [theme] = useV2Theme();
+  const { sidebarCollapsed, rightPanelOpen, toggleRightPanel, modKey, notice, clearNotice } =
     useDesktop();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [noticeActionBusy, setNoticeActionBusy] = useState(false);
 
   const hasRight = right !== undefined;
   const showRight = hasRight && rightPanelOpen;
+
+  useEffect(() => {
+    setNoticeActionBusy(false);
+  }, [notice?.id]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -80,8 +82,6 @@ export default function V2Shell({
       <a href="#v2-main-content" className="v2-skipLink">
         跳到主内容
       </a>
-      <CosmosBackdrop active={theme === 'dark'} />
-      <DesktopTopbar hasRightPanel={hasRight} />
       <Rail />
 
       <div
@@ -105,7 +105,7 @@ export default function V2Shell({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.9"
+                strokeWidth="1.75"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -176,30 +176,34 @@ export default function V2Shell({
         )}
       </div>
 
-      <StatusBar
-        tone={runtimeStatusTone}
-        left={statusLeft}
-        right={
-          <>
+      {notice && (
+        <div
+          className={`${topbarStyles.toast} ${topbarStyles[`toast_${notice.tone}`]}`}
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          aria-live={notice.tone === 'error' ? 'assertive' : 'polite'}
+        >
+          <span className={topbarStyles.toastText}>{notice.text}</span>
+          {notice.actionLabel && notice.onAction && (
             <button
               type="button"
-              className={styles.themeBtn}
-              onClick={() => setShortcutsOpen(true)}
-              title="查看键盘快捷键 (?)"
+              className={topbarStyles.toastAction}
+              disabled={noticeActionBusy}
+              onClick={() => {
+                if (noticeActionBusy) return;
+                setNoticeActionBusy(true);
+                const run = notice.onAction;
+                clearNotice();
+                void Promise.resolve(run?.()).finally(() => setNoticeActionBusy(false));
+              }}
             >
-              快捷键 ?
+              {notice.actionLabel}
             </button>
-            <button
-              type="button"
-              className={styles.themeBtn}
-              onClick={() => changeTheme(theme === 'dark' ? 'paper' : 'dark')}
-            >
-              {theme === 'dark' ? '纸墨浅色' : '静夜深色'}
-            </button>
-            {statusRight}
-          </>
-        }
-      />
+          )}
+          <button type="button" className={topbarStyles.toastClose} onClick={clearNotice} aria-label="关闭提示">
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

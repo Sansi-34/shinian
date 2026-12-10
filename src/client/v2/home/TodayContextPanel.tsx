@@ -129,11 +129,13 @@ export default function TodayContextPanel({
   async function handleCompleteTodo(todo: TodayTodoItem) {
     if (completingTodoId) return;
     setCompletingTodoId(todo.id);
+    const nextState = todo.completed ? 'todo' : 'done';
     try {
-      const detail = await api.getAttempt(todo.id);
+      const revision =
+        typeof todo.revision === 'number' ? todo.revision : (await api.getAttempt(todo.id)).attempt.revision;
       await api.updateAttempt(todo.id, {
-        state: 'done',
-        revision: detail.attempt.revision,
+        state: nextState,
+        revision,
         futureScheduleAction: 'keep',
       });
       await loadPanelData();
@@ -225,40 +227,49 @@ export default function TodayContextPanel({
                   <span>{TIME_BUCKET_LABEL[bucket]}</span>
                   <span>{list.length}</span>
                 </div>
-                {list.slice(0, 5).map((todo) => (
-                  <div key={todo.id} className={styles.todoRow}>
-                    <input
-                      type="checkbox"
-                      className={styles.todoCheck}
-                      disabled={completingTodoId === todo.id}
-                      onChange={() => void handleCompleteTodo(todo)}
-                      aria-label={`标记完成：${todo.cleanTitle}`}
-                    />
-                    <div className={styles.todoMain}>
-                      <div className={styles.todoTitleLine}>
-                        <span
-                          className={`${styles.prioTag} ${
-                            todo.priority === 'P0'
-                              ? styles.prioP0
-                              : todo.priority === 'P1'
-                                ? styles.prioP1
-                                : styles.prioP2
-                          }`}
-                        >
-                          {todo.priority}
-                        </span>
-                        <Link to={withReturnTo(`/attempt/${todo.id}`, '/')} className={styles.todoLink}>
-                          {todo.cleanTitle}
-                        </Link>
+                {list.slice(0, 8).map((todo) => {
+                  const isDone = Boolean(todo.completed);
+                  return (
+                    <div key={todo.id} className={styles.todoRow}>
+                      <input
+                        type="checkbox"
+                        className={styles.todoCheck}
+                        checked={isDone}
+                        disabled={completingTodoId === todo.id}
+                        onChange={() => void handleCompleteTodo(todo)}
+                        aria-label={`${isDone ? '取消完成' : '标记完成'}：${todo.cleanTitle}`}
+                      />
+                      <div className={styles.todoMain}>
+                        <div className={styles.todoTitleLine}>
+                          <span
+                            className={`${styles.prioTag} ${
+                              todo.priority === 'P0'
+                                ? styles.prioP0
+                                : todo.priority === 'P1'
+                                  ? styles.prioP1
+                                  : styles.prioP2
+                            }`}
+                            style={isDone ? { opacity: 0.45 } : undefined}
+                          >
+                            {todo.priority}
+                          </span>
+                          <Link
+                            to={withReturnTo(`/attempt/${todo.id}`, '/')}
+                            className={styles.todoLink}
+                            style={isDone ? { textDecoration: 'line-through', opacity: 0.48 } : undefined}
+                          >
+                            {todo.cleanTitle}
+                          </Link>
+                        </div>
+                        {todo.scheduledStartTime && (
+                          <span className={styles.itemMeta} style={isDone ? { opacity: 0.45 } : undefined}>
+                            日历 {todo.scheduledStartTime}–{todo.scheduledEndTime}
+                          </span>
+                        )}
                       </div>
-                      {todo.scheduledStartTime && (
-                        <span className={styles.itemMeta}>
-                          日历 {todo.scheduledStartTime}–{todo.scheduledEndTime}
-                        </span>
-                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             );
           })

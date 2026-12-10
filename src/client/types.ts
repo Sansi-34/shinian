@@ -4379,6 +4379,9 @@ export type TodayTodoItem = {
   cleanTitle: string;
   bucket: TimeBucket;
   priority: PlanPriority;
+  state?: string;
+  completed?: boolean;
+  revision?: number;
   scheduledStartTime: string | null;
   scheduledEndTime: string | null;
   createdAt: number;
@@ -4406,6 +4409,7 @@ export type TodayOverview = {
     schedules: number;
     todos: number;
     p0Todos: number;
+    completedToday?: number;
   };
 };
 

@@ -1,24 +1,25 @@
 /* ============================================================================
-   拾念 V2 · Apple Notes × Bear 现代原生纯净风设计系统 Token 层
-   - 双主题同级精雕：日间「温润宣纸 (paper)」/ 夜间「静夜碳墨 (dark)」
-   - 柔和表面色阶（微沉侧栏 vs 明朗阅读主画布 vs 微阴影悬浮卡片）+ 温润圆角 + 160ms 丝滑物理缓动
-   - 状态色保留 5 个克制语义：active / done / partial / fail / idle
+   拾念 V2 · macOS Tahoe 液态毛玻璃（Liquid Vibrancy）原生桌面设计系统
+   - 双主题同级精雕：macOS 浅色毛玻璃 (paper) / macOS 深色毛玻璃 (dark)
+   - 磨砂半透明 Vibrancy 侧栏 + 0.5px 折射高光细边 + 晶莹主画布无缝一体衔接
+   - 彻底零顶栏（--topbar: 0px）、零底栏（--status: 0px），90%+ 纯净沉浸工作区
    ========================================================================== */
 
 .v2-root {
   position: fixed;
   inset: 0;
   overflow-y: auto;
-  background: var(--bg);
+  background: var(--mac-wallpaper, var(--bg));
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  letter-spacing: -0.011em;
 }
 
 .v2-root,
 .v2-chrome,
 :root {
-  /* 间距：舒展的 4/8 原生呼吸节奏 */
+  /* 间距：紧凑精密的 macOS 4/8 原生节奏 */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -30,20 +31,20 @@
   /* 阅读舒适度缩放系数（compact 0.94 / standard 1 / comfortable 1.07） */
   --read-scale: 1;
 
-  /* 字号：清晰温润的中文长文阅读与原生桌面层级 */
-  --fs-brand: 18px;
-  --fs-page: calc(22px * var(--site-type, 1) * var(--read-scale, 1));
-  --fs-section: calc(15px * var(--site-type, 1) * var(--read-scale, 1));
-  --fs-title: calc(15px * var(--site-type, 1) * var(--read-scale, 1));
-  --fs-reading: calc(14.5px * var(--site-type, 1) * var(--read-scale, 1));
-  --fs-body: calc(14px * var(--site-type, 1) * var(--read-scale, 1));
+  /* 字号：SF Pro / PingFang SC 原生精密字号层级 */
+  --fs-brand: 16px;
+  --fs-page: calc(21px * var(--site-type, 1) * var(--read-scale, 1));
+  --fs-section: calc(14.5px * var(--site-type, 1) * var(--read-scale, 1));
+  --fs-title: calc(14.5px * var(--site-type, 1) * var(--read-scale, 1));
+  --fs-reading: calc(14px * var(--site-type, 1) * var(--read-scale, 1));
+  --fs-body: calc(13.5px * var(--site-type, 1) * var(--read-scale, 1));
   --fs-meta: calc(12px * var(--site-type, 1));
   --fs-micro: 11px;
-  --lh-reading: 1.75;
-  --measure-reading: 740px;
+  --lh-reading: 1.74;
+  --measure-reading: 720px;
 
-  /* 圆角：Apple Notes × Bear 温润亲和圆角体系 */
-  --r-1: calc(var(--site-radius, 10px) * 0.8);
+  /* 圆角：macOS 连续曲率温润圆角体系 */
+  --r-1: calc(var(--site-radius, 10px) * 0.85);
   --r-2: var(--site-radius, 10px);
   --r-3: 14px;
   --r-card: 14px;
@@ -52,10 +53,10 @@
   --r: var(--r-2);
   --r-pill: 9999px;
 
-  --topbar: 40px;
+  --topbar: 0px;
   --rail: 56px;
-  --rail-expanded: 224px;
-  --status: 26px;
+  --rail-expanded: 228px;
+  --status: 0px;
   --tabbar: 56px;
 
   --font-sans: var(--site-font, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif);
@@ -69,15 +70,15 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-bounce: cubic-bezier(0.34, 1.4, 0.64, 1);
-  --dur-fast: 150ms;
-  --dur-base: 170ms;
-  --vibrancy: none;
-  --glass-shine: none;
+  --dur-fast: 140ms;
+  --dur-base: 165ms;
+  --vibrancy: blur(30px) saturate(180%);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 /* 左侧导航动态宽度与主内容舒适行宽仅声明在 :root 上，避免在 .v2-root / .v2-chrome 上重新声明遮蔽继承 */
 :root {
-  --sidebar-w: var(--rail-expanded, 224px);
+  --sidebar-w: var(--rail-expanded, 228px);
   --content-measure: 880px;
   --content-measure-wide: 960px;
 }
@@ -96,38 +97,56 @@
   --read-scale: 1.07;
 }
 
-/* ---------- 夜间：静夜碳墨（Bear Velvet Dark 丝绒暖炭色阶 + 微高光柔和浮起） ---------- */
+/* ---------- 夜间：macOS Tahoe 深色液态毛玻璃（Dark Liquid Vibrancy） ---------- */
 :root[data-v2-theme='dark'],
 .v2-root,
 .v2-root[data-v2-theme='dark'],
 .v2-chrome,
 .v2-chrome[data-v2-theme='dark'] {
   color-scheme: dark;
-  --bg: var(--site-bg, #191a1e);
-  --topbar-bg: rgba(25, 26, 30, 0.88);
-  --panel: var(--site-surface, #141518);
-  --raise: #212328;
-  --raise-2: #272a30;
-  --surface: #212328;
-  --surface-2: #272a30;
-  --sunk: #121316;
-  --graph-bg: #15161a;
+  --bg: var(--site-bg, #15171d);
+  --mac-wallpaper:
+    radial-gradient(110% 85% at 8% 10%, rgba(56, 92, 156, 0.22) 0%, rgba(0, 0, 0, 0) 56%),
+    radial-gradient(95% 85% at 90% 16%, rgba(74, 84, 116, 0.18) 0%, rgba(0, 0, 0, 0) 56%),
+    linear-gradient(145deg, #101217 0%, #0d0f14 55%, #12141a 100%);
+  --mac-sidebar-bg: rgba(21, 23, 29, 0.56);
+  --mac-canvas-bg: rgba(27, 29, 36, 0.84);
+  --mac-canvas-shadow: -1px 0 0 rgba(255, 255, 255, 0.075), -14px 0 34px rgba(0, 0, 0, 0.24);
+  --mac-card-bg: rgba(38, 41, 50, 0.74);
+  --mac-card-border: rgba(255, 255, 255, 0.085);
+  --mac-card-ring: rgba(0, 0, 0, 0.3);
+  --mac-seg-track: rgba(118, 118, 128, 0.24);
+  --mac-seg-thumb: rgba(96, 98, 110, 0.75);
+  --mac-seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --mac-nav-active: rgba(255, 255, 255, 0.105);
+  --mac-nav-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --mac-pill-bg: rgba(255, 255, 255, 0.075);
+  --mac-spotlight-bg: rgba(39, 41, 50, 0.82);
+  --mac-bubble-user: rgba(255, 255, 255, 0.09);
+  --topbar-bg: rgba(25, 27, 34, 0.78);
+  --panel: var(--site-surface, rgba(21, 23, 29, 0.58));
+  --raise: rgba(38, 41, 50, 0.78);
+  --raise-2: #272a33;
+  --surface: rgba(38, 41, 50, 0.78);
+  --surface-2: #272a33;
+  --sunk: rgba(15, 17, 22, 0.65);
+  --graph-bg: #14161b;
   --ink: var(--site-fg, #f2f2f5);
-  --ink-2: var(--site-muted, #b8bac4);
-  --ink-3: #8c8f9c;
-  --line: var(--site-border, rgba(255, 255, 255, 0.068));
-  --line-2: rgba(255, 255, 255, 0.118);
+  --ink-2: var(--site-muted, #aeaeb6);
+  --ink-3: #7c7d86;
+  --line: var(--site-border, rgba(255, 255, 255, 0.075));
+  --line-2: rgba(255, 255, 255, 0.125);
   --hover: rgba(255, 255, 255, 0.055);
-  --accent: var(--site-accent, #6ea8fe);
-  --accent-ink: var(--site-on-accent, #111318);
-  --accent-soft: rgba(110, 168, 254, 0.13);
-  --focus-ring: rgba(110, 168, 254, 0.65);
+  --accent: var(--site-accent, #3898ff);
+  --accent-ink: var(--site-on-accent, #ffffff);
+  --accent-soft: rgba(56, 152, 255, 0.16);
+  --focus-ring: rgba(56, 152, 255, 0.65);
 
-  /* 原生柔和微阴影层级 */
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 4px 16px rgba(0, 0, 0, 0.2);
-  --shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px rgba(0, 0, 0, 0.32);
-  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.36);
-  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  /* macOS 0.5px 折射高光与漫射微阴影层级 */
+  --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --shadow-composer: 0 14px 40px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 10px 28px rgba(0, 0, 0, 0.38);
+  --shadow-pop: 0 16px 42px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
   /* 四态信息区分（事实 / 用户感受 / AI推测 / AI建议） */
   --ep-fact: #94a3b8;
@@ -192,36 +211,55 @@
   --danger-soft: rgba(248, 113, 113, 0.11);
 }
 
-/* ---------- 日间：温润宣纸（Apple Notes × Bear 柔和微暖纸白 + 细腻双层微阴影） ---------- */
+/* ---------- 日间：macOS Tahoe 浅色液态毛玻璃（Light Liquid Vibrancy） ---------- */
 :root[data-v2-theme='paper'],
 .v2-root[data-v2-theme='paper'],
 .v2-chrome[data-v2-theme='paper'] {
   color-scheme: light;
-  --bg: #faf9f5;
-  --topbar-bg: rgba(250, 249, 245, 0.88);
-  --panel: #f3f2ee;
-  --raise: #ffffff;
+  --bg: #eef1f6;
+  --mac-wallpaper:
+    radial-gradient(120% 90% at 8% 8%, rgba(186, 210, 242, 0.48) 0%, rgba(255, 255, 255, 0) 58%),
+    radial-gradient(100% 90% at 92% 14%, rgba(214, 222, 238, 0.46) 0%, rgba(255, 255, 255, 0) 55%),
+    radial-gradient(110% 90% at 50% 96%, rgba(235, 226, 214, 0.4) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(145deg, #eceff5 0%, #e5e9f0 52%, #eceae6 100%);
+  --mac-sidebar-bg: rgba(242, 244, 248, 0.56);
+  --mac-canvas-bg: rgba(255, 255, 255, 0.88);
+  --mac-canvas-shadow: -1px 0 0 rgba(15, 23, 42, 0.06), -12px 0 32px rgba(15, 23, 42, 0.028);
+  --mac-card-bg: rgba(255, 255, 255, 0.9);
+  --mac-card-border: rgba(255, 255, 255, 0.95);
+  --mac-card-ring: rgba(15, 23, 42, 0.06);
+  --mac-seg-track: rgba(118, 118, 128, 0.115);
+  --mac-seg-thumb: #ffffff;
+  --mac-seg-shadow: 0 2px 6px rgba(0, 0, 0, 0.09), 0 0.5px 1px rgba(0, 0, 0, 0.05);
+  --mac-nav-active: rgba(255, 255, 255, 0.88);
+  --mac-nav-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --mac-pill-bg: rgba(118, 118, 128, 0.085);
+  --mac-spotlight-bg: rgba(255, 255, 255, 0.88);
+  --mac-bubble-user: #f1f2f6;
+  --topbar-bg: rgba(255, 255, 255, 0.8);
+  --panel: rgba(242, 244, 248, 0.58);
+  --raise: rgba(255, 255, 255, 0.92);
   --raise-2: #ffffff;
-  --surface: #ffffff;
-  --surface-2: #f5f4f0;
-  --sunk: #efeee9;
-  --graph-bg: #f5f3ed;
-  --ink: #1c1c1e;
-  --ink-2: #48484f;
-  --ink-3: #6e6e77;
-  --line: rgba(24, 24, 27, 0.068);
-  --line-2: rgba(24, 24, 27, 0.115);
-  --hover: rgba(24, 24, 27, 0.042);
-  --accent: #2b5b84;
+  --surface: rgba(255, 255, 255, 0.92);
+  --surface-2: #f4f5f8;
+  --sunk: rgba(118, 118, 128, 0.08);
+  --graph-bg: #f4f6fa;
+  --ink: #1d1d1f;
+  --ink-2: #525259;
+  --ink-3: #8a8a91;
+  --line: rgba(15, 23, 42, 0.068);
+  --line-2: rgba(15, 23, 42, 0.115);
+  --hover: rgba(15, 23, 42, 0.042);
+  --accent: #007aff;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(43, 91, 132, 0.095);
-  --focus-ring: rgba(43, 91, 132, 0.52);
+  --accent-soft: rgba(0, 122, 255, 0.095);
+  --focus-ring: rgba(0, 122, 255, 0.5);
 
-  /* 原生轻盈双层微阴影 */
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.032), 0 6px 20px rgba(15, 23, 42, 0.038);
-  --shadow-composer: 0 2px 6px rgba(15, 23, 42, 0.04), 0 12px 32px rgba(15, 23, 42, 0.062);
-  --shadow-float: 0 4px 16px rgba(15, 23, 42, 0.085), 0 1px 3px rgba(15, 23, 42, 0.045);
-  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(24, 24, 27, 0.055);
+  /* macOS 0.5px 折射高光与漫射双层微阴影 */
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.025), 0 10px 26px rgba(15, 23, 42, 0.042), 0 0 0 0.5px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-composer: 0 10px 32px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.035), 0 0 0 0.5px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --shadow-float: 0 4px 16px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --shadow-pop: 0 16px 40px rgba(15, 23, 42, 0.13), 0 0 0 0.5px rgba(15, 23, 42, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 
   /* 四态信息区分（纸张高对比 WCAG AA） */
   --ep-fact: #475569;

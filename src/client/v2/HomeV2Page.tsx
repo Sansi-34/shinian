@@ -37,7 +37,9 @@ import type {
   PracticeAttempt,
   RecentAttempt,
   SearchUnifiedHit,
+  TimeBucket,
   TodayOverview,
+  TodayTodoItem,
   Topic,
   TopicContextState,
   WorkspaceAiReference,
@@ -405,6 +407,11 @@ export default function HomeV2Page() {
   const vaultId = workspace.vault?.vaultId ?? 'default';
   const [todayOverview, setTodayOverview] = useState<TodayOverview | null>(null);
   const [todayRefreshKey, setTodayRefreshKey] = useState(0);
+  const [homeSubView, setHomeSubView] = useState<'workbench' | 'chat'>('workbench');
+  const [quickTodoOpen, setQuickTodoOpen] = useState(false);
+  const [quickTodoText, setQuickTodoText] = useState('');
+  const [quickTodoBusy, setQuickTodoBusy] = useState(false);
+  const [togglingTodoIds, setTogglingTodoIds] = useState<Record<string, boolean>>({});
   const [briefingModal, setBriefingModal] = useState<{ open: boolean; tab: BriefingTab }>({
     open: false,
     tab: 'morning',
@@ -5460,22 +5467,247 @@ export default function HomeV2Page() {
     </div>
   );
 
-  return (
-    <V2Shell
-      leftTitle="对话与记录"
-      leftCount={captures.length}
-      mobileLeftLabel="最近记录 / 规划"
-      mobileTopRight={
-        <button
-          type="button"
-          className={styles.mobileNewChatBtn}
-          onClick={startNewChat}
-          data-testid="home-mobile-new-chat"
-        >
-          + 新对话
-        </button>
-      }
-      left={
+  const BUCKET_SHORT_LABEL: Record<TimeBucket, string> = {
+    morning: '上午',
+    afternoon: '下午',
+    evening: '晚上',
+    later: '待定',
+  };
+
+  async function handleToggleTodayTodo(todo: TodayTodoItem) {
+    if (togglingTodoIds[todo.id]) return;
+    const nextCompleted = !Boolean(todo.completed);
+    const nextState = nextCompleted ? 'done' : 'todo';
+    const nextRevision = (todo.revision ?? 1) + 1;
+
+    setTogglingTodoIds((prev) => ({ ...prev, [todo.id]: true }));
+    // 0ms 乐观更新：原地立即打勾 + 文字删除线划去（或取消划去），位置保持稳定不乱跳
+    setTodayOverview((prev) => {
+      if (!prev) return prev;
+      const patchItem = (item: TodayTodoItem): TodayTodoItem =>
+        item.id === todo.id
+          ? { ...item, completed: nextCompleted, state: nextState, revision: nextRevision }
+          : item;
+      const nextTodos = prev.todos.map(patchItem);
+      const nextBuckets: TodayOverview['buckets'] = {
+        morning: prev.buckets.morning.map(patchItem),
+        afternoon: prev.buckets.afternoon.map(patchItem),
+        evening: prev.buckets.evening.map(patchItem),
+        later: prev.buckets.later.map(patchItem),
+      };
+      const openOnly = nextTodos.filter((t) => !t.completed);
+      return {
+        ...prev,
+        todos: nextTodos,
+        buckets: nextBuckets,
+        counts: {
+          ...prev.counts,
+          todos: openOnly.length,
+          p0Todos: openOnly.filter((t) => t.priority === 'P0').length,
+          completedToday: nextTodos.length - openOnly.length,
+        },
+      };
+    });
+
+    try {
+      const currentRevision =
+        typeof todo.revision === 'number'
+          ? todo.revision
+          : (await api.getAttempt(todo.id)).attempt.revision;
+      await api.updateAttempt(todo.id, {
+        state: nextState,
+        revision: currentRevision,
+        futureScheduleAction: 'keep',
+      });
+      const fresh = await api.getTodayOverview(timezone).catch(() => null);
+      if (fresh) setTodayOverview(fresh);
+      setTodayRefreshKey((k) => k + 1);
+    } catch {
+      const fresh = await api.getTodayOverview(timezone).catch(() => null);
+      if (fresh) setTodayOverview(fresh);
+    } finally {
+      setTogglingTodoIds((prev) => {
+        const next = { ...prev };
+        delete next[todo.id];
+        return next;
+      });
+    }
+  }
+
+  async function handleAddQuickTodayTodo() {
+    const clean = quickTodoText.trim();
+    if (!clean || quickTodoBusy) return;
+    setQuickTodoBusy(true);
+    try {
+      const targetDateKey = todayOverview?.dateKey ?? todayDateKey(timezone);
+      const targetBucket: TimeBucket = todayOverview?.currentBucket ?? 'afternoon';
+      await api.commitDailyPlan({
+        operationId: newOperationId(),
+        dateKey: targetDateKey,
+        timezone,
+        summary: clean,
+        requirements: [],
+        items: [
+          {
+            title: clean,
+            bucket: targetBucket,
+            priority: 'P1',
+            addToSchedule: false,
+          },
+        ],
+      });
+      setQuickTodoText('');
+      setQuickTodoOpen(false);
+      const fresh = await api.getTodayOverview(timezone).catch(() => null);
+      if (fresh) setTodayOverview(fresh);
+      setTodayRefreshKey((k) => k + 1);
+      void loadSidebar();
+    } catch {
+      /* ignore */
+    } finally {
+      setQuickTodoBusy(false);
+    }
+  }
+
+  const orderedTodayTodos: TodayTodoItem[] = todayOverview
+    ? [
+        ...todayOverview.buckets.morning,
+        ...todayOverview.buckets.afternoon,
+        ...todayOverview.buckets.evening,
+        ...todayOverview.buckets.later,
+      ]
+    : [];
+  const doneTodayCount = orderedTodayTodos.filter((t) => Boolean(t.completed)).length;
+  const totalTodayCount = orderedTodayTodos.length;
+
+  const formattedNaturalDate = todayOverview
+    ? (() => {
+        const parts = todayOverview.dateKey.split('-');
+        if (parts.length === 3) {
+          return `${Number(parts[1])}月${Number(parts[2])}日 ${todayOverview.weekday}`;
+        }
+        return `${todayOverview.dateKey} ${todayOverview.weekday}`;
+      })()
+    : '';
+
+  const todayScheduleCardNode =
+    homeSubView === 'workbench' ? (
+      <section className={styles.macTodayCard} data-testid="home-today-schedule-card">
+        <div className={styles.macTodayHead}>
+          <div className={styles.macTodayTitleWrap}>
+            <span className={styles.macTodayTitle}>今日时段安排</span>
+            {totalTodayCount > 0 && (
+              <span className={styles.macTodayProgress} data-testid="home-today-progress-badge">
+                {doneTodayCount === totalTodayCount
+                  ? `今日全部完成 ${doneTodayCount} / ${totalTodayCount}`
+                  : `已完成 ${doneTodayCount} / ${totalTodayCount}`}
+              </span>
+            )}
+          </div>
+          <div className={styles.macTodayHeadRight}>
+            {totalTodayCount > 0 && (
+              <span className={styles.macTodayHint}>点击任务即可勾选划去</span>
+            )}
+            <button
+              type="button"
+              className={styles.macTodayAddTrigger}
+              onClick={() => setQuickTodoOpen((v) => !v)}
+              data-testid="home-today-quick-add-toggle"
+            >
+              {quickTodoOpen ? '收起' : '+ 添加事项'}
+            </button>
+          </div>
+        </div>
+
+        {(quickTodoOpen || totalTodayCount === 0) && (
+          <div className={styles.macQuickAddRow}>
+            <input
+              type="text"
+              className={styles.macQuickAddInput}
+              value={quickTodoText}
+              onChange={(e) => setQuickTodoText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleAddQuickTodayTodo();
+                } else if (e.key === 'Escape') {
+                  setQuickTodoOpen(false);
+                }
+              }}
+              placeholder="添加一条今日安排，回车立即排入当前时段…"
+              maxLength={200}
+              disabled={quickTodoBusy}
+              data-testid="home-today-quick-add-input"
+            />
+            {quickTodoText.trim() && (
+              <button
+                type="button"
+                className={styles.macQuickAddSubmit}
+                disabled={quickTodoBusy}
+                onClick={() => void handleAddQuickTodayTodo()}
+                data-testid="home-today-quick-add-submit"
+              >
+                {quickTodoBusy ? '添加中…' : '添加'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {totalTodayCount > 0 && (
+          <div className={styles.macTodoList}>
+            {orderedTodayTodos.slice(0, 12).map((todo) => {
+              const isDone = Boolean(todo.completed);
+              const timeLabel = todo.scheduledStartTime
+                ? todo.scheduledStartTime
+                : BUCKET_SHORT_LABEL[todo.bucket];
+              const isTimed = Boolean(todo.scheduledStartTime);
+              return (
+                <div
+                  key={todo.id}
+                  role="checkbox"
+                  aria-checked={isDone}
+                  tabIndex={0}
+                  className={`${styles.macTodoRow}${isDone ? ' ' + styles.macTodoRowDone : ''}`}
+                  onClick={() => void handleToggleTodayTodo(todo)}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleToggleTodayTodo(todo);
+                    }
+                  }}
+                  data-testid={`home-today-todo-row-${todo.id}`}
+                >
+                  <div className={styles.macTodoLeft}>
+                    <span className={styles.macTodoCheck} aria-hidden="true">
+                      <svg
+                        width="9.5"
+                        height="9.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
+                    </span>
+                    <span className={styles.macTodoText}>{todo.cleanTitle}</span>
+                  </div>
+                  <span
+                    className={`${styles.macTodoTime}${isTimed && !isDone ? ' ' + styles.macTodoTimeAccent : ''}`}
+                  >
+                    {timeLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    ) : null;
+
+  const legacyLeftPlaceholder = false ? (
         <>
           <div className={styles.sideTop}>
             <button
@@ -5790,8 +6022,14 @@ export default function HomeV2Page() {
             </>
           )}
         </>
-      }
-      statusLeft={`个人空间 · ${captures.length} 念头 · ${topicsTotal} 主题 · ${experiencesTotal} 经验`}
+  ) : null;
+  void legacyLeftPlaceholder;
+  void startNewChat;
+  void topicsTotal;
+  void experiencesTotal;
+
+  return (
+    <V2Shell
       rightTitle="今日与上下文"
       right={
         <TodayContextPanel
@@ -5824,33 +6062,44 @@ export default function HomeV2Page() {
           }}
         />
       }
-      statusRight={
-        <span>
-          {mode === 'capture'
-            ? '直记念头（免 AI）'
-            : mode === 'companion'
-              ? explicitIntent
-                ? `统一对话 · ${COMPANION_INTENT_LABEL[explicitIntent]}`
-                : '统一对话'
-              : MODE_LABEL[mode]}
-        </span>
-      }
     >
       <div className={styles.stage} data-fixed-stage="true">
-        {/* Notion 式极简画布顶栏：低噪音呈现当前位置，右上角一键唤起今日时段清单抽屉与规划提炼 */}
-        <div className={styles.canvasTopBar} data-testid="home-canvas-topbar">
+        {/* macOS 原生一体化工具顶栏（Unified Toolbar + Segmented Control） */}
+        <header className={styles.canvasTopBar} data-testid="home-canvas-topbar">
           <div className={styles.canvasTitleGroup}>
             <span className={styles.canvasTitle}>
               {convSnap.activeConversationId
-                ? convSnap.conversations.find((c) => c.id === convSnap.activeConversationId)?.title || '当前对话'
-                : '拾念工作台'}
+                ? convSnap.conversations.find((c) => c.id === convSnap.activeConversationId)?.title || '今天'
+                : '今天'}
             </span>
-            {todayOverview && (
-              <span className={styles.canvasDatePill}>
-                · {todayOverview.dateKey} {todayOverview.weekday} · {TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}
-              </span>
+            {formattedNaturalDate && (
+              <span className={styles.canvasDatePill}>{formattedNaturalDate}</span>
             )}
           </div>
+
+          <div className={styles.macSegmented} role="tablist" aria-label="今日工作台视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeSubView === 'workbench'}
+              className={`${styles.macSegItem}${homeSubView === 'workbench' ? ' ' + styles.macSegItemActive : ''}`}
+              onClick={() => setHomeSubView('workbench')}
+              data-testid="home-seg-workbench"
+            >
+              今日工作台
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeSubView === 'chat'}
+              className={`${styles.macSegItem}${homeSubView === 'chat' ? ' ' + styles.macSegItemActive : ''}`}
+              onClick={() => setHomeSubView('chat')}
+              data-testid="home-seg-chat"
+            >
+              沉浸对话
+            </button>
+          </div>
+
           <div className={styles.canvasActions}>
             {latestCompletedCompanionTurn && !latestCompletedCompanionTurn.dailyPlanProposal && (
               <button
@@ -5874,11 +6123,18 @@ export default function HomeV2Page() {
                   tab: todayOverview?.currentBucket === 'evening' ? 'evening' : 'morning',
                 })
               }
-              title="查看今日早报或一键生成晚间成长日记草稿（经你确认才入库）"
+              title="查看今日早报或晚间成长日记草稿（经确认才入库）"
               data-testid="home-topbar-briefing-btn"
             >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {todayOverview?.currentBucket === 'evening' ? (
+                  <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" />
+                ) : (
+                  <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2" />
+                )}
+              </svg>
               <span>
-                {todayOverview?.currentBucket === 'evening' ? '🌙 晚间日记草稿' : '☀️ 每日早报'}
+                {todayOverview?.currentBucket === 'evening' ? '晚间日记' : '每日早报'}
               </span>
             </button>
             <button
@@ -5894,31 +6150,26 @@ export default function HomeV2Page() {
               )}
             </button>
           </div>
-        </div>
+        </header>
 
         {turns.length === 0 ? (
           <div className={styles.welcomeWrap} data-testid="home-welcome-stage">
-            <h1 className={styles.welcomeTitle}>
-              {captures.length === 0
-                ? '写下你的第一个念头'
-                : mode === 'capture'
-                  ? '今天想记下什么念头？'
+            {todayScheduleCardNode}
+            <div className={styles.welcomeCenterBlock}>
+              <h1 className={styles.welcomeTitle}>
+                {mode === 'capture'
+                  ? '随手记下一个念头'
                   : todayOverview
-                    ? `${todayOverview.weekday}${TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}好，今天想先理清什么？`
-                    : '今天想先理清什么，或记下什么？'}
-            </h1>
-            {(captures.length === 0 || offlineLocked || (aiSettings && (!aiSettings.configured || !aiSettings.config?.enabled))) && (
-              <p className={styles.welcomeSub}>
-                {offlineLocked
-                  ? '当前处于本地离线模式，所有念头记录、主题、知识大脑与成长日记均完整可用。'
-                  : !aiSettings?.configured || !aiSettings?.config?.enabled
-                    ? '本地工作空间已就绪，无需配置模型即可直接记下念头；AI 伙伴可随时按需启用。'
-                    : '直接记录想法、实践与阅读体会，不必套用模板，也无需打卡。'}
-                {!offlineLocked && (!aiSettings?.configured || !aiSettings?.config?.enabled) && (
-                  <Link to="/settings?section=ai">稍后配置模型 →</Link>
-                )}
-              </p>
-            )}
+                    ? `${TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}好，今天想先理清什么？`
+                    : '今天想先理清什么？'}
+              </h1>
+              {!offlineLocked && aiSettings && (!aiSettings.configured || !aiSettings.config?.enabled) && (
+                <p className={styles.welcomeSub}>
+                  无需配置模型即可直接记念头与排今日事项
+                  <Link to="/settings?section=ai">配置 AI 模型 →</Link>
+                </p>
+              )}
+            </div>
             <div className={styles.composerOuter}>{composerNode}</div>
             {mode !== 'capture' && !offlineLocked && aiSettings?.configured && aiSettings.config?.enabled && (
               <div className={styles.starterGrid} data-testid="home-starter-prompts">
@@ -5975,6 +6226,7 @@ export default function HomeV2Page() {
               aria-live="polite"
               data-testid="home-thread"
             >
+              {todayScheduleCardNode}
               {(convSnap.hasMoreOlder || convSnap.summary) && (
                 <div className={styles.convOlderBar} data-testid="home-conv-history-bar">
                   <span>
@@ -6000,23 +6252,15 @@ export default function HomeV2Page() {
                   {/* 用户消息气泡 */}
                   <div className={styles.msgUserRow}>
                     <span className={styles.msgModeTag}>
-                      {turn.kind === 'companion'
-                        ? turn.explicitIntent
-                          ? COMPANION_INTENT_LABEL[turn.explicitIntent]
-                          : '对话'
-                        : MODE_LABEL[turn.kind]}{' '}
-                      · {dayTimeLabel(turn.createdAt, timezone)}
+                      {dayTimeLabel(turn.createdAt, timezone)}
                     </span>
                     <div className={styles.msgUserBubble} data-testid="home-turn-user-text">
                       {turn.userText}
                     </div>
                   </div>
 
-                  {/* 拾念伙伴回复气泡 */}
+                  {/* 拾念伙伴回复区（去除冗余汉字头像框，纯净原生卡片呈现） */}
                   <div className={styles.msgBotRow}>
-                    <div className={styles.botAvatar} aria-hidden="true">
-                      拾
-                    </div>
                     <div className={styles.botBody}>
                       {turn.kind === 'companion' ? (
                         <CompanionTurnView
