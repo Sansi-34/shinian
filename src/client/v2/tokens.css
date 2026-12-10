@@ -375,24 +375,31 @@
   transition: none !important;
 }
 
-/* 细腻圆润原生滚动条 */
-.v2-root,
-.v2-root * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
+/* 纯正 macOS 6px 圆头无箭头细胶囊滚动条（不声明 scrollbar-width/color，避免 Chromium 屏蔽 ::-webkit-scrollbar 退回带三角箭头的原生滚动条） */
+.v2-root::-webkit-scrollbar,
+.v2-root *::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
-.v2-root ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+.v2-root::-webkit-scrollbar-button,
+.v2-root *::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
-.v2-root ::-webkit-scrollbar-track {
+.v2-root::-webkit-scrollbar-track,
+.v2-root *::-webkit-scrollbar-track,
+.v2-root::-webkit-scrollbar-corner,
+.v2-root *::-webkit-scrollbar-corner {
   background: transparent;
 }
-.v2-root ::-webkit-scrollbar-thumb {
+.v2-root::-webkit-scrollbar-thumb,
+.v2-root *::-webkit-scrollbar-thumb {
   background: var(--line-2);
   border-radius: 999px;
 }
-.v2-root ::-webkit-scrollbar-thumb:hover {
+.v2-root::-webkit-scrollbar-thumb:hover,
+.v2-root *::-webkit-scrollbar-thumb:hover {
   background: var(--ink-3);
 }
 
