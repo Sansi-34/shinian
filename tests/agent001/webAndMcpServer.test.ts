@@ -341,11 +341,14 @@ test('A05 & A06 内置 MCP Server（POST /mcp）完整文章增删改查、乐�
   });
   assert.equal(notifRes.status, 202);
 
-  // 3) tools/list 列出全部 14 个工具
+  // 3) tools/list 列出全部 17 个工具（含每日早报、勾选划去今日事项与晚间日记草稿联动）
   const list = await rpc(2, 'tools/list');
   assert.ok(Array.isArray(list.result.tools));
-  assert.equal(list.result.tools.length, 14);
+  assert.equal(list.result.tools.length, 17);
   assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_create_note'));
+  assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_get_daily_brief'));
+  assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_toggle_today_todo'));
+  assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_generate_evening_diary'));
   assert.ok(list.result.tools.some((t: any) => t.name === 'shinian_delete_note' && t.annotations.destructiveHint === true));
 
   // 4) shinian_create_note 创建文章
@@ -414,6 +417,35 @@ test('A05 & A06 内置 MCP Server（POST /mcp）完整文章增删改查、乐�
   });
   assert.equal(todayCall.result.isError, false);
   assert.ok(todayCall.result.structuredContent.counts.todos >= 1);
+  const firstTodoId = todayCall.result.structuredContent.todos[0].id as string;
+
+  // 8b) Personal Agent 早晚报与今日事项划去双向联动闭环
+  const briefCall = await rpc(101, 'tools/call', {
+    name: 'shinian_get_daily_brief',
+    arguments: { timezone: 'Asia/Shanghai' },
+  });
+  assert.equal(briefCall.result.isError, false);
+  assert.ok(Array.isArray(briefCall.result.structuredContent.topPriorities));
+
+  const toggleCall = await rpc(102, 'tools/call', {
+    name: 'shinian_toggle_today_todo',
+    arguments: { id: firstTodoId, completed: true },
+  });
+  assert.equal(toggleCall.result.isError, false);
+  assert.equal(toggleCall.result.structuredContent.completed, true);
+
+  const eveningCall = await rpc(103, 'tools/call', {
+    name: 'shinian_generate_evening_diary',
+    arguments: {
+      dateKey: '2026-12-08',
+      timezone: 'Asia/Shanghai',
+      agentNote: '今日核心待办已由 Hob 协同核销完成，建议明日继续推进联调。',
+      saveDraft: true,
+    },
+  });
+  assert.equal(eveningCall.result.isError, false);
+  assert.equal(eveningCall.result.structuredContent.savedToDraft, true);
+  assert.ok(String(eveningCall.result.structuredContent.bodyMarkdown).includes('Personal Agent 晚间协同小结'));
 
   // 9) shinian_upsert_diary 写入日记
   const diaryCall = await rpc(11, 'tools/call', {
@@ -428,7 +460,7 @@ test('A05 & A06 内置 MCP Server（POST /mcp）完整文章增删改查、乐�
 
   // 10) resources/list 与 resources/read
   const resList = await rpc(12, 'resources/list');
-  assert.equal(resList.result.resources.length, 3);
+  assert.equal(resList.result.resources.length, 4);
   const resRead = await rpc(13, 'resources/read', { uri: 'shinian://notes/recent' });
   assert.ok(resRead.result.contents[0].text.includes(noteId));
 

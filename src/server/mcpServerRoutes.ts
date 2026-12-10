@@ -28,12 +28,15 @@ import {
   agentCreateNote,
   agentCreateTopic,
   agentDeleteNote,
+  agentGenerateEveningDiary,
+  agentGetDailyBrief,
   agentGetNote,
   agentGetTodayOverview,
   agentListDiaries,
   agentListNotes,
   agentListTopics,
   agentSearchWorkspace,
+  agentToggleTodayTodo,
   agentUpdateNote,
   agentUpsertDiary,
   agentWebSearch,
@@ -459,6 +462,52 @@ export function registerMcpServerRoutes(app: FastifyInstance): void {
         topicId: body.topicId,
       });
       return reply.code(201).send(out);
+    } catch (err) {
+      return handleAgentError(err, reply);
+    }
+  });
+
+  app.get('/api/agent/v1/today/morning-brief', async (req, reply) => {
+    const token = requireAgentToken(req, reply);
+    if (!token) return;
+    try {
+      const q = (req.query ?? {}) as { timezone?: string };
+      return agentGetDailyBrief(token, 'rest_api', { timezone: q.timezone });
+    } catch (err) {
+      return handleAgentError(err, reply);
+    }
+  });
+
+  app.post('/api/agent/v1/today/todos/:id/toggle', async (req, reply) => {
+    const token = requireAgentToken(req, reply);
+    if (!token) return;
+    try {
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as { completed?: boolean };
+      return agentToggleTodayTodo(token, 'rest_api', id, {
+        completed: typeof body.completed === 'boolean' ? body.completed : undefined,
+      });
+    } catch (err) {
+      return handleAgentError(err, reply);
+    }
+  });
+
+  app.post('/api/agent/v1/today/evening-diary-draft', async (req, reply) => {
+    const token = requireAgentToken(req, reply);
+    if (!token) return;
+    try {
+      const body = (req.body ?? {}) as {
+        dateKey?: string;
+        timezone?: string;
+        agentNote?: string;
+        saveDraft?: boolean;
+      };
+      return await agentGenerateEveningDiary(token, 'rest_api', {
+        dateKey: body.dateKey,
+        timezone: body.timezone,
+        agentNote: body.agentNote,
+        saveDraft: body.saveDraft === undefined ? true : Boolean(body.saveDraft),
+      });
     } catch (err) {
       return handleAgentError(err, reply);
     }

@@ -1,0 +1,169 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 11px;
+  border-radius: 9.5px;
+  border: 0.5px solid var(--line-2);
+  background: var(--mac-card-bg, var(--raise));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), inset 0 1px 0 var(--mac-card-border, rgba(255, 255, 255, 0.15));
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition:
+    background 130ms var(--ease-native, ease),
+    border-color 130ms var(--ease-native, ease),
+    box-shadow 130ms var(--ease-native, ease);
+}
+
+.trigger:hover {
+  background: var(--raise-2);
+  border-color: var(--line-strong, var(--line-2));
+}
+
+.triggerOpen {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+
+.fullWidth {
+  width: 100%;
+}
+
+.compact {
+  height: 29px;
+  padding: 0 9px 0 10px;
+  border-radius: 8.5px;
+  font-size: 12px;
+}
+
+.triggerText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 150ms var(--ease-native, ease), color 130ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+  color: var(--ink);
+}
+
+@keyframes macMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes macMenuUpIn {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-100% + 4px)) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-100%) scale(1);
+  }
+}
+
+.menu {
+  position: fixed;
+  z-index: 260;
+  max-width: min(320px, calc(100vw - 24px));
+  max-height: 268px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 13px;
+  border: 0.5px solid var(--line-2);
+  background: var(--mac-spotlight-bg, var(--raise-2));
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+  box-sizing: border-box;
+  transform-origin: top left;
+  animation: macMenuIn 140ms var(--ease-native, ease);
+}
+
+.menuFlipUp {
+  transform: translateY(-100%);
+  transform-origin: bottom left;
+  animation: macMenuUpIn 140ms var(--ease-native, ease);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: 8.5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.itemFocused,
+.item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.itemSelected {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.itemSelected.itemFocused,
+.itemSelected:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.checkWrap {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--accent);
+}
+
+.itemLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

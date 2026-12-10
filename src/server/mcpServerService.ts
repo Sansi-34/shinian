@@ -24,6 +24,7 @@ import {
   invalidateExperienceSourcesForDeletedCapture,
 } from './experienceService';
 import { commitDailyPlan } from './dailyPlannerService';
+import { buildEveningDiaryDraft, buildMorningBrief } from './dailyBriefService';
 import * as diaries from './diaryService';
 import { FTS_ENTITY_TYPES, runFullTextSearch, type FtsEntityType } from './ftsSearchService';
 import { invalidateStageReviewSourcesForDeletedAttempts, invalidateStageReviewSourcesForDeletedCapture } from './reviewData';
@@ -811,6 +812,146 @@ export function agentAddTodayTodo(
   return result;
 }
 
+export function agentGetDailyBrief(
+  token: AuthenticatedAgentToken,
+  transport: 'mcp_http' | 'rest_api',
+  input: { timezone?: string } = {},
+) {
+  assertScope(token, 'read', transport, 'shinian_get_daily_brief');
+  const brief = buildMorningBrief({ timezone: input.timezone });
+  recordAgentAudit({
+    token,
+    transport,
+    action: 'shinian_get_daily_brief',
+    targetRef: `today:${brief.dateKey}`,
+    scopeRequired: 'read',
+    status: 'ok',
+    summary: `读取每日早报（待推进 ${brief.counts.todos} / P0 ${brief.counts.p0Todos} / 新念头 ${brief.counts.recentCaptures}）`,
+  });
+  return brief;
+}
+
+export function agentToggleTodayTodo(
+  token: AuthenticatedAgentToken,
+  transport: 'mcp_http' | 'rest_api',
+  todoId: string,
+  input: { completed?: boolean } = {},
+) {
+  const cleanId = typeof todoId === 'string' ? todoId.trim() : '';
+  if (!cleanId) {
+    throw new AgentActionError(400, 'todo_id_required', '请提供今日待办 ID。');
+  }
+  assertScope(token, 'write', transport, 'shinian_toggle_today_todo', `attempt:${cleanId}`);
+
+  const row = sqlite
+    .prepare('SELECT id, step, state, revision FROM attempts WHERE id = ?')
+    .get(cleanId) as { id: string; step: string; state: string; revision: number } | undefined;
+  if (!row) {
+    throw new AgentActionError(404, 'todo_not_found', `未找到 ID 为 ${cleanId} 的今日待办事项。`);
+  }
+
+  const nextCompleted =
+    typeof input.completed === 'boolean' ? input.completed : row.state !== 'done';
+  const nextState = nextCompleted ? 'done' : 'todo';
+  const now = Date.now();
+  const nextRevision = (row.revision ?? 1) + 1;
+
+  sqlite
+    .prepare('UPDATE attempts SET state = ?, revision = ?, updated_at = ? WHERE id = ?')
+    .run(nextState, nextRevision, now, cleanId);
+  notifySyncChange();
+
+  recordAgentAudit({
+    token,
+    transport,
+    action: 'shinian_toggle_today_todo',
+    targetRef: `attempt:${cleanId}`,
+    scopeRequired: 'write',
+    status: 'ok',
+    summary: `${nextCompleted ? '勾选划去完成' : '撤销恢复待办'}「${row.step.slice(0, 42)}」`,
+  });
+
+  return {
+    id: cleanId,
+    step: row.step,
+    state: nextState,
+    completed: nextCompleted,
+    revision: nextRevision,
+    updatedAt: now,
+  };
+}
+
+export async function agentGenerateEveningDiary(
+  token: AuthenticatedAgentToken,
+  transport: 'mcp_http' | 'rest_api',
+  input: {
+    dateKey?: string;
+    timezone?: string;
+    agentNote?: string;
+    saveDraft?: boolean;
+  } = {},
+  signal?: AbortSignal,
+) {
+  const shouldSave = input.saveDraft === true;
+  assertScope(
+    token,
+    shouldSave ? 'write' : 'read',
+    transport,
+    'shinian_generate_evening_diary',
+    input.dateKey ? `diary:${input.dateKey}` : null,
+  );
+
+  const draft = await buildEveningDiaryDraft({
+    accountId: `agent:${token.id}`,
+    dateKey: input.dateKey ?? null,
+    timezone: input.timezone ?? null,
+    useAi: false,
+    useMemory: false,
+    signal,
+  });
+
+  const cleanAgentNote = typeof input.agentNote === 'string' ? input.agentNote.trim() : '';
+  const mergedMarkdown = cleanAgentNote
+    ? `${draft.bodyMarkdown.trim()}\n\n### Personal Agent 晚间协同小结（${token.name}）\n\n> ${cleanAgentNote.replace(/\r?\n/gu, '\n> ')}\n`
+    : draft.bodyMarkdown;
+
+  let savedDiary: unknown = null;
+  if (shouldSave) {
+    savedDiary = diaries.saveDailyDiaryDraft(draft.dateKey, {
+      bodyMarkdown: mergedMarkdown,
+      timezone: draft.timezone,
+      origin: 'manual',
+      sources: draft.sources.map((s) => ({
+        sourceRef: s.sourceRef,
+        title: s.title,
+        excerptSnapshot: s.excerptSnapshot,
+        href: s.href,
+        epistemicKind: s.epistemicKind,
+      })),
+      expectedLockVersion: draft.existingDiary?.lockVersion,
+      operationId: `agent-evening-${randomUUID()}`,
+    });
+    notifySyncChange();
+  }
+
+  recordAgentAudit({
+    token,
+    transport,
+    action: 'shinian_generate_evening_diary',
+    targetRef: `diary:${draft.dateKey}`,
+    scopeRequired: shouldSave ? 'write' : 'read',
+    status: 'ok',
+    summary: `${shouldSave ? '生成并存入晚间日记草稿' : '汇总晚间日记素材'} ${draft.dateKey}（素材 ${draft.counts.totalMaterials} 条）`,
+  });
+
+  return {
+    ...draft,
+    bodyMarkdown: mergedMarkdown,
+    savedToDraft: shouldSave,
+    savedDiary,
+  };
+}
+
 export async function agentWebSearch(
   token: AuthenticatedAgentToken,
   transport: 'mcp_http' | 'rest_api',
@@ -1079,6 +1220,47 @@ export const MCP_TOOLS: McpToolDescriptor[] = [
       },
     },
   },
+  {
+    name: 'shinian_get_daily_brief',
+    description: '读取「拾念」每日早报：汇总今日聚焦导语、P0/P1 优先事项（含已划去完成状态）、今日日程、近 24 小时新念头与前期待续项，供 Personal Agent 晨间主动播报与协同规划。',
+    scope: 'read',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        timezone: { type: 'string', description: '可选 IANA 时区，默认 Asia/Shanghai' },
+      },
+    },
+  },
+  {
+    name: 'shinian_toggle_today_todo',
+    description: '在「拾念」今日时段安排中勾选划去（标记完成）或撤销恢复某条待办事项，与桌面首页实时同步。',
+    scope: 'write',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: '今日待办事项 ID（可从 shinian_get_today_overview 或 shinian_get_daily_brief 获取）' },
+        completed: { type: 'boolean', description: 'true=勾选划去完成，false=撤销恢复为未完成；省略则自动翻转状态' },
+      },
+    },
+  },
+  {
+    name: 'shinian_generate_evening_diary',
+    description: '自动汇总当天所有真实念头、已划去完成的时段事项与日程，生成「晚间成长日记草稿」，可选附带 Personal Agent 协同复盘小结并存入草稿箱待主人确认。',
+    scope: 'write',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dateKey: { type: 'string', description: '可选日期 YYYY-MM-DD，默认今天' },
+        timezone: { type: 'string', description: '可选 IANA 时区，默认 Asia/Shanghai' },
+        agentNote: { type: 'string', description: '可选：Personal Agent 补充的晚间复盘洞察或明日建议（会清晰标注来源）' },
+        saveDraft: { type: 'boolean', default: true, description: '是否直接保存为当日成长日记草稿（绝不跳过主人确认直接覆盖正式定稿）' },
+      },
+    },
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -1086,6 +1268,12 @@ export const MCP_RESOURCES = [
     uri: 'shinian://today/overview',
     name: '今日日程与优先级清单',
     description: '今天的日程安排、按时段/优先级拆解的待办事项与近期成长日记概览。',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'shinian://today/morning-brief',
+    name: '每日早报与今日聚焦',
+    description: '纯本地实时汇总的今日聚焦导语、优先推进项、日程与近 24 小时新念头。',
     mimeType: 'application/json',
   },
   {
@@ -1199,6 +1387,26 @@ async function executeMcpToolCall(
         },
         signal,
       );
+    case 'shinian_get_daily_brief':
+      return agentGetDailyBrief(token, 'mcp_http', {
+        timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
+      });
+    case 'shinian_toggle_today_todo':
+      return agentToggleTodayTodo(token, 'mcp_http', String(args.id ?? ''), {
+        completed: typeof args.completed === 'boolean' ? args.completed : undefined,
+      });
+    case 'shinian_generate_evening_diary':
+      return agentGenerateEveningDiary(
+        token,
+        'mcp_http',
+        {
+          dateKey: typeof args.dateKey === 'string' ? args.dateKey : undefined,
+          timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
+          agentNote: typeof args.agentNote === 'string' ? args.agentNote : undefined,
+          saveDraft: args.saveDraft === undefined ? true : Boolean(args.saveDraft),
+        },
+        signal,
+      );
     default:
       throw new AgentActionError(404, 'unknown_tool', `未知工具：${name}`);
   }
@@ -1309,6 +1517,8 @@ async function handleSingleRpc(
         let payload: unknown;
         if (uri === 'shinian://today/overview') {
           payload = agentGetTodayOverview(token, 'mcp_http');
+        } else if (uri === 'shinian://today/morning-brief') {
+          payload = agentGetDailyBrief(token, 'mcp_http');
         } else if (uri === 'shinian://notes/recent') {
           payload = agentListNotes(token, 'mcp_http', { kind: 'all', limit: 20 });
         } else if (uri === 'shinian://topics') {

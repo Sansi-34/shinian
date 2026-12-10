@@ -38,6 +38,7 @@ import V2Shell from './V2Shell';
 import Button from './ui/Button';
 import Pill from './ui/Pill';
 import Segment from './ui/Segment';
+import MacSelect from './ui/MacSelect';
 import styles from './SettingsV2Page.module.css';
 
 type SectionKey =
@@ -868,18 +869,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                   <h3>日程与回顾显示时区</h3>
                   <p>决定「今天」、日程安排与阶段回顾按哪一时区划分日期。</p>
                 </div>
-                <select
-                  className={styles.select}
+                <MacSelect
                   value={tz}
-                  aria-label="显示时区"
-                  onChange={(e) => setTz(e.target.value)}
-                >
-                  {TIMEZONES.map((z) => (
-                    <option key={z} value={z}>
-                      {z}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="显示时区"
+                  onChange={(v) => setTz(v)}
+                  options={TIMEZONES.map((z) => ({ value: z, label: z }))}
+                />
               </div>
 
               <div className={styles.settingRowCol}>
@@ -905,12 +900,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
-        {/* 3. AI 模型 */}
+        {/* 3. AI 模型（macOS Tahoe 系统设置分组卡片 UI） */}
         {activeSection === 'ai' && (
-          <section className={styles.section}>
-            <h1>AI 模型（BYOK）</h1>
+          <section className={styles.section} data-testid="settings-ai-section">
+            <h1>AI 模型</h1>
             <p className={styles.lead}>
-              无模型配置时，所有本地记录、主题、实践、知识网络与回顾功能均完全离线可用。配置任意云端或本机模型后，仅在你主动触发 AI 时向该接口发送请求。
+              自带密钥（BYOK）：无模型时所有本地笔记、时段清单、图谱与早报均离线可用；接入云端或本机模型后，仅在你主动对话时发送授权上下文。
             </p>
 
             {appMeta?.offlineOnly && (
@@ -919,210 +914,294 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               </div>
             )}
 
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>模型接口配置</h2>
-                <Pill kind={aiSettings?.configured && aiSettings.config?.enabled ? 'done' : 'idle'}>
-                  {aiLoading ? '读取中…' : aiSettings?.configured ? (aiSettings.config?.enabled ? '已启用' : '已停用') : '未配置'}
-                </Pill>
-              </div>
-
-              <div className={styles.field}>
-                <span>快速选择常用服务商（一键填入默认地址）</span>
-                <div className={styles.presetGrid}>
-                  {AI_PROVIDER_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`${styles.presetChip} ${matchedPreset?.id === preset.id ? styles.presetChipActive : ''}`}
-                      onClick={() => applyPreset(preset)}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+            {/* 顶部连接状态横幅卡 + 原生胶囊开关 */}
+            <div className={styles.macAiStatusCard}>
+              <div className={styles.macAiStatusLeft}>
+                <span
+                  className={`${styles.macStatusDot} ${
+                    aiSettings?.configured && aiEnabled ? styles.macStatusDotActive : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <div>
+                  <div className={styles.macAiStatusTitle}>
+                    {aiLoading
+                      ? '正在读取模型配置…'
+                      : aiSettings?.configured
+                        ? `${aiEnabled ? '已启用' : '已暂停'} · ${aiSettings.config?.name || '当前模型'}${
+                            aiSettings.config?.modelId ? ` (${aiSettings.config.modelId})` : ''
+                          }`
+                        : '尚未配置 AI 模型'}
+                  </div>
+                  <div className={styles.macAiStatusSub}>
+                    {aiTestRes
+                      ? `最近连接测试：${aiTestRes.status === 'success' ? '通过' : '未通过'}${
+                          aiTestRes.durationMs ? ` · ${aiTestRes.durationMs}ms` : ''
+                        }`
+                      : '支持 OpenAI 兼容云端接口与 Ollama / LM Studio 本机模型'}
+                  </div>
                 </div>
               </div>
-              {aiPresetHint && <p className={styles.note}>{aiPresetHint}</p>}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiEnabled}
+                aria-label="启用此模型配置"
+                className={`${styles.macSwitch} ${aiEnabled ? styles.macSwitchOn : ''}`}
+                onClick={() => setAiEnabled((v) => !v)}
+              >
+                <span className={styles.macSwitchThumb} />
+              </button>
+            </div>
 
-              <form className={styles.form} onSubmit={(e) => void saveAi(e)}>
-                <label className={styles.field}>
-                  <span>配置名称</span>
-                  <input value={aiName} onChange={(e) => setAiName(e.target.value)} placeholder="如：DeepSeek / 硅基流动 / Ollama 本机模型" maxLength={40} />
-                </label>
-                <label className={styles.field}>
-                  <span>Base URL（OpenAI 兼容接口，支持 /v1、/api/v3、/api/paas/v4 等任意路径）</span>
+            {/* 分组 1：服务商快选胶囊 */}
+            <div className={styles.card}>
+              <div className={styles.rowBetween}>
+                <h2>常用服务商预设</h2>
+                <span className={styles.mutedTag}>点击一键填入标准接口地址</span>
+              </div>
+              <div className={styles.presetGrid}>
+                {AI_PROVIDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`${styles.presetChip} ${matchedPreset?.id === preset.id ? styles.presetChipActive : ''}`}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              {aiPresetHint && <p className={styles.note}>{aiPresetHint}</p>}
+            </div>
+
+            {/* 分组 2：macOS Inset Grouped 键值配置表单 */}
+            <form className={styles.section} onSubmit={(e) => void saveAi(e)}>
+              <div className={styles.macFormGroup}>
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>配置名称</span>
+                    <span className={styles.macFormRowHint}>显示在输入舱右下角</span>
+                  </div>
                   <input
+                    className={styles.macInput}
+                    value={aiName}
+                    onChange={(e) => setAiName(e.target.value)}
+                    placeholder="如：DeepSeek / 硅基流动 / Ollama 本机"
+                    maxLength={40}
+                  />
+                </div>
+
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>接口地址</span>
+                    <span className={styles.macFormRowHint}>兼容 /v1、/api/v3 等</span>
+                  </div>
+                  <input
+                    className={styles.macInput}
                     value={aiBaseUrl}
                     onChange={(e) => handleBaseUrlChange(e.target.value)}
                     placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
                   />
-                </label>
-                <label className={styles.field}>
-                  <span>
-                    API Key（AES-256-GCM 加密保存
-                    {aiSettings?.config?.hasApiKey
-                      ? ' · 留空则保持原密钥'
-                      : aiAllowLocal || looksLikeLocalUrl(aiBaseUrl)
-                        ? ' · 本机模型可留空'
-                        : ''}
-                    ）
-                  </span>
+                </div>
+
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>API 密钥</span>
+                    <span className={styles.macFormRowHint}>AES-256-GCM 本地加密</span>
+                  </div>
                   <input
                     type="password"
+                    className={styles.macInput}
                     value={aiApiKey}
                     onChange={(e) => setAiApiKey(e.target.value)}
                     placeholder={
                       aiSettings?.config?.hasApiKey
-                        ? '已加密保存（留空则保持原密钥）'
+                        ? '已加密保存（留空保持原密钥）'
                         : aiAllowLocal || looksLikeLocalUrl(aiBaseUrl)
-                          ? '本机模型通常无需 Key，留空即可'
+                          ? '本机模型通常可留空'
                           : 'sk-...'
                     }
                     autoComplete="off"
                   />
-                </label>
+                </div>
 
-                <div className={styles.field}>
-                  <span>Model ID（可手动输入，或点击右侧自动拉取服务商可用模型）</span>
-                  <div className={styles.modelRow}>
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>模型 ID</span>
+                    <span className={styles.macFormRowHint}>可手填或自动拉取</span>
+                  </div>
+                  <div className={styles.macModelInputWrap}>
                     <input
+                      className={styles.macInput}
                       value={aiModelId}
                       onChange={(e) => setAiModelId(e.target.value)}
-                      placeholder="如：deepseek-chat / gpt-4o-mini / qwen2.5:14b"
+                      placeholder="如：deepseek-chat / gpt-4.1-mini / qwen2.5:14b"
                       maxLength={120}
                     />
-                    <Button
-                      variant="ghost"
+                    <button
                       type="button"
+                      className={styles.macDiscoverBtn}
                       disabled={aiDiscovering || !aiBaseUrl.trim()}
                       onClick={() => void discoverModels()}
                     >
                       {aiDiscovering ? '拉取中…' : '获取模型列表'}
-                    </Button>
+                    </button>
                   </div>
                 </div>
 
                 {(aiDiscoveredModels.length > 0 || (matchedPreset && matchedPreset.suggestedModels.length > 0)) && (
-                  <div className={styles.modelPickerBox}>
-                    <div className={styles.modelPickerHead}>
-                      <span>
-                        {aiDiscoveredModels.length > 0
-                          ? `已从接口拉取 ${aiDiscoveredModels.length} 个模型（点击即选）`
-                          : `${matchedPreset?.label} 常用推荐模型（点击即选）`}
+                  <div className={styles.macFormRow}>
+                    <div className={styles.macFormRowLabel}>
+                      <span className={styles.macFormRowTitle}>
+                        {aiDiscoveredModels.length > 0 ? '可用模型' : '推荐模型'}
                       </span>
-                      {aiDiscoveredModels.length > 0 && (
-                        <button
-                          type="button"
-                          className={styles.modelChip}
-                          onClick={() => {
-                            setAiDiscoveredModels([]);
-                            setAiModelFilter('');
-                          }}
-                        >
-                          收起列表
-                        </button>
-                      )}
+                      <span className={styles.macFormRowHint}>点击即可填入</span>
                     </div>
-                    {aiDiscoveredModels.length > 10 && (
-                      <input
-                        className={styles.modelFilterInput}
-                        value={aiModelFilter}
-                        onChange={(e) => setAiModelFilter(e.target.value)}
-                        placeholder="输入关键词筛选模型（如 deepseek / gpt / qwen / claude）…"
-                      />
-                    )}
-                    <div className={styles.modelChips}>
-                      {(aiDiscoveredModels.length > 0
-                        ? aiDiscoveredModels
-                            .filter((m) =>
-                              !aiModelFilter.trim()
-                                ? true
-                                : m.id.toLowerCase().includes(aiModelFilter.trim().toLowerCase()) ||
-                                  (m.name ?? '').toLowerCase().includes(aiModelFilter.trim().toLowerCase())
-                            )
-                            .slice(0, 80)
-                            .map((m) => m.id)
-                        : (matchedPreset?.suggestedModels ?? [])
-                      ).map((modelId) => (
-                        <button
-                          key={modelId}
-                          type="button"
-                          className={`${styles.modelChip} ${aiModelId.trim() === modelId ? styles.modelChipActive : ''}`}
-                          onClick={() => setAiModelId(modelId)}
-                        >
-                          {modelId}
-                        </button>
-                      ))}
+                    <div className={styles.modelPickerBox}>
+                      <div className={styles.modelPickerHead}>
+                        <span>
+                          {aiDiscoveredModels.length > 0
+                            ? `已从接口发现 ${aiDiscoveredModels.length} 个模型`
+                            : `${matchedPreset?.label} 常用模型`}
+                        </span>
+                        {aiDiscoveredModels.length > 0 && (
+                          <button
+                            type="button"
+                            className={styles.modelChip}
+                            onClick={() => {
+                              setAiDiscoveredModels([]);
+                              setAiModelFilter('');
+                            }}
+                          >
+                            收起
+                          </button>
+                        )}
+                      </div>
+                      {aiDiscoveredModels.length > 10 && (
+                        <input
+                          className={`${styles.macInput} ${styles.modelFilterInput}`}
+                          value={aiModelFilter}
+                          onChange={(e) => setAiModelFilter(e.target.value)}
+                          placeholder="筛选模型（如 deepseek / gpt / qwen / claude）…"
+                        />
+                      )}
+                      <div className={styles.modelChips}>
+                        {(aiDiscoveredModels.length > 0
+                          ? aiDiscoveredModels
+                              .filter((m) =>
+                                !aiModelFilter.trim()
+                                  ? true
+                                  : m.id.toLowerCase().includes(aiModelFilter.trim().toLowerCase()) ||
+                                    (m.name ?? '').toLowerCase().includes(aiModelFilter.trim().toLowerCase())
+                              )
+                              .slice(0, 80)
+                              .map((m) => m.id)
+                          : (matchedPreset?.suggestedModels ?? [])
+                        ).map((modelId) => (
+                          <button
+                            key={modelId}
+                            type="button"
+                            className={`${styles.modelChip} ${aiModelId.trim() === modelId ? styles.modelChipActive : ''}`}
+                            onClick={() => setAiModelId(modelId)}
+                          >
+                            {modelId}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
 
-                <label className={styles.checkRow}>
-                  <input type="checkbox" checked={aiEnabled} onChange={(e) => setAiEnabled(e.target.checked)} />
-                  <span>启用此模型配置</span>
-                </label>
-                <label className={styles.checkRow}>
-                  <input type="checkbox" checked={aiAllowLocal} onChange={(e) => setAiAllowLocal(e.target.checked)} />
-                  <span>
-                    允许连接到本机/内网服务地址（如 Ollama `127.0.0.1:11434` / LM Studio）
-                  </span>
-                </label>
-
-                {aiError && <p className={styles.errBox}>{aiError}</p>}
-                {aiMessage && <p className={styles.okBox}>{aiMessage}</p>}
-                {aiTestRes && (
-                  <p className={styles.note}>
-                    最近测试：{aiTestRes.status === 'success' ? '通过' : '失败'}
-                    {aiTestRes.durationMs ? ` · ${aiTestRes.durationMs}ms` : ''}
-                  </p>
-                )}
-
-                <div className={styles.actions}>
-                  <Button variant="primary" type="submit" disabled={aiSaving}>
-                    {aiSaving ? '保存中…' : '保存配置'}
-                  </Button>
-                  <Button
-                    variant="ghost"
+                <div className={styles.macToggleRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>允许连接本机 / 内网服务</span>
+                    <span className={styles.macFormRowHint}>
+                      连接 Ollama（127.0.0.1:11434）、LM Studio 或局域网自建推理网关时开启
+                    </span>
+                  </div>
+                  <button
                     type="button"
+                    role="switch"
+                    aria-checked={aiAllowLocal}
+                    aria-label="允许连接到本机或内网服务地址"
+                    className={`${styles.macSwitch} ${aiAllowLocal ? styles.macSwitchOn : ''}`}
+                    onClick={() => setAiAllowLocal((v) => !v)}
+                  >
+                    <span className={styles.macSwitchThumb} />
+                  </button>
+                </div>
+              </div>
+
+              {aiError && <p className={styles.errBox}>{aiError}</p>}
+              {aiMessage && <p className={styles.okBox}>{aiMessage}</p>}
+
+              <div className={styles.macActionBar}>
+                <div className={styles.macActionLeft}>
+                  <button type="submit" className={styles.macPrimaryBtn} disabled={aiSaving}>
+                    {aiSaving ? '保存中…' : '保存配置'}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.macSecondaryBtn}
                     disabled={aiTesting || aiSaving || (!aiBaseUrl.trim() && !aiSettings?.configured)}
                     onClick={() => void testAi()}
                   >
-                    {aiTesting ? '测试中…' : '保存并测试连接'}
-                  </Button>
-                  {aiSettings?.configured && (
-                    <Button variant="ghost" type="button" disabled={aiSaving} onClick={() => void clearAi()}>
-                      清除模型配置
-                    </Button>
-                  )}
+                    {aiTesting ? '正在测试…' : '保存并测试连接'}
+                  </button>
                 </div>
-              </form>
-            </div>
-
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>GitHub 公开仓库读取 Token（可选）</h2>
-                <Pill kind={github?.hasToken ? 'done' : 'idle'}>{github?.hasToken ? '已配置' : '匿名限额'}</Pill>
-              </div>
-              <p className={styles.note}>仅在主动发起开源项目研究时发往 GitHub API，不用于上传任何个人记录。</p>
-              <form className={styles.inlineForm} onSubmit={(e) => void saveGithubToken(e)}>
-                <input
-                  type="password"
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                  placeholder={github?.hasToken ? `已保存（${github.tokenFingerprint ?? ''}）` : '输入 github_pat_... 或 ghp_...'}
-                  autoComplete="off"
-                />
-                <Button variant="primary" type="submit" disabled={ghBusy || !ghToken.trim()}>
-                  保存 Token
-                </Button>
-                {github?.hasToken && (
-                  <Button variant="ghost" type="button" disabled={ghBusy} onClick={() => void clearGithubToken()}>
-                    清除
-                  </Button>
+                {aiSettings?.configured && (
+                  <button
+                    type="button"
+                    className={styles.macDangerTextBtn}
+                    disabled={aiSaving}
+                    onClick={() => void clearAi()}
+                  >
+                    清除模型配置
+                  </button>
                 )}
-              </form>
-              {ghNotice && <p className={styles.note}>{ghNotice}</p>}
+              </div>
+            </form>
+
+            {/* 分组 3：GitHub 公开仓库读取 Token（可选） */}
+            <div className={styles.macFormGroup}>
+              <div className={styles.macFormRow}>
+                <div className={styles.macFormRowLabel}>
+                  <span className={styles.macFormRowTitle}>GitHub Token</span>
+                  <span className={styles.macFormRowHint}>
+                    {github?.hasToken ? '已配置（提高开源检索限额）' : '可选，默认使用匿名公开限额'}
+                  </span>
+                </div>
+                <form className={styles.macModelInputWrap} onSubmit={(e) => void saveGithubToken(e)}>
+                  <input
+                    type="password"
+                    className={styles.macInput}
+                    value={ghToken}
+                    onChange={(e) => setGhToken(e.target.value)}
+                    placeholder={github?.hasToken ? `已保存（${github.tokenFingerprint ?? ''}）` : 'github_pat_... 或 ghp_...'}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="submit"
+                    className={styles.macDiscoverBtn}
+                    disabled={ghBusy || !ghToken.trim()}
+                  >
+                    保存
+                  </button>
+                  {github?.hasToken && (
+                    <button
+                      type="button"
+                      className={styles.macDangerTextBtn}
+                      disabled={ghBusy}
+                      onClick={() => void clearGithubToken()}
+                    >
+                      清除
+                    </button>
+                  )}
+                </form>
+              </div>
             </div>
+            {ghNotice && <p className={styles.note}>{ghNotice}</p>}
           </section>
         )}
 

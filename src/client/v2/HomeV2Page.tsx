@@ -92,6 +92,7 @@ import {
   type VaultConversationSnapshot,
 } from './home/conversationStore';
 import Pill, { type StatusKind } from './ui/Pill';
+import MacSelect from './ui/MacSelect';
 import Button from './ui/Button';
 import Spinner from './ui/Spinner';
 import AskAnswerView from './ui/AskAnswerView';
@@ -408,6 +409,7 @@ export default function HomeV2Page() {
   const [todayOverview, setTodayOverview] = useState<TodayOverview | null>(null);
   const [todayRefreshKey, setTodayRefreshKey] = useState(0);
   const [homeSubView, setHomeSubView] = useState<'workbench' | 'chat'>('workbench');
+  const [todayCardExpanded, setTodayCardExpanded] = useState(true);
   const [quickTodoOpen, setQuickTodoOpen] = useState(false);
   const [quickTodoText, setQuickTodoText] = useState('');
   const [quickTodoBusy, setQuickTodoBusy] = useState(false);
@@ -4591,21 +4593,17 @@ export default function HomeV2Page() {
           }}
           data-testid="home-topic-context-bar"
         >
-          <select
-            className="v2-input"
-            style={{ fontSize: 12, padding: '3px 26px 3px 8px', maxWidth: 220 }}
+          <MacSelect
+            compact
             value={activeTopicId ?? ''}
-            aria-label="选择主题上下文"
-            data-testid="home-topic-context-select"
-            onChange={(e) => changeActiveTopic(e.target.value || null)}
-          >
-            <option value="">范围：全库上下文</option>
-            {allTopics.map((t) => (
-              <option key={t.id} value={t.id}>
-                主题：{t.name}
-              </option>
-            ))}
-          </select>
+            ariaLabel="选择主题上下文"
+            testId="home-topic-context-select"
+            onChange={(val) => changeActiveTopic(val || null)}
+            options={[
+              { value: '', label: '范围：全库上下文' },
+              ...allTopics.map((t) => ({ value: t.id, label: `主题：${t.name}` })),
+            ]}
+          />
           {activeTopicState ? (
             <>
               <span data-testid="home-topic-context-summary">
@@ -4665,38 +4663,33 @@ export default function HomeV2Page() {
           data-testid="home-practice-optional-links"
         >
           {allTopics.length > 0 && (
-            <select
-              className="v2-input"
-              style={{ fontSize: 12, padding: '3px 26px 3px 8px', maxWidth: 200 }}
+            <MacSelect
+              compact
               value={practiceTopicId}
-              aria-label="可选关联主题"
-              onChange={(e) => setPracticeTopicId(e.target.value)}
-            >
-              <option value="">不关联主题（可选）</option>
-              {allTopics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  主题：{t.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel="可选关联主题"
+              onChange={(val) => setPracticeTopicId(val)}
+              options={[
+                { value: '', label: '不关联主题（可选）' },
+                ...allTopics.map((t) => ({ value: t.id, label: `主题：${t.name}` })),
+              ]}
+            />
           )}
           {recentPlans.length > 0 && (
-            <select
-              className="v2-input"
-              style={{ fontSize: 12, padding: '3px 26px 3px 8px', maxWidth: 240 }}
+            <MacSelect
+              compact
               value={practicePlanStepKey}
-              aria-label="可选关联计划步骤"
-              onChange={(e) => setPracticePlanStepKey(e.target.value)}
-            >
-              <option value="">不关联计划步骤（可选）</option>
-              {recentPlans.flatMap((p) =>
-                p.content.steps.map((s) => (
-                  <option key={`${p.id}::${s.id}`} value={`${p.id}::${s.id}`}>
-                    {p.content.title.slice(0, 10)} · {s.title.slice(0, 18)}
-                  </option>
-                ))
-              )}
-            </select>
+              ariaLabel="可选关联计划步骤"
+              onChange={(val) => setPracticePlanStepKey(val)}
+              options={[
+                { value: '', label: '不关联计划步骤（可选）' },
+                ...recentPlans.flatMap((p) =>
+                  p.content.steps.map((s) => ({
+                    value: `${p.id}::${s.id}`,
+                    label: `${p.content.title.slice(0, 10)} · ${s.title.slice(0, 18)}`,
+                  }))
+                ),
+              ]}
+            />
           )}
         </div>
       )}
@@ -4765,23 +4758,20 @@ export default function HomeV2Page() {
             </button>
           )}
           {!activeTopicId && allTopics.length > 0 && (
-            <select
-              className="v2-input"
-              style={{ fontSize: 11, padding: '2px 22px 2px 7px', maxWidth: 185 }}
+            <MacSelect
+              compact
               value=""
-              aria-label="将所选资料关联到已有主题"
-              data-testid="home-link-resources-topic-select"
-              onChange={(e) => {
-                if (e.target.value) void linkSelectedResourcesToTopic(e.target.value);
+              ariaLabel="将所选资料关联到已有主题"
+              testId="home-link-resources-topic-select"
+              placeholder="将资料关联到已有主题…"
+              onChange={(val) => {
+                if (val) void linkSelectedResourcesToTopic(val);
               }}
-            >
-              <option value="">将资料关联到已有主题…</option>
-              {allTopics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: '将资料关联到已有主题…' },
+                ...allTopics.map((t) => ({ value: t.id, label: t.name })),
+              ]}
+            />
           )}
         </div>
       )}
@@ -5590,11 +5580,36 @@ export default function HomeV2Page() {
       })()
     : '';
 
+  const nextOpenTodo = orderedTodayTodos.find((t) => !t.completed) ?? null;
+
   const todayScheduleCardNode =
     homeSubView === 'workbench' ? (
-      <section className={styles.macTodayCard} data-testid="home-today-schedule-card">
+      <section
+        className={`${styles.macTodayCard}${!todayCardExpanded ? ' ' + styles.macTodayCardCollapsed : ''}`}
+        data-testid="home-today-schedule-card"
+      >
         <div className={styles.macTodayHead}>
-          <div className={styles.macTodayTitleWrap}>
+          <button
+            type="button"
+            className={styles.macTodayDisclosureBtn}
+            aria-expanded={todayCardExpanded}
+            onClick={() => setTodayCardExpanded((v) => !v)}
+            data-testid="home-today-card-disclosure"
+          >
+            <svg
+              className={`${styles.macDisclosureCaret}${todayCardExpanded ? ' ' + styles.macDisclosureCaretOpen : ''}`}
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m9 6 6 6-6 6" />
+            </svg>
             <span className={styles.macTodayTitle}>今日时段安排</span>
             {totalTodayCount > 0 && (
               <span className={styles.macTodayProgress} data-testid="home-today-progress-badge">
@@ -5603,23 +5618,31 @@ export default function HomeV2Page() {
                   : `已完成 ${doneTodayCount} / ${totalTodayCount}`}
               </span>
             )}
-          </div>
+            {!todayCardExpanded && nextOpenTodo && (
+              <span className={styles.macTodayNextPreview}>
+                下一项：{nextOpenTodo.cleanTitle}
+              </span>
+            )}
+          </button>
           <div className={styles.macTodayHeadRight}>
-            {totalTodayCount > 0 && (
+            {todayCardExpanded && totalTodayCount > 0 && (
               <span className={styles.macTodayHint}>点击任务即可勾选划去</span>
             )}
             <button
               type="button"
               className={styles.macTodayAddTrigger}
-              onClick={() => setQuickTodoOpen((v) => !v)}
+              onClick={() => {
+                if (!todayCardExpanded) setTodayCardExpanded(true);
+                setQuickTodoOpen((v) => !v);
+              }}
               data-testid="home-today-quick-add-toggle"
             >
-              {quickTodoOpen ? '收起' : '+ 添加事项'}
+              {quickTodoOpen && todayCardExpanded ? '收起' : '+ 添加事项'}
             </button>
           </div>
         </div>
 
-        {(quickTodoOpen || totalTodayCount === 0) && (
+        {todayCardExpanded && (quickTodoOpen || totalTodayCount === 0) && (
           <div className={styles.macQuickAddRow}>
             <input
               type="text"
@@ -5653,7 +5676,7 @@ export default function HomeV2Page() {
           </div>
         )}
 
-        {totalTodayCount > 0 && (
+        {todayCardExpanded && totalTodayCount > 0 && (
           <div className={styles.macTodoList}>
             {orderedTodayTodos.slice(0, 12).map((todo) => {
               const isDone = Boolean(todo.completed);
@@ -6029,40 +6052,7 @@ export default function HomeV2Page() {
   void experiencesTotal;
 
   return (
-    <V2Shell
-      rightTitle="今日与上下文"
-      right={
-        <TodayContextPanel
-          aiConfigured={Boolean(aiSettings?.configured)}
-          aiEnabled={Boolean(aiSettings?.config?.enabled)}
-          aiModelLabel={aiSettings?.config?.modelId ?? aiSettings?.config?.name ?? null}
-          longTermMemoryEnabled={longTermMemoryEnabled}
-          memorySaving={memorySettingMeta.saving}
-          memoryConfirmationState={memorySettingMeta.confirmationState}
-          memoryError={memorySettingMeta.error ?? memorySettingMeta.syncError}
-          onToggleLongTermMemory={handleToggleGlobalLongTermMemory}
-          onRefreshMemorySetting={() => void memorySettingMeta.refresh()}
-          useMemoryForTurn={useMemoryForTurn}
-          allowHistoryRetrieval={allowHistoryRetrieval}
-          onToggleHistoryRetrieval={setAllowHistoryRetrieval}
-          inflightActive={submitting || convSnap.generating}
-          activeTopicName={
-            activeTopicId
-              ? allTopics.find((t) => t.id === activeTopicId)?.name ?? activeTopicState?.title ?? null
-              : null
-          }
-          selectedResourceCount={selectedResources.length}
-          turnCount={turns.length}
-          todayRefreshKey={todayRefreshKey}
-          onTodayOverviewChange={setTodayOverview}
-          onOpenBriefing={(tab) => setBriefingModal({ open: true, tab })}
-          onSwitchToDirectCapture={() => {
-            selectMode('capture');
-            textareaRef.current?.focus();
-          }}
-        />
-      }
-    >
+    <V2Shell>
       <div className={styles.stage} data-fixed-stage="true">
         {/* macOS 原生一体化工具顶栏（Unified Toolbar + Segmented Control） */}
         <header className={styles.canvasTopBar} data-testid="home-canvas-topbar">
@@ -6123,7 +6113,7 @@ export default function HomeV2Page() {
                   tab: todayOverview?.currentBucket === 'evening' ? 'evening' : 'morning',
                 })
               }
-              title="查看今日早报或晚间成长日记草稿（经确认才入库）"
+              title="查看今日早报或晚间成长日记草稿（与 Personal Agent 实时联动）"
               data-testid="home-topbar-briefing-btn"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -6141,6 +6131,7 @@ export default function HomeV2Page() {
               type="button"
               className={`${styles.canvasGhostBtn}${rightPanelOpen ? ' ' + styles.canvasGhostBtnActive : ''}`}
               onClick={toggleRightPanel}
+              aria-expanded={rightPanelOpen}
               aria-pressed={rightPanelOpen}
               data-testid="home-today-drawer-toggle"
             >
@@ -6148,9 +6139,87 @@ export default function HomeV2Page() {
               {todayOverview && todayOverview.counts.todos > 0 && (
                 <span className={styles.canvasBadge}>{todayOverview.counts.todos}</span>
               )}
+              <svg
+                className={`${styles.macDisclosureCaret}${rightPanelOpen ? ' ' + styles.macDisclosureCaretBottom : ''}`}
+                width="11.5"
+                height="11.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </button>
           </div>
         </header>
+
+        {/* 今日清单圆角磨砂毛玻璃悬浮展开栏（不挤压主画布，点遮罩即收起） */}
+        {rightPanelOpen && (
+          <>
+            <button
+              type="button"
+              className={styles.todayPopoverScrim}
+              aria-label="收起今日清单展开栏"
+              onClick={() => setRightPanelOpen(false)}
+            />
+            <aside
+              className={styles.todayPopoverPanel}
+              aria-label="今日清单与上下文展开栏"
+              data-testid="home-today-popover"
+            >
+              <div className={styles.todayPopoverHead}>
+                <span className={styles.todayPopoverTitle}>今日清单与上下文</span>
+                <button
+                  type="button"
+                  className={styles.todayPopoverClose}
+                  onClick={() => setRightPanelOpen(false)}
+                  aria-label="收起今日清单"
+                >
+                  ×
+                </button>
+              </div>
+              <div className={styles.todayPopoverBody}>
+                <TodayContextPanel
+                  aiConfigured={Boolean(aiSettings?.configured)}
+                  aiEnabled={Boolean(aiSettings?.config?.enabled)}
+                  aiModelLabel={aiSettings?.config?.modelId ?? aiSettings?.config?.name ?? null}
+                  longTermMemoryEnabled={longTermMemoryEnabled}
+                  memorySaving={memorySettingMeta.saving}
+                  memoryConfirmationState={memorySettingMeta.confirmationState}
+                  memoryError={memorySettingMeta.error ?? memorySettingMeta.syncError}
+                  onToggleLongTermMemory={handleToggleGlobalLongTermMemory}
+                  onRefreshMemorySetting={() => void memorySettingMeta.refresh()}
+                  useMemoryForTurn={useMemoryForTurn}
+                  allowHistoryRetrieval={allowHistoryRetrieval}
+                  onToggleHistoryRetrieval={setAllowHistoryRetrieval}
+                  inflightActive={submitting || convSnap.generating}
+                  activeTopicName={
+                    activeTopicId
+                      ? allTopics.find((t) => t.id === activeTopicId)?.name ?? activeTopicState?.title ?? null
+                      : null
+                  }
+                  selectedResourceCount={selectedResources.length}
+                  turnCount={turns.length}
+                  todayRefreshKey={todayRefreshKey}
+                  onTodayOverviewChange={setTodayOverview}
+                  onOpenBriefing={(tab) => {
+                    setRightPanelOpen(false);
+                    setBriefingModal({ open: true, tab });
+                  }}
+                  onSwitchToDirectCapture={() => {
+                    setRightPanelOpen(false);
+                    selectMode('capture');
+                    textareaRef.current?.focus();
+                  }}
+                />
+              </div>
+            </aside>
+          </>
+        )}
 
         {turns.length === 0 ? (
           <div className={styles.welcomeWrap} data-testid="home-welcome-stage">
@@ -7949,6 +8018,16 @@ export default function HomeV2Page() {
         onDataChanged={() => {
           setTodayRefreshKey((k) => k + 1);
           void loadSidebar();
+        }}
+        onSendToCompanion={(prompt) => {
+          selectMode('companion');
+          setInput(prompt);
+          window.setTimeout(() => {
+            if (textareaRef.current) {
+              textareaRef.current.focus();
+              textareaRef.current.setSelectionRange(prompt.length, prompt.length);
+            }
+          }, 30);
         }}
       />
     </V2Shell>

@@ -8,6 +8,8 @@ import { Link } from 'react-router-dom';
 import api from '../../api';
 import {
   TIME_BUCKET_LABEL,
+  type AgentAuditLogItem,
+  type AgentTokenItem,
   type EveningDiaryDraftResult,
   type MorningBriefReport,
   type TodayTodoItem,
@@ -28,6 +30,7 @@ export interface DailyBriefingModalProps {
   useMemory: boolean;
   onClose: () => void;
   onDataChanged?: () => void;
+  onSendToCompanion?: (prompt: string) => void;
 }
 
 export default function DailyBriefingModal({
@@ -39,6 +42,7 @@ export default function DailyBriefingModal({
   useMemory,
   onClose,
   onDataChanged,
+  onSendToCompanion,
 }: DailyBriefingModalProps) {
   const [tab, setTab] = useState<BriefingTab>(initialTab);
   const [morning, setMorning] = useState<MorningBriefReport | null>(null);
@@ -53,6 +57,26 @@ export default function DailyBriefingModal({
   const [reflectionText, setReflectionText] = useState('');
   const [savingAction, setSavingAction] = useState<'draft' | 'confirm' | 'append' | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<{ mode: 'draft' | 'confirmed'; dateKey: string } | null>(null);
+  const [activeAgents, setActiveAgents] = useState<AgentTokenItem[]>([]);
+  const [recentAgentLogs, setRecentAgentLogs] = useState<AgentAuditLogItem[]>([]);
+  const [copiedAgentCmd, setCopiedAgentCmd] = useState(false);
+
+  const loadAgentLinkage = useCallback(async () => {
+    try {
+      const [tokRes, logRes] = await Promise.all([
+        api.getAgentTokensOverview().catch(() => null),
+        api.getAgentAuditLogs(8).catch(() => null),
+      ]);
+      if (tokRes) {
+        setActiveAgents((tokRes.tokens ?? []).filter((t) => t.enabled && !t.revokedAt));
+      }
+      if (logRes) {
+        setRecentAgentLogs(logRes.items ?? []);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -101,22 +125,25 @@ export default function DailyBriefingModal({
 
   useEffect(() => {
     if (!open) return;
+    void loadAgentLinkage();
     if (tab === 'morning') {
       void loadMorning();
     } else if (!evening || (dateKey && evening.dateKey !== dateKey)) {
       // 默认先用纯本地毫秒出草稿（0 延迟不卡用户），若 AI 已配置则一键可切换 AI 润色
       void loadEvening(false);
     }
-  }, [open, tab, loadMorning, loadEvening, evening, dateKey]);
+  }, [open, tab, loadMorning, loadEvening, loadAgentLinkage, evening, dateKey]);
 
   async function handleCompleteTodo(todo: TodayTodoItem) {
     if (completingTodoId) return;
     setCompletingTodoId(todo.id);
+    const nextState = todo.completed ? 'todo' : 'done';
     try {
-      const detail = await api.getAttempt(todo.id);
+      const revision =
+        typeof todo.revision === 'number' ? todo.revision : (await api.getAttempt(todo.id)).attempt.revision;
       await api.updateAttempt(todo.id, {
-        state: 'done',
-        revision: detail.attempt.revision,
+        state: nextState,
+        revision,
         futureScheduleAction: 'keep',
       });
       await loadMorning();
@@ -125,6 +152,43 @@ export default function DailyBriefingModal({
       /* 失败不伪造成功 */
     } finally {
       setCompletingTodoId(null);
+    }
+  }
+
+  async function handleCopyAgentCommand() {
+    const cmd =
+      tab === 'morning'
+        ? '请调用拾念 MCP 工具 shinian_get_daily_brief 读取我今天的早报与待推进清单，帮我梳理今天最核心的行动顺序，需要时用 shinian_add_today_todo 或 shinian_toggle_today_todo 同步更新。'
+        : '请调用拾念 MCP 工具 shinian_generate_evening_diary（saveDraft=true）汇总我今天全部念头与已划去完成的事项，附上一句复盘建议存入我的晚间成长日记草稿。';
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedAgentCmd(true);
+      window.setTimeout(() => setCopiedAgentCmd(false), 2000);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function handlePushToLiveChat() {
+    if (!onSendToCompanion) return;
+    if (tab === 'morning' && morning) {
+      const openList = morning.topPriorities
+        .filter((t) => !t.completed)
+        .slice(0, 4)
+        .map((t) => `「${t.cleanTitle}」(${t.priority})`)
+        .join('、');
+      const prompt = openList
+        ? `结合我今日早报（当前待推进：${openList}），帮我排一下今天接下来的专注顺序和具体切入点。`
+        : '结合我今天的早报与近期记录，帮我规划今天最值得推进的 2–3 件事。';
+      onSendToCompanion(prompt);
+      onClose();
+    } else if (tab === 'evening') {
+      const snippet = draftText.trim().slice(0, 260);
+      const prompt = snippet
+        ? `这是我今晚汇总的今日记录草稿：\n${snippet}\n\n帮我做一次简短复盘，并提炼明天早报最该衔接的 1–2 个重点。`
+        : '帮我复盘一下今天的推进情况，并提炼明天的首要切入点。';
+      onSendToCompanion(prompt);
+      onClose();
     }
   }
 
@@ -185,32 +249,80 @@ export default function DailyBriefingModal({
       width={680}
     >
       <div className={styles.wrap} data-testid="daily-briefing-modal">
-        <p className={styles.countsLine} style={{ margin: 0 }}>
-          {tab === 'morning'
-            ? '纯本地实时汇总今日优先事项、已排日程与近 24 小时新念头'
-            : '汇总当日真实记录生成草稿，经你修改并确认后才会正式写入成长日记'}
-        </p>
-        <div className={styles.tabBar} role="tablist" aria-label="每日简报模式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'morning'}
-            className={`${styles.tabBtn} ${tab === 'morning' ? styles.tabBtnActive : ''}`}
-            onClick={() => setTab('morning')}
-            data-testid="briefing-tab-morning"
-          >
-            ☀️ 每日早报
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'evening'}
-            className={`${styles.tabBtn} ${tab === 'evening' ? styles.tabBtnActive : ''}`}
-            onClick={() => setTab('evening')}
-            data-testid="briefing-tab-evening"
-          >
-            🌙 晚间日记草稿
-          </button>
+        <div className={styles.topHeaderRow}>
+          <div className={styles.tabBar} role="tablist" aria-label="每日简报模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'morning'}
+              className={`${styles.tabBtn} ${tab === 'morning' ? styles.tabBtnActive : ''}`}
+              onClick={() => setTab('morning')}
+              data-testid="briefing-tab-morning"
+            >
+              每日早报
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'evening'}
+              className={`${styles.tabBtn} ${tab === 'evening' ? styles.tabBtnActive : ''}`}
+              onClick={() => setTab('evening')}
+              data-testid="briefing-tab-evening"
+            >
+              晚间日记
+            </button>
+          </div>
+          {onSendToCompanion && (
+            <button
+              type="button"
+              className={styles.liveChatBtn}
+              onClick={handlePushToLiveChat}
+              data-testid="briefing-push-to-companion"
+            >
+              带入参谋活推演 →
+            </button>
+          )}
+        </div>
+
+        {/* Personal Agent 活水双向联动舱 */}
+        <div className={styles.agentLinkCard} data-testid="briefing-agent-sync-bar">
+          <div className={styles.agentLinkTop}>
+            <div className={styles.agentStatusLeft}>
+              <span
+                className={`${styles.agentDot} ${activeAgents.length > 0 ? styles.agentDotOnline : ''}`}
+                aria-hidden="true"
+              />
+              <span className={styles.agentTitle}>
+                {activeAgents.length > 0
+                  ? `Personal Agent 已联通（${activeAgents.map((a) => a.name).join(' / ')}）`
+                  : 'Personal Agent 联动就绪（支持 Hob / Muse / MCP）'}
+              </span>
+            </div>
+            <div className={styles.agentActions}>
+              <button
+                type="button"
+                className={styles.agentCmdBtn}
+                onClick={() => void handleCopyAgentCommand()}
+                data-testid="briefing-copy-agent-cmd"
+              >
+                {copiedAgentCmd ? '✓ 已复制 Agent 指令' : '复制 Agent 联动指令'}
+              </button>
+              {activeAgents.length === 0 && (
+                <Link to="/settings?section=agent" className={styles.secLink} onClick={onClose}>
+                  接入设置 →
+                </Link>
+              )}
+            </div>
+          </div>
+          {recentAgentLogs.length > 0 ? (
+            <div className={styles.agentLastLog}>
+              最近协同：{recentAgentLogs[0]!.tokenName} · {recentAgentLogs[0]!.summary}
+            </div>
+          ) : (
+            <div className={styles.agentLastLog}>
+              外部 Personal Agent 可随时调用 <code>shinian_get_daily_brief</code>、<code>shinian_toggle_today_todo</code> 与 <code>shinian_generate_evening_diary</code> 与此处实时双向同步。
+            </div>
+          )}
         </div>
 
         {/* ===================== TAB 1: 每日早报 ===================== */}
@@ -250,29 +362,36 @@ export default function DailyBriefingModal({
                     <p className={styles.empty}>暂无待推进事项，可在首页和 AI 伙伴聊聊今天想做的事并生成今日时段规划。</p>
                   ) : (
                     <div className={styles.todoList}>
-                      {morning.topPriorities.map((todo) => (
-                        <div key={todo.id} className={styles.todoRow}>
-                          <button
-                            type="button"
-                            className={styles.checkBtn}
-                            disabled={completingTodoId === todo.id}
+                      {morning.topPriorities.map((todo) => {
+                        const isDone = Boolean(todo.completed);
+                        return (
+                          <div
+                            key={todo.id}
+                            className={`${styles.todoRow} ${isDone ? styles.todoRowDone : ''}`}
                             onClick={() => void handleCompleteTodo(todo)}
-                            title="标记完成"
+                            style={{ cursor: 'pointer' }}
                           >
-                            {completingTodoId === todo.id ? '…' : '○'}
-                          </button>
-                          <span className={`${styles.priTag} ${styles[`pri${todo.priority}`]}`}>
-                            {todo.priority}
-                          </span>
-                          <span className={styles.bucketTag}>
-                            {TIME_BUCKET_LABEL[todo.bucket].slice(0, 2)}
-                          </span>
-                          <span className={styles.todoTitle}>{todo.cleanTitle}</span>
-                          {todo.scheduledStartTime && (
-                            <span className={styles.todoTime}>{todo.scheduledStartTime}</span>
-                          )}
-                        </div>
-                      ))}
+                            <button
+                              type="button"
+                              className={`${styles.checkBtn} ${isDone ? styles.checkBtnDone : ''}`}
+                              disabled={completingTodoId === todo.id}
+                              title={isDone ? '取消完成' : '勾选划去'}
+                            >
+                              {completingTodoId === todo.id ? '…' : isDone ? '✓' : ''}
+                            </button>
+                            <span className={`${styles.priTag} ${styles[`pri${todo.priority}`]}`}>
+                              {todo.priority}
+                            </span>
+                            <span className={styles.bucketTag}>
+                              {TIME_BUCKET_LABEL[todo.bucket].slice(0, 2)}
+                            </span>
+                            <span className={styles.todoTitle}>{todo.cleanTitle}</span>
+                            {todo.scheduledStartTime && (
+                              <span className={styles.todoTime}>{todo.scheduledStartTime}</span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>

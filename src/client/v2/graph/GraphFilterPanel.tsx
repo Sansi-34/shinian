@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react';
 import type { GraphNodeType, GraphSearchHit, Topic } from '../../types';
 import type { V2Theme } from '../theme';
 import Segment from '../ui/Segment';
+import MacSelect from '../ui/MacSelect';
 import {
   CORE_GRAPH_TYPES,
   EXTENDED_GRAPH_TYPES,
@@ -293,20 +294,20 @@ export default function GraphFilterPanel({
             }}
           />
 
-          <select
-            className={styles.selectField}
+          <MacSelect
+            fullWidth
             value={selectedTopicId}
-            aria-label="按主题筛选知识网络"
-            onChange={(e) => onSelectTopic(e.target.value)}
-          >
-            <option value="">全部主题（不过滤主题）</option>
-            {topicsList.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-                {t.archivedAt ? '（已归档）' : ''}
-              </option>
-            ))}
-          </select>
+            ariaLabel="按主题筛选知识网络"
+            testId="graph-topic-filter-select"
+            onChange={(val) => onSelectTopic(val)}
+            options={[
+              { value: '', label: '全部主题（不过滤主题）' },
+              ...topicsList.map((t) => ({
+                value: t.id,
+                label: `${t.name}${t.archivedAt ? '（已归档）' : ''}`,
+              })),
+            ]}
+          />
 
           <div className={styles.inlineRow}>
             <span className={styles.inlineLabel}>高亮脉络层数</span>
