@@ -7,10 +7,13 @@
   align-items: center;
   gap: var(--sp-3);
   padding: 0 var(--sp-4) 0 calc(var(--sidebar-w, var(--rail)) + var(--sp-4));
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  font-size: var(--fs-meta);
+  background: var(--topbar-bg, var(--bg));
+  backdrop-filter: saturate(140%) blur(10px);
+  -webkit-backdrop-filter: saturate(140%) blur(10px);
+  border-top: 1px solid var(--line-subtle, var(--line));
+  font-size: 11px;
   color: var(--ink-3);
+  opacity: 0.9;
   transition: padding-left 180ms var(--ease-out);
 }
 

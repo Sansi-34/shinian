@@ -1149,6 +1149,50 @@ function applyResponseToTurn(
 }
 
 /**
+ * 60fps 流式渲染合帧器：
+ * 将同一渲染帧（~16.6ms）内高频涌入的多次 SSE delta 合并为最多 1 次 React 状态广播，
+ * 并在 done / error / finally 时立即取消挂起帧，确保既零丢字又不覆盖终态。
+ */
+function createDeltaFrameCoalescer(apply: (latestText: string) => void) {
+  let pendingText: string | null = null;
+  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = () => {
+    rafId = null;
+    timerId = null;
+    if (pendingText !== null) {
+      const latest = pendingText;
+      pendingText = null;
+      apply(latest);
+    }
+  };
+
+  return {
+    push(text: string) {
+      pendingText = text;
+      if (rafId !== null || timerId !== null) return;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(flush);
+      } else {
+        timerId = setTimeout(flush, 16);
+      }
+    },
+    cancel() {
+      pendingText = null;
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+      rafId = null;
+      timerId = null;
+    },
+  };
+}
+
+/**
  * 持久化流式发送一轮对话（与页面组件卸载完全解耦）：
  *  - 自动确保存在已落库的 conversationId；
  *  - 携带 operationId 幂等键防双写；
@@ -1229,6 +1273,16 @@ export async function sendPersistedTurn(
 
   let donePayload: Extract<import('../../types').ConversationStreamEvent, { event: 'done' }>['data'] | null = null;
   let streamError: { error: string; status: number; message: string } | null = null;
+  const deltaCoalescer = createDeltaFrameCoalescer((latestText) => {
+    if (store.snapshot.activeConversationId !== ensuredConvId) return;
+    emit(store, {
+      turns: store.snapshot.turns.map((t) =>
+        t.id === params.turnId
+          ? { ...t, answer: latestText, loading: true, persistedStatus: 'streaming' }
+          : t,
+      ),
+    });
+  });
 
   try {
     await api.streamConversationMessage(
@@ -1254,23 +1308,19 @@ export async function sendPersistedTurn(
           });
         },
         onDelta: (text) => {
-          if (store.snapshot.activeConversationId !== ensuredConvId) return;
-          emit(store, {
-            turns: store.snapshot.turns.map((t) =>
-              t.id === params.turnId
-                ? { ...t, answer: text, loading: true, persistedStatus: 'streaming' }
-                : t,
-            ),
-          });
+          deltaCoalescer.push(text);
         },
         onDone: (data) => {
+          deltaCoalescer.cancel();
           donePayload = data;
         },
         onError: (data) => {
+          deltaCoalescer.cancel();
           streamError = { error: data.error, status: data.status, message: data.message };
         },
       },
     );
+    deltaCoalescer.cancel();
 
     if (donePayload) {
       const done = donePayload as Extract<import('../../types').ConversationStreamEvent, { event: 'done' }>['data'];
@@ -1434,6 +1484,14 @@ export async function retryPersistedTurn(
 
   let donePayload: Extract<import('../../types').ConversationStreamEvent, { event: 'done' }>['data'] | null = null;
   let streamError: { error: string; status: number; message: string } | null = null;
+  const retryDeltaCoalescer = createDeltaFrameCoalescer((latestText) => {
+    if (store.snapshot.activeConversationId !== convId) return;
+    emit(store, {
+      turns: store.snapshot.turns.map((t) =>
+        t.id === turn.id ? { ...t, answer: latestText, loading: true, persistedStatus: 'streaming' } : t,
+      ),
+    });
+  });
 
   try {
     await api.streamRetryConversationTurn(
@@ -1457,21 +1515,19 @@ export async function retryPersistedTurn(
           });
         },
         onDelta: (text) => {
-          if (store.snapshot.activeConversationId !== convId) return;
-          emit(store, {
-            turns: store.snapshot.turns.map((t) =>
-              t.id === turn.id ? { ...t, answer: text, loading: true, persistedStatus: 'streaming' } : t,
-            ),
-          });
+          retryDeltaCoalescer.push(text);
         },
         onDone: (data) => {
+          retryDeltaCoalescer.cancel();
           donePayload = data;
         },
         onError: (data) => {
+          retryDeltaCoalescer.cancel();
           streamError = { error: data.error, status: data.status, message: data.message };
         },
       },
     );
+    retryDeltaCoalescer.cancel();
 
     if (donePayload) {
       const done = donePayload as Extract<import('../../types').ConversationStreamEvent, { event: 'done' }>['data'];

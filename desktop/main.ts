@@ -42,7 +42,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, safeStorage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron';
 import type {
   MenuItemConstructorOptions,
   MessageBoxOptions,
@@ -265,6 +265,9 @@ let desktopToken: string | null = null;
 let mainWindow: BrowserWindow | null = null;
 let quickCaptureWindow: BrowserWindow | null = null;
 let registeredQuickCaptureShortcuts: string[] = [];
+let systemTray: Tray | null = null;
+let explicitQuitRequested = false;
+let trayNotifiedOnce = false;
 let ipcGuard: IpcGuard | null = null;
 let sessionConfigured = false;
 /** 启动窗口尚未展示前收到第二次双击请求时置位，窗口就绪后立刻唤至前台。 */
@@ -1925,7 +1928,7 @@ function toggleQuickCaptureWindow(forceShow = false): void {
     resizable: true,
     minimizable: false,
     maximizable: false,
-    backgroundColor: '#121318',
+    backgroundColor: resolveInitialWindowBg(),
     title: '拾念 · 速记',
     ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
@@ -2008,6 +2011,109 @@ function unregisterQuickCaptureShortcuts(): void {
   registeredQuickCaptureShortcuts = [];
 }
 
+/** 根据当前系统明暗偏好决定窗口创建首帧底色，彻底消除浅色主题冷启动黑闪。 */
+function resolveInitialWindowBg(): string {
+  try {
+    return nativeTheme.shouldUseDarkColors ? '#191a1e' : '#faf9f5';
+  } catch {
+    return '#faf9f5';
+  }
+}
+
+/** 生成 32x32 圆角深海蓝矢量位图作为系统托盘兜底图标（零外部图片依赖，永不为空）。 */
+function buildFallbackTrayIcon() {
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const idx = (y * size + x) * 4;
+      const dx = Math.max(0, Math.abs(x - 15.5) - 9.5);
+      const dy = Math.max(0, Math.abs(y - 15.5) - 9.5);
+      const dist = Math.hypot(dx, dy);
+      if (dist > 4.5) {
+        buf[idx + 3] = 0;
+        continue;
+      }
+      // 中心亮白印章点缀（简约「拾」横竖骨架）
+      const isGlyph =
+        (x >= 14 && x <= 17 && y >= 8 && y <= 23) ||
+        (y >= 13 && y <= 16 && x >= 9 && x <= 22) ||
+        (x >= 11 && x <= 20 && y >= 20 && y <= 22);
+      if (isGlyph) {
+        buf[idx] = 250;     // B
+        buf[idx + 1] = 248; // G
+        buf[idx + 2] = 245; // R
+        buf[idx + 3] = 255; // A
+      } else {
+        buf[idx] = 132;     // B (#2B5B84)
+        buf[idx + 1] = 91;  // G
+        buf[idx + 2] = 43;  // R
+        buf[idx + 3] = dist > 3.5 ? Math.round((4.5 - dist) * 255) : 255;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+/** 幂等挂载系统托盘常驻图标与右键快捷菜单。 */
+function ensureSystemTray(): void {
+  if (systemTray !== null || exitLatch || shuttingDown) return;
+  try {
+    const baseIcon = resolveWindowIcon();
+    const trayIcon =
+      baseIcon && !baseIcon.isEmpty()
+        ? baseIcon.resize({ width: 16, height: 16 })
+        : buildFallbackTrayIcon();
+    const tray = new Tray(trayIcon);
+    tray.setToolTip('拾念 SHINIAN · 按 Alt+Shift+N 随时速记');
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: '打开拾念主窗口',
+        click: () => {
+          focusMainWindow();
+        },
+      },
+      {
+        label: '速记浮窗 (Alt+Shift+N)',
+        click: () => {
+          toggleQuickCaptureWindow(true);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出拾念',
+        click: () => {
+          explicitQuitRequested = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(contextMenu);
+    tray.on('click', () => {
+      focusMainWindow();
+    });
+    tray.on('double-click', () => {
+      focusMainWindow();
+    });
+    systemTray = tray;
+    logLine('info', '系统托盘常驻已启用（点击主窗口关闭将退入托盘后台守护）。');
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : 'unknown';
+    logLine('warn', `系统托盘初始化失败（回退为关闭窗口直接退出）：${detail}`);
+    systemTray = null;
+  }
+}
+
+function destroySystemTray(): void {
+  if (systemTray === null) return;
+  try {
+    systemTray.destroy();
+  } catch {
+    /* ignore */
+  }
+  systemTray = null;
+}
+
 function createMainWindow(port: number): BrowserWindow {
   const geometry = resolveWindowGeometry();
   const windowIcon = resolveWindowIcon();
@@ -2019,11 +2125,11 @@ function createMainWindow(port: number): BrowserWindow {
     minWidth: WINDOW_GEOMETRY_LIMITS.minWidth,
     minHeight: WINDOW_GEOMETRY_LIMITS.minHeight,
     show: false,
-    backgroundColor: '#05060a',
+    backgroundColor: resolveInitialWindowBg(),
     title: '拾念 SHINIAN',
     ...(windowIcon ? { icon: windowIcon } : {}),
-    // 原生菜单（任务要求 §9）需要可见：Windows 上不再自动隐藏菜单栏。
-    autoHideMenuBar: false,
+    // 现代原生沉浸式外观：默认隐藏传统白灰菜单栏（按 Alt 键仍可随时呼出完整菜单）。
+    autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
@@ -2040,6 +2146,7 @@ function createMainWindow(port: number): BrowserWindow {
   };
 
   const window = new BrowserWindow(options);
+  window.setMenuBarVisibility(false);
   mainWindow = window;
 
   // 只信任主窗口的 webContents，并把桌面令牌绑定到它的 id（仅内存）。
@@ -2070,8 +2177,17 @@ function createMainWindow(port: number): BrowserWindow {
   window.on('enter-full-screen', persistGeometry);
   window.on('leave-full-screen', persistGeometry);
   // `close` 阶段窗口仍可取几何；`closed` 之后不行，所以在这里同步 flush。
-  window.on('close', () => {
+  // 当系统托盘可用且非用户显式退出时，点击右上角 × 平滑退入托盘后台待命（随时 Alt+Shift+N 秒开速记）。
+  window.on('close', (event) => {
     flushWindowGeometry(window);
+    if (!explicitQuitRequested && !exitLatch && !shuttingDown && systemTray !== null) {
+      event.preventDefault();
+      window.hide();
+      if (!trayNotifiedOnce) {
+        trayNotifiedOnce = true;
+        logLine('info', '主窗口已最小化至系统托盘常驻（按 Alt+Shift+N 可随时呼出速记浮窗；右键托盘可彻底退出）。');
+      }
+    }
   });
 
   window.on('closed', () => {
@@ -2079,11 +2195,12 @@ function createMainWindow(port: number): BrowserWindow {
     sessionTokens.delete(windowWebContentsId);
     if (mainWindow === window) {
       mainWindow = null;
-      // 主窗口关闭时同步销毁隐藏的速记浮窗，确保 window-all-closed 正常触发并优雅释锁
+      // 主窗口真正销毁时同步销毁隐藏的速记浮窗，确保 window-all-closed 正常触发并优雅释锁
       destroyQuickCaptureWindow();
     }
   });
 
+  ensureSystemTray();
   registerQuickCaptureShortcuts();
 
   void window.loadURL(`http://127.0.0.1:${port}/`).catch((error: unknown) => {
@@ -2359,7 +2476,14 @@ function installApplicationMenu(): void {
           },
         },
         { type: 'separator' },
-        { label: '退出', role: 'quit' },
+        {
+          label: '退出拾念',
+          accelerator: 'CmdOrCtrl+Q',
+          click: () => {
+            explicitQuitRequested = true;
+            app.quit();
+          },
+        },
       ],
     },
     {
@@ -3332,8 +3456,10 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
   //    若本函数已经是链内动作（例如链内抛出未捕获异常触发停机），直接执行以免自锁；
   //    门闩已保证不会有新的编排动作入队。
   const runCleanup = async (): Promise<void> => {
+    explicitQuitRequested = true;
     unregisterQuickCaptureShortcuts();
     destroyQuickCaptureWindow();
+    destroySystemTray();
     flushWindowGeometry(mainWindow);
     try {
       await appConfigWriteChain;
@@ -3710,6 +3836,7 @@ function main(): void {
   });
 
   app.on('before-quit', (event) => {
+    explicitQuitRequested = true;
     // DESKTOP-BOOT-003D FIX-01：**只要还没完成安全收尾，就继续阻止默认退出**。
     // 旧实现在 `shuttingDown === true` 时不再 preventDefault，Electron 会在停机编排
     // 还没结束时就退出进程 —— 锁释放与数据库关闭因此可能根本没跑完。

@@ -37,8 +37,10 @@
   align-items: center;
   justify-content: center;
   padding: var(--sp-4);
-  background: rgba(0, 0, 0, 0.5);
-  animation: backdropFade 180ms var(--ease-out);
+  background: rgba(15, 18, 24, 0.42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: backdropFade 165ms var(--ease-native, var(--ease-out));
 }
 
 .panel {
@@ -48,12 +50,12 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-2);
-  border-radius: 10px;
-  background: var(--raise-2);
+  border-radius: 16px;
+  background: var(--raise-2, var(--raise));
   color: var(--ink);
   box-shadow: var(--shadow-pop);
   outline: none;
-  animation: modalPop 230ms var(--ease-spring);
+  animation: modalPop 180ms var(--ease-native, var(--ease-spring));
 }
 
 .head {

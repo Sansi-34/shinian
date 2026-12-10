@@ -622,7 +622,13 @@ export default function HomeV2Page() {
   const [recentModels, setRecentModels] = useState<string[]>(readRecentModelIds);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const threadContainerRef = useRef<HTMLDivElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const prevTurnCountRef = useRef(0);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
+  const [privacyPopOpen, setPrivacyPopOpen] = useState(false);
+  const privacyPopRef = useRef<HTMLDivElement>(null);
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
@@ -1010,11 +1016,84 @@ export default function HomeV2Page() {
     el.style.height = Math.min(Math.max(el.scrollHeight, 36), 180) + 'px';
   }, [input, turns.length]);
 
-  // 新消息到来自动轻滚到底部
+  // 点击外部收起隐私与上下文透明浮层
   useEffect(() => {
-    if (turns.length === 0) return;
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [turns.length]);
+    if (!privacyPopOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (privacyPopRef.current && !privacyPopRef.current.contains(e.target as Node)) {
+        setPrivacyPopOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPrivacyPopOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [privacyPopOpen]);
+
+  const handleThreadScroll = useCallback(() => {
+    const el = threadContainerRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist <= 96) {
+      stickToBottomRef.current = true;
+      if (showScrollBottomBtn) setShowScrollBottomBtn(false);
+    } else if (dist > 140) {
+      stickToBottomRef.current = false;
+      if (!showScrollBottomBtn) setShowScrollBottomBtn(true);
+    }
+  }, [showScrollBottomBtn]);
+
+  const scrollToThreadBottom = useCallback((smooth = true) => {
+    stickToBottomRef.current = true;
+    setShowScrollBottomBtn(false);
+    const el = threadContainerRef.current;
+    if (el && el.scrollHeight > el.clientHeight) {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+      return;
+    }
+    threadEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
+  }, []);
+
+  // 智能贴底滚动：新发消息自动滚到底部；流式生成期间仅在用户处于底部时无抖动跟随，上滑阅读立即解绑
+  const lastTurnForScroll = turns[turns.length - 1];
+  const streamingContentLen =
+    lastTurnForScroll?.kind === 'companion'
+      ? (lastTurnForScroll.answer?.length ?? 0)
+      : lastTurnForScroll?.kind === 'assist'
+        ? (lastTurnForScroll.reply?.length ?? 0)
+        : 0;
+
+  useEffect(() => {
+    if (turns.length === 0) {
+      prevTurnCountRef.current = 0;
+      setShowScrollBottomBtn(false);
+      return;
+    }
+    const countIncreased = turns.length > prevTurnCountRef.current;
+    prevTurnCountRef.current = turns.length;
+    if (countIncreased) {
+      stickToBottomRef.current = true;
+      setShowScrollBottomBtn(false);
+      const el = threadContainerRef.current;
+      if (el && el.scrollHeight > el.clientHeight) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }
+      return;
+    }
+    if (stickToBottomRef.current && streamingContentLen > 0) {
+      const el = threadContainerRef.current;
+      if (el && el.scrollHeight > el.clientHeight) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [turns.length, streamingContentLen]);
 
   // 轮询所有处于 pending 状态的「问我的记录」回合
   const pendingAskIds = turns
@@ -5092,6 +5171,82 @@ export default function HomeV2Page() {
         </div>
 
         <div className={styles.sendSide}>
+          {mode !== 'capture' && mode !== 'practice' && (
+            <div className={styles.privacyWrap} ref={privacyPopRef}>
+              <button
+                type="button"
+                className={`${styles.privacyTrigger} ${
+                  memorySettingMeta.confirmationState === 'failed'
+                    ? styles.contextStatusErr
+                    : activeTopicDisplayName || selectedResources.length > 0
+                      ? styles.privacyTriggerActive
+                      : ''
+                }`}
+                onClick={() => setPrivacyPopOpen((v) => !v)}
+                aria-expanded={privacyPopOpen}
+                aria-label="查看本轮上下文与隐私授权状态"
+                title="点击查看本轮长期记忆、历史对话、主题与主动资料授权透明状态"
+                data-testid="home-context-privacy-pill"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 3l7 3v6c0 5-3.5 8.5-7 9.8C8.5 20.5 5 17 5 12V6l7-3z" />
+                </svg>
+                {(activeTopicDisplayName || selectedResources.length > 0) && (
+                  <span className={styles.privacyBadgeText}>
+                    {[
+                      activeTopicDisplayName ? '主题' : null,
+                      selectedResources.length > 0 ? `${selectedResources.length}资料` : null,
+                    ]
+                      .filter(Boolean)
+                      .join('·')}
+                  </span>
+                )}
+              </button>
+
+              {privacyPopOpen && (
+                <div
+                  className={styles.privacyPopover}
+                  role="dialog"
+                  aria-label="上下文与隐私授权透明明细"
+                  data-testid="home-context-status-strip"
+                >
+                  <div className={styles.privacyPopTitle}>本轮出站上下文授权</div>
+                  <div
+                    className={`${styles.contextStatusItem} ${
+                      memorySettingMeta.confirmationState === 'failed'
+                        ? styles.contextStatusErr
+                        : memorySettingMeta.confirmationState === 'pending_confirm' ||
+                            memorySettingMeta.confirmationState === 'unverified'
+                          ? styles.contextStatusWarn
+                          : ''
+                    }`}
+                    data-testid="home-context-status-memory"
+                  >
+                    长期记忆：
+                    {!longTermMemoryEnabled
+                      ? memorySettingMeta.confirmationState === 'pending_confirm'
+                        ? '关闭中（待后端确认）'
+                        : '全局已关闭'
+                      : useMemoryForTurn
+                        ? memorySettingMeta.confirmationState === 'unverified'
+                          ? '开启（待后端核实）'
+                          : '允许'
+                        : '本轮已关'}
+                  </div>
+                  <div className={styles.contextStatusItem} data-testid="home-context-status-history">
+                    历史对话检索：{allowHistoryRetrieval ? '按场景允许' : '本轮已关'}
+                  </div>
+                  <div className={styles.contextStatusItem} data-testid="home-context-status-topic">
+                    主题上下文：{activeTopicDisplayName ? `已启用「${activeTopicDisplayName.slice(0, 18)}」` : '未启用'}
+                  </div>
+                  <div className={styles.contextStatusItem} data-testid="home-context-status-sources">
+                    主动来源：{selectedResources.length > 0 ? `已选 ${selectedResources.length} 份资料` : '未选择'}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className={styles.modelPickerWrap} ref={modelPickerRef}>
             <button
               type="button"
@@ -5281,45 +5436,6 @@ export default function HomeV2Page() {
           )}
         </div>
       </div>
-
-      {mode !== 'capture' && mode !== 'practice' && (
-        <div className={styles.contextStatusStrip} data-testid="home-context-status-strip">
-          <span
-            className={`${styles.contextStatusItem} ${
-              memorySettingMeta.confirmationState === 'failed'
-                ? styles.contextStatusErr
-                : memorySettingMeta.confirmationState === 'pending_confirm' ||
-                    memorySettingMeta.confirmationState === 'unverified'
-                  ? styles.contextStatusWarn
-                  : ''
-            }`}
-            data-testid="home-context-status-memory"
-          >
-            长期记忆：
-            {!longTermMemoryEnabled
-              ? memorySettingMeta.confirmationState === 'pending_confirm'
-                ? '关闭中（待后端确认）'
-                : '全局已关闭'
-              : useMemoryForTurn
-                ? memorySettingMeta.confirmationState === 'unverified'
-                  ? '开启（待后端核实）'
-                  : '允许'
-                : '本轮已关'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className={styles.contextStatusItem} data-testid="home-context-status-history">
-            历史对话检索：{allowHistoryRetrieval ? '按场景允许' : '本轮已关'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className={styles.contextStatusItem} data-testid="home-context-status-topic">
-            主题上下文：{activeTopicDisplayName ? `已启用「${activeTopicDisplayName.slice(0, 14)}」` : '未启用'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className={styles.contextStatusItem} data-testid="home-context-status-sources">
-            主动来源：{selectedResources.length > 0 ? `已选 ${selectedResources.length} 份资料` : '未选择'}
-          </span>
-        </div>
-      )}
 
       {(mode === 'companion' || mode === 'discuss' || mode === 'plan') && pendingCandidateBanner && (
         <div style={{ padding: '0 6px 6px' }} data-testid="home-pending-candidate-wrap">
@@ -5852,7 +5968,13 @@ export default function HomeV2Page() {
           </div>
         ) : (
           <>
-            <div className={styles.thread} aria-live="polite" data-testid="home-thread">
+            <div
+              ref={threadContainerRef}
+              onScroll={handleThreadScroll}
+              className={styles.thread}
+              aria-live="polite"
+              data-testid="home-thread"
+            >
               {(convSnap.hasMoreOlder || convSnap.summary) && (
                 <div className={styles.convOlderBar} data-testid="home-conv-history-bar">
                   <span>
@@ -7473,7 +7595,19 @@ export default function HomeV2Page() {
               <div ref={threadEndRef} />
             </div>
 
-            <div className={styles.bottomDock}>{composerNode}</div>
+            <div className={styles.bottomDock}>
+              {showScrollBottomBtn && (
+                <button
+                  type="button"
+                  className={styles.scrollBottomPill}
+                  onClick={() => scrollToThreadBottom(true)}
+                  data-testid="home-scroll-to-bottom"
+                >
+                  <span>↓ 回到底部</span>
+                </button>
+              )}
+              {composerNode}
+            </div>
           </>
         )}
       </div>

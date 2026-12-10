@@ -1,7 +1,7 @@
 // 安全无第三方依赖的 AI 回复富文本排版组件（仅使用 React JSX，不拼接原始 HTML）
 // 支持：围栏代码块（带复制）、标题、GFM 表格、引用块、分割线、有序/无序/任务列表、
 // 以及递归嵌套的行内代码、安全外链、加粗、斜体与删除线。
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import {
   parseInlineTokens,
   parseMarkdownBlocks,
@@ -114,8 +114,8 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
   );
 }
 
-export default function RichReplyText({ text }: { text: string }) {
-  const blocks = parseMarkdownBlocks(text);
+function RichReplyTextInner({ text }: { text: string }) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   if (blocks.length === 0) return null;
 
   return (
@@ -209,3 +209,6 @@ export default function RichReplyText({ text }: { text: string }) {
     </div>
   );
 }
+
+const RichReplyText = memo(RichReplyTextInner);
+export default RichReplyText;

@@ -58,10 +58,18 @@ const CoPlanningPrototypePage = import.meta.env.DEV
   : null;
 
 function RouteFallback() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 140);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!visible) {
+    return <div style={{ minHeight: '40vh' }} aria-hidden="true" />;
+  }
   return (
-    <div className="app-loading" role="status" aria-live="polite">
+    <div className="app-loading" role="status" aria-live="polite" style={{ opacity: 0.72 }}>
       <span className="spinner" aria-hidden="true" />
-      <span>正在打开视图…</span>
+      <span>正在载入…</span>
     </div>
   );
 }

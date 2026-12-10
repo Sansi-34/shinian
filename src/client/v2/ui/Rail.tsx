@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import api from '../../api';
 import { useDesktop } from '../desktop/DesktopContext';
+import { preloadRouteChunk } from '../routePreloader';
 import { useV2Theme } from '../theme';
 import styles from './Rail.module.css';
 
@@ -93,6 +94,8 @@ function NavItem({
     <NavLink
       to={item.to}
       end={item.end}
+      onMouseEnter={() => preloadRouteChunk(item.to)}
+      onFocus={() => preloadRouteChunk(item.to)}
       className={({ isActive }) =>
         [styles.link, isActive ? styles.active : '', className ?? ''].filter(Boolean).join(' ')
       }

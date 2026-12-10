@@ -68,3 +68,36 @@ test('V2Shell、StatusBar 与 Rail 具备完整的折叠导航联动与过渡适
   assert.match(statusCss, /transition:\s*padding-left\s+180ms/);
   assert.match(railCss, /\.collapsed\s+\.scrollArea\s*\{[\s\S]*overflow:\s*visible/);
 });
+
+test('工业级原生纯净风与 60fps 性能护栏：双主题零闪预涂、memo 隔离、rAF 合帧、隐藏菜单与托盘常驻', () => {
+  const tokensCss = readWorkspaceFile('src/client/v2/tokens.css');
+  const themeTs = readWorkspaceFile('src/client/v2/theme.ts');
+  const indexHtml = readWorkspaceFile('index.html');
+  const richReply = readWorkspaceFile('src/client/v2/ui/RichReplyText.tsx');
+  const turnView = readWorkspaceFile('src/client/v2/companion/CompanionTurnView.tsx');
+  const convStore = readWorkspaceFile('src/client/v2/home/conversationStore.ts');
+  const homeTsx = readWorkspaceFile('src/client/v2/HomeV2Page.tsx');
+  const railTsx = readWorkspaceFile('src/client/v2/ui/Rail.tsx');
+  const mainTs = readWorkspaceFile('desktop/main.ts');
+
+  // 1) Apple Notes × Bear 微阴影与 150-180ms 物理缓动 + 跟随系统零闪预涂
+  assert.match(tokensCss, /--shadow-card\s*:/);
+  assert.match(tokensCss, /--shadow-composer\s*:/);
+  assert.match(tokensCss, /--ease-native\s*:/);
+  assert.match(themeTs, /prefers-color-scheme:\s*dark/);
+  assert.match(indexHtml, /document\.documentElement\.dataset\.v2Theme/);
+
+  // 2) 60fps 渲染隔离、rAF 流式合帧、智能贴底与路由 Hover 预加载
+  assert.match(richReply, /memo\(RichReplyTextInner\)/);
+  assert.match(turnView, /memo\(CompanionTurnViewInner/);
+  assert.match(convStore, /createDeltaFrameCoalescer/);
+  assert.match(homeTsx, /home-context-privacy-pill/);
+  assert.match(homeTsx, /home-scroll-to-bottom/);
+  assert.match(railTsx, /preloadRouteChunk/);
+
+  // 3) Electron 桌面自动隐藏菜单栏、动态初始底色与系统托盘常驻
+  assert.match(mainTs, /autoHideMenuBar:\s*true/);
+  assert.match(mainTs, /resolveInitialWindowBg\(\)/);
+  assert.match(mainTs, /ensureSystemTray\(\)/);
+  assert.match(mainTs, /destroySystemTray\(\)/);
+});

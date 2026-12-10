@@ -2,6 +2,7 @@
 // 在同一套克制的纸张质感对话容器内，根据后端真实结构化响应自然呈现：
 // 普通文本回答、歧义澄清与主题恢复、规划草案、日程协调建议、经验整理建议、
 // 知识关联建议、记忆候选、上下文来源（区分实际引用与检索候选）、能力调用状态与异常恢复。
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   AgentOutboundRound,
@@ -160,7 +161,7 @@ export type CompanionTurn = {
   dailyPlanError?: string | null;
 };
 
-export default function CompanionTurnView({
+function CompanionTurnViewInner({
   turn,
   submitting,
   allTopics,
@@ -701,3 +702,17 @@ export default function CompanionTurnView({
     </div>
   );
 }
+
+/**
+ * 60fps 渲染隔离：用户在输入框高速打字或最新一轮流式增量刷新时，
+ * 所有状态未发生变化的已完成历史轮次 0 次重渲染。
+ */
+const CompanionTurnView = memo(CompanionTurnViewInner, (prev, next) => (
+  prev.turn === next.turn &&
+  prev.submitting === next.submitting &&
+  prev.allTopics === next.allTopics &&
+  prev.recentPlans === next.recentPlans &&
+  prev.fallbackSourceRef === next.fallbackSourceRef
+));
+
+export default CompanionTurnView;

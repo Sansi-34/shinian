@@ -84,7 +84,7 @@
 @keyframes centerReveal {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -97,7 +97,7 @@
   flex-direction: column;
   min-width: 0;
   padding-bottom: var(--sp-6);
-  animation: centerReveal 240ms var(--ease-spring);
+  animation: centerReveal 165ms var(--ease-native, var(--ease-spring));
 }
 .center:has(> [data-fixed-stage='true']) {
   padding-bottom: 0;

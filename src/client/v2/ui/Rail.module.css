@@ -143,11 +143,11 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: var(--r-1);
+  height: 35px;
+  padding: 0 11px;
+  border-radius: 10px;
   border: 0;
   background: transparent;
   color: var(--ink-2);
@@ -157,7 +157,10 @@
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
-  transition: background 120ms var(--ease-out), color 120ms var(--ease-out);
+  transition:
+    background 160ms var(--ease-native, var(--ease-out)),
+    color 160ms var(--ease-native, var(--ease-out)),
+    box-shadow 160ms var(--ease-native, var(--ease-out));
 }
 
 .collapsed .link {
@@ -217,19 +220,13 @@
 
 .active {
   color: var(--ink);
-  background: var(--hover);
-  font-weight: 500;
+  background: var(--raise);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
 }
 
-.active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background: var(--accent);
+.active .iconBox {
+  color: var(--accent);
 }
 
 .tip {

@@ -140,6 +140,9 @@
   color: var(--accent);
   text-decoration: none;
   margin-left: 6px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
 }
 
 .welcomeSub a:hover {
@@ -176,13 +179,14 @@
 
 .msgUserBubble {
   max-width: min(82%, 640px);
-  padding: 10px 14px;
-  border-radius: 10px 10px 3px 10px;
+  padding: 10px 16px;
+  border-radius: 16px 16px 4px 16px;
   border: 1px solid var(--line);
   background: var(--raise);
+  box-shadow: var(--shadow-card);
   color: var(--ink);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.62;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -191,7 +195,7 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  animation: msgEnter 260ms var(--ease-spring);
+  animation: msgEnter 180ms var(--ease-native, var(--ease-spring));
 }
 
 .botAvatar {
@@ -199,12 +203,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   margin-top: 2px;
-  border-radius: 6px;
-  border: 1px solid var(--line-2);
+  border-radius: 9px;
+  border: 1px solid var(--line);
   background: var(--raise);
+  box-shadow: var(--shadow-card);
   font-family: var(--font-serif);
   font-style: normal;
   font-weight: 600;
@@ -231,11 +236,12 @@
 .botCard {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: var(--r-2);
+  gap: 11px;
+  padding: 16px 18px;
+  border-radius: var(--r-card, 14px);
   border: 1px solid var(--line);
   background: var(--raise);
+  box-shadow: var(--shadow-card);
 }
 
 .botCardHead {
@@ -533,10 +539,39 @@
   width: 100%;
   max-width: var(--content-measure, 780px);
   margin: auto auto 0;
-  padding: 10px 20px 16px;
+  padding: 8px 20px 18px;
   box-sizing: border-box;
-  background: var(--bg);
+  background: transparent;
   transition: max-width 180ms var(--ease-out);
+}
+
+.scrollBottomPill {
+  position: absolute;
+  top: -38px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--raise);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform 160ms var(--ease-native, var(--ease-out)),
+    box-shadow 160ms var(--ease-native, var(--ease-out)),
+    border-color 160ms var(--ease-native, var(--ease-out));
+}
+.scrollBottomPill:hover {
+  border-color: var(--accent);
+  transform: translateX(-50%) translateY(-1px);
 }
 
 @media (min-width: 901px) {
@@ -549,14 +584,14 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: 28px;
+    padding-bottom: 24px;
   }
   .bottomDock {
-    position: static;
+    position: relative;
     flex: none;
     margin: 0 auto;
-    border-top: 1px solid var(--line);
-    background: var(--bg);
+    border-top: 0;
+    background: transparent;
   }
 }
 
@@ -567,16 +602,19 @@
   justify-content: space-between;
   gap: 10px;
   min-height: 98px;
-  padding: 13px 14px 10px;
-  border-radius: 10px;
+  padding: 14px 16px 11px;
+  border-radius: var(--r-composer, 18px);
   border: 1px solid var(--line-2);
   background: var(--raise);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: border-color 120ms var(--ease-out);
+  box-shadow: var(--shadow-composer);
+  transition:
+    border-color 160ms var(--ease-native, var(--ease-out)),
+    box-shadow 160ms var(--ease-native, var(--ease-out));
 }
 
 .composerCard:focus-within {
-  border-color: var(--ink-3);
+  border-color: var(--accent-border, var(--line-2));
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-composer);
 }
 
 .textarea {
@@ -1263,6 +1301,70 @@
   color: var(--st-fail);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.privacyWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.privacyTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background 150ms var(--ease-native, var(--ease-out)),
+    color 150ms var(--ease-native, var(--ease-out)),
+    border-color 150ms var(--ease-native, var(--ease-out));
+}
+.privacyTrigger:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.privacyTriggerActive {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.privacyBadgeText {
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.privacyPopover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 65;
+  width: 248px;
+  padding: 10px 12px;
+  border-radius: var(--r-card, 14px);
+  border: 1px solid var(--line-2);
+  background: var(--raise-2, var(--raise));
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.privacyPopTitle {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
 }
 
 .contextStatusStrip {
