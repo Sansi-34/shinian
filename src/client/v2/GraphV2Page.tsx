@@ -719,7 +719,7 @@ export default function GraphV2Page() {
     (node: BrainNode | null) => {
       setSelectedNodeId(node?.id ?? null);
       setSelectedEdgeId(null);
-      if (node && !desktop.rightPanelOpen && window.innerWidth >= 1024) {
+      if (node && !desktop.rightPanelOpen && window.innerWidth >= 901) {
         desktop.setRightPanelOpen(true);
       }
     },
@@ -730,7 +730,7 @@ export default function GraphV2Page() {
     (edge: BrainEdge | null) => {
       setSelectedEdgeId(edge?.id ?? null);
       setSelectedNodeId(null);
-      if (edge && !desktop.rightPanelOpen && window.innerWidth >= 1024) {
+      if (edge && !desktop.rightPanelOpen && window.innerWidth >= 901) {
         desktop.setRightPanelOpen(true);
       }
     },
@@ -1222,6 +1222,11 @@ export default function GraphV2Page() {
             onOpenNode={openNodeRecord}
             onViewportSaved={setSavedAt}
             onZoomChange={setZoomPct}
+            rightPanelOpen={desktop.rightPanelOpen}
+            onToggleRightPanel={desktop.toggleRightPanel}
+            inspectorTitle={
+              selectedEdge ? '关系溯源' : selectedNode ? '节点详情' : '大脑概览'
+            }
           />
         )}
 

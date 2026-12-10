@@ -5,17 +5,21 @@
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: calc(100dvh - var(--topbar, 40px) - var(--status, 30px));
+  height: calc(100dvh - var(--topbar, 0px) - var(--status, 0px));
+  min-height: calc(100dvh - var(--topbar, 0px) - var(--status, 0px));
   min-width: 0;
+  overflow: hidden;
 }
 
-.stageShell {
-  flex: 1 1 auto;
-  height: auto !important;
-  min-height: 460px;
+.stageShell,
+.stageShell.stageShell {
+  flex: 1 1 0%;
+  height: auto;
+  max-height: none;
+  min-height: 0;
   margin: var(--sp-3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-2);
+  border: 0.5px solid var(--line-2);
+  border-radius: 14px;
   background: var(--graph-bg, var(--sunk));
   overflow: hidden;
   position: relative;
@@ -845,6 +849,49 @@
   opacity: 0.7;
 }
 
+.canvasTopRight {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspectorPillBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--r-pill);
+  border: 0.5px solid var(--line-2);
+  background: var(--mac-popover-bg, var(--panel));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.inspectorPillBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: var(--line-strong, var(--line-2));
+}
+
+.inspectorPillBtnActive {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line-2));
+  background: color-mix(in srgb, var(--accent) 14%, var(--mac-popover-bg, var(--panel)));
+}
+
 .canvasHud {
   position: absolute;
   right: 12px;
@@ -1463,7 +1510,13 @@
 
 @media (max-width: 900px) {
   .stageRoot {
+    height: auto;
     min-height: auto;
+    overflow: visible;
+  }
+
+  .canvasTopRight {
+    display: none;
   }
 
   .stageShell {
