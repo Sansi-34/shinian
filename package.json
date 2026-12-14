@@ -83,7 +83,15 @@
     "test:companion:v2": "node --import tsx --test tests/companion002/*.test.ts",
     "test:agent:mcp": "node --import tsx --test tests/agent001/*.test.ts",
     "test:sync": "node --import tsx --test tests/sync001/*.test.ts",
-    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts && npm run test:companion:v2 && npm run test:agent:mcp && npm run test:sync"
+    "test:arch001": "node --import tsx --test tests/arch001/*.test.ts tests/arch001/scenarios/*.test.ts",
+    "test:arch001:pending": "node --import tsx scripts/arch/runPendingRegression.mjs",
+    "check:architecture": "node scripts/arch/checkArchitecture.mjs",
+    "arch:map": "node scripts/arch/checkArchitecture.mjs --write",
+    "arch:check": "node scripts/arch/checkArchitecture.mjs",
+    "arch:migrations": "node scripts/arch/migrationsBaseline.mjs",
+    "arch:db": "node --import tsx scripts/arch/dbBaseline.mjs",
+    "test:unit": "npm run test:memory001 && npm run test:boot003d && npm run test:diary && npm run test:stage4 && npm run test:search:fts && npm run test:companion:v2 && npm run test:agent:mcp && npm run test:sync && npm run test:arch001 && npm run test:arch001:pending",
+    "arch:contract": "node --import tsx scripts/arch/buildApiContractBaseline.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.90",

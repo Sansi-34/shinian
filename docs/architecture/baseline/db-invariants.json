@@ -1,0 +1,7026 @@
+{
+  "schemaVersion": 2,
+  "generatedBy": "scripts/arch/dbBaseline.mjs",
+  "generatedFrom": "合成 Vault（系统临时目录，零真实用户数据）",
+  "rule": "只允许增加：基线里的表/列/索引/外键/触发器一旦消失，tests/arch001 必须失败。",
+  "control": {
+    "label": "control",
+    "counts": {
+      "tables": 3,
+      "triggers": 0
+    },
+    "tables": [
+      "_migrations",
+      "accounts",
+      "sessions"
+    ],
+    "triggers": [],
+    "appliedMigrations": [
+      "0001_control.sql"
+    ]
+  },
+  "tenant": {
+    "label": "tenant",
+    "counts": {
+      "tables": 60,
+      "triggers": 58
+    },
+    "tables": [
+      "_migrations",
+      "accounts",
+      "agent_api_tokens",
+      "agent_audit_logs",
+      "ai_assist_logs",
+      "ai_command_claims",
+      "ai_generations",
+      "ai_settings",
+      "attempt_references",
+      "attempts",
+      "capture_links",
+      "captures",
+      "conversation_messages",
+      "conversations",
+      "experience_attempts",
+      "experience_drafts",
+      "experience_notes",
+      "experience_sources",
+      "github_settings",
+      "growth_diaries",
+      "growth_diary_revisions",
+      "growth_diary_sources",
+      "knowledge_relations",
+      "mcp_servers",
+      "memories",
+      "memory_sources",
+      "mutation_receipts",
+      "plan_drafts",
+      "plan_step_decisions",
+      "plan_versions",
+      "plans",
+      "record_queries",
+      "research_explores",
+      "research_runs",
+      "research_sources",
+      "resource_chunks",
+      "resources",
+      "schedule_blocks",
+      "schedule_occurrence_exceptions",
+      "search_fts_docs",
+      "search_fts_index",
+      "search_fts_index_config",
+      "search_fts_index_content",
+      "search_fts_index_data",
+      "search_fts_index_docsize",
+      "search_fts_index_idx",
+      "sessions",
+      "source_links",
+      "stage_reviews",
+      "sync_apply_guard",
+      "sync_changelog",
+      "sync_conflicts",
+      "sync_pending_refs",
+      "sync_remote_state",
+      "tool_approvals",
+      "tool_executions",
+      "topic_members",
+      "topics",
+      "workspace_owner",
+      "workspace_settings"
+    ],
+    "triggers": [
+      {
+        "name": "cleanup_resource_relations",
+        "table": "resources",
+        "event": "AFTER DELETE",
+        "responsibility": "删除资料后清理知识关系",
+        "bodyTables": [
+          "knowledge_relations",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "cleanup_workspace_sources_attempts",
+        "table": "attempts",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清理工作空间来源引用（防孤儿）",
+        "bodyTables": [
+          "knowledge_relations",
+          "memories",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "cleanup_workspace_sources_captures",
+        "table": "captures",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清理工作空间来源引用（防孤儿）",
+        "bodyTables": [
+          "knowledge_relations",
+          "memories",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "cleanup_workspace_sources_conversations",
+        "table": "conversations",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清理工作空间来源引用（防孤儿）",
+        "bodyTables": [
+          "knowledge_relations",
+          "memories",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "cleanup_workspace_sources_plans",
+        "table": "plans",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清理工作空间来源引用（防孤儿）",
+        "bodyTables": [
+          "knowledge_relations",
+          "memories",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "cleanup_workspace_sources_topics",
+        "table": "topics",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清理工作空间来源引用（防孤儿）",
+        "bodyTables": [
+          "knowledge_relations",
+          "memories",
+          "memory_sources"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_attempts_delete",
+        "table": "attempts",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_captures_delete",
+        "table": "captures",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_experience_notes_delete",
+        "table": "experience_notes",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_memories_delete",
+        "table": "memories",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_resources_delete",
+        "table": "resources",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_reviews_delete",
+        "table": "stage_reviews",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_schedule_delete",
+        "table": "schedule_blocks",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "derived_scrub_revisions_on_topics_delete",
+        "table": "topics",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记**派生副本**（修订 sources_json / AI 草稿 / 未确认草稿正文），不依赖重新打开日记（ARCH-001B B2）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_revisions",
+          "growth_diary_sources",
+          "json_each"
+        ]
+      },
+      {
+        "name": "detach_plans_from_deleted_topic",
+        "table": "topics",
+        "event": "BEFORE DELETE",
+        "responsibility": "删除主题前解除计划归属（防级联误删）",
+        "bodyTables": [
+          "plan_drafts",
+          "plan_versions",
+          "plans"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_attempts_delete",
+        "table": "attempts",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_captures_delete",
+        "table": "captures",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_conversation_messages_delete",
+        "table": "conversation_messages",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_conversations_delete",
+        "table": "conversations",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_experience_notes_delete",
+        "table": "experience_notes",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_growth_diaries_delete",
+        "table": "growth_diaries",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_memories_delete",
+        "table": "memories",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_resource_chunks_delete",
+        "table": "resource_chunks",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_resources_delete",
+        "table": "resources",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_cleanup_on_topics_delete",
+        "table": "topics",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后同步清理 FTS5 索引行（防检索复活）",
+        "bodyTables": [
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "fts_drop_on_diary_body_cleared",
+        "table": "growth_diaries",
+        "event": "AFTER UPDATE",
+        "responsibility": "日记正文被清空时同步摘除 FTS5 索引行（防已删内容仍可被检索，ARCH-001B B2）",
+        "bodyTables": [
+          "of",
+          "search_fts_docs",
+          "search_fts_index"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_attempts_delete",
+        "table": "attempts",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_captures_delete",
+        "table": "captures",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_memories_delete",
+        "table": "memories",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_plans_delete",
+        "table": "plans",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_resources_delete",
+        "table": "resources",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_reviews_delete",
+        "table": "stage_reviews",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_schedules_delete",
+        "table": "schedule_blocks",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "scrub_diary_sources_on_topics_delete",
+        "table": "topics",
+        "event": "AFTER DELETE",
+        "responsibility": "删除源数据后清洗成长日记来源快照（防隐私残留）",
+        "bodyTables": [
+          "growth_diaries",
+          "growth_diary_sources"
+        ]
+      },
+      {
+        "name": "sync_log_attempts_del",
+        "table": "attempts",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_attempts_ins",
+        "table": "attempts",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_attempts_upd",
+        "table": "attempts",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_captures_del",
+        "table": "captures",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_captures_ins",
+        "table": "captures",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_captures_upd",
+        "table": "captures",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_diaries_del",
+        "table": "growth_diaries",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_diaries_ins",
+        "table": "growth_diaries",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_diaries_upd",
+        "table": "growth_diaries",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_exp_del",
+        "table": "experience_notes",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_exp_ins",
+        "table": "experience_notes",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_exp_upd",
+        "table": "experience_notes",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_memories_del",
+        "table": "memories",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_memories_ins",
+        "table": "memories",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_memories_upd",
+        "table": "memories",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_schedules_del",
+        "table": "schedule_blocks",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_schedules_ins",
+        "table": "schedule_blocks",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_schedules_upd",
+        "table": "schedule_blocks",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topic_members_del",
+        "table": "topic_members",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topic_members_ins",
+        "table": "topic_members",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topic_members_upd",
+        "table": "topic_members",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topics_del",
+        "table": "topics",
+        "event": "AFTER DELETE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topics_ins",
+        "table": "topics",
+        "event": "AFTER INSERT",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      },
+      {
+        "name": "sync_log_topics_upd",
+        "table": "topics",
+        "event": "AFTER UPDATE",
+        "responsibility": "写同步变更日志（墓碑与增量同步的真源）",
+        "bodyTables": [
+          "on",
+          "sync_apply_guard",
+          "sync_changelog"
+        ]
+      }
+    ],
+    "appliedMigrations": [
+      "0000_fancy_captain_cross.sql",
+      "0001_plain_frog_thor.sql",
+      "0002_acoustic_mandarin.sql",
+      "0003_ai.sql",
+      "0004_experience.sql",
+      "0005_review.sql",
+      "0006_schedules.sql",
+      "0007_next_actions.sql",
+      "0008_research.sql",
+      "0009_ask.sql",
+      "0009_sessions.sql",
+      "0010_capture_links.sql",
+      "0011_experience_notes.sql",
+      "0012_topics.sql",
+      "0013_ai_assist_logs.sql",
+      "0014_workspace_owner.sql",
+      "0015_planning.sql",
+      "0016_practice.sql",
+      "0017_memory_relations.sql",
+      "0018_topic_metadata.sql",
+      "0019_plan_provenance.sql",
+      "0020_schedule_general.sql",
+      "0021_experience_drafts.sql",
+      "0022_memory_model.sql",
+      "0023_resources.sql",
+      "0024_research_explores.sql",
+      "0025_mcp_tools.sql",
+      "0026_workspace_settings.sql",
+      "0027_conversations.sql",
+      "0028_growth_diaries.sql",
+      "0029_fts5_search.sql",
+      "0030_agent_tokens.sql",
+      "0031_sync_engine.sql",
+      "0032_diary_derived_privacy_scrub.sql",
+      "0033_sync_pending_refs.sql"
+    ],
+    "schema": {
+      "_migrations": {
+        "columns": [
+          {
+            "name": "name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "applied_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex__migrations_1",
+            "unique": true,
+            "columns": [
+              "name"
+            ]
+          }
+        ]
+      },
+      "accounts": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "username",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "accounts_username_unique",
+            "unique": true,
+            "columns": [
+              "username"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_accounts_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "agent_api_tokens": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "token_prefix",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "token_hash",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "scopes_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "enabled",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_used_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revoked_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_agent_api_tokens_created",
+            "unique": false,
+            "columns": [
+              "created_at"
+            ]
+          },
+          {
+            "name": "idx_agent_api_tokens_hash",
+            "unique": false,
+            "columns": [
+              "token_hash"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_agent_api_tokens_2",
+            "unique": true,
+            "columns": [
+              "token_hash"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_agent_api_tokens_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "agent_audit_logs": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "token_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "token_name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "transport",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "action",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "target_ref",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "scope_required",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "summary",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_agent_audit_logs_token",
+            "unique": false,
+            "columns": [
+              "token_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "idx_agent_audit_logs_created",
+            "unique": false,
+            "columns": [
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_agent_audit_logs_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "ai_assist_logs": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "config_name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "ai_assist_logs_created_idx",
+            "unique": false,
+            "columns": [
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_ai_assist_logs_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "ai_command_claims": {
+        "columns": [
+          {
+            "name": "operation_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "request_fingerprint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "lease_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "lease_until",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_ai_command_claims_1",
+            "unique": true,
+            "columns": [
+              "operation_key"
+            ]
+          }
+        ]
+      },
+      "ai_generations": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "capture_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "capture_text",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "constraint_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "config_version",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "config_name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "base_url",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "kind",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "suggestion_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "adopted_attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "adopted_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "dismissed_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "finished_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_token",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_invalidated_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_invalid_reason",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "adopted_attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "ai_generations_status_idx",
+            "unique": false,
+            "columns": [
+              "status"
+            ]
+          },
+          {
+            "name": "ai_generations_capture_created_idx",
+            "unique": false,
+            "columns": [
+              "capture_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "ai_generations_operation_id_unique",
+            "unique": true,
+            "columns": [
+              "operation_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_ai_generations_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "ai_settings": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "base_url",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "api_key_ciphertext",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "api_key_fingerprint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "enabled",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "allow_local",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "config_version",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "test_status",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "tested_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_base_url",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "test_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_ai_settings_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "attempt_references": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "from_attempt_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "to_attempt_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "snapshot_result_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "snapshot_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "to_attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "CASCADE"
+          },
+          {
+            "from": "from_attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "attempt_references_pair_unique",
+            "unique": true,
+            "columns": [
+              "from_attempt_id",
+              "to_attempt_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_attempt_references_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "attempts": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "step",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "state",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "result_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "outcome",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_url",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "observed_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "action_description",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "estimated_minutes",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_review_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_experience_index",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_attempt_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_research_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_research_experiment_index",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "research_suggested_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "research_source_ids_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "plan_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "plan_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "plan_step_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "problems",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "open_questions",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "follow_up",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "evidence_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "schedule_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "plan_id",
+            "table": "plan_versions",
+            "to": "plan_id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "plan_revision",
+            "table": "plan_versions",
+            "to": "revision",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "attempts_plan_idx",
+            "unique": false,
+            "columns": [
+              "plan_id",
+              "plan_step_id"
+            ]
+          },
+          {
+            "name": "attempts_topic_idx",
+            "unique": false,
+            "columns": [
+              "topic_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "attempts_capture_idx",
+            "unique": false,
+            "columns": [
+              "capture_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "attempts_research_experiment_unique",
+            "unique": true,
+            "columns": [
+              "source_research_id",
+              "source_research_experiment_index"
+            ]
+          },
+          {
+            "name": "attempts_source_research_idx",
+            "unique": false,
+            "columns": [
+              "source_research_id"
+            ]
+          },
+          {
+            "name": "attempts_source_review_idx",
+            "unique": false,
+            "columns": [
+              "source_review_id"
+            ]
+          },
+          {
+            "name": "attempts_origin_created_idx",
+            "unique": false,
+            "columns": [
+              "origin",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_attempts_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "capture_links": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "from_capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "to_capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "to_capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          },
+          {
+            "from": "from_capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "capture_links_to_idx",
+            "unique": false,
+            "columns": [
+              "to_capture_id"
+            ]
+          },
+          {
+            "name": "capture_links_from_idx",
+            "unique": false,
+            "columns": [
+              "from_capture_id"
+            ]
+          },
+          {
+            "name": "capture_links_pair_unique",
+            "unique": true,
+            "columns": [
+              "from_capture_id",
+              "to_capture_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_capture_links_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "captures": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "raw_text",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "archived_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "captures_kind_created_idx",
+            "unique": false,
+            "columns": [
+              "kind",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_captures_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "conversation_messages": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "conversation_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "seq",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "role",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "content",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "intent",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "partner_mode",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "policy_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "disclosure_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "sent_refs_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "cited_refs_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "memory_derived",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "allow_memory",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "sent_items",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "prompt_version",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "request_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "degraded",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "conversation_id",
+            "table": "conversations",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "conversation_messages_recent",
+            "unique": false,
+            "columns": [
+              "conversation_id",
+              "seq"
+            ]
+          },
+          {
+            "name": "conversation_messages_seq",
+            "unique": true,
+            "columns": [
+              "conversation_id",
+              "seq"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_conversation_messages_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "conversations": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "title_source",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "partner_mode",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "message_count",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_message_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "archived_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "conversations_last_message",
+            "unique": false,
+            "columns": [
+              "last_message_at",
+              "id"
+            ]
+          },
+          {
+            "name": "conversations_topic",
+            "unique": false,
+            "columns": [
+              "topic_id",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "conversations_status_updated",
+            "unique": false,
+            "columns": [
+              "status",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_conversations_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "experience_attempts": {
+        "columns": [
+          {
+            "name": "attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "experience_capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "adopted_version",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "adopted_title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "adopted_understanding",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "basis_source_keys_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "deleted",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "experience_attempts_experience_idx",
+            "unique": false,
+            "columns": [
+              "experience_capture_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_experience_attempts_1",
+            "unique": true,
+            "columns": [
+              "attempt_id"
+            ]
+          }
+        ]
+      },
+      "experience_drafts": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "origin_kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin_attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "content",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "conditions_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "limitations_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "model_basis",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "facts_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "inferences_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "open_questions_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_keys_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "verification_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "accepted_experience_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "accepted_experience_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "experience_drafts_attempt",
+            "unique": false,
+            "columns": [
+              "origin_attempt_id"
+            ]
+          },
+          {
+            "name": "experience_drafts_status",
+            "unique": false,
+            "columns": [
+              "status",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_experience_drafts_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "experience_notes": {
+        "columns": [
+          {
+            "name": "capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "understanding_origin",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "model_basis",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "origin_kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin_query_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "origin_point_index",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "origin_attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "conditions_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "limitations_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "needs_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision_reason",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "verification_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "experience_notes_updated_idx",
+            "unique": false,
+            "columns": [
+              "updated_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_experience_notes_1",
+            "unique": true,
+            "columns": [
+              "capture_id"
+            ]
+          }
+        ]
+      },
+      "experience_sources": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "experience_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_text",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_result_text",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "outcome",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "state",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "observed_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_capture_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_kind",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "deleted",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "experience_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "experience_sources_key_idx",
+            "unique": false,
+            "columns": [
+              "source_key"
+            ]
+          },
+          {
+            "name": "experience_sources_unique",
+            "unique": true,
+            "columns": [
+              "experience_id",
+              "source_key"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_experience_sources_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "github_settings": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "token_ciphertext",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "token_fingerprint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_github_settings_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "growth_diaries": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "scope_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "period_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "timezone",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "body_markdown",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "user_reflection",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "ai_draft_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "synced_capture_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "has_stale_sources",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "lock_version",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "confirmed_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "synced_capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "idx_growth_diaries_updated",
+            "unique": false,
+            "columns": [
+              "updated_at"
+            ]
+          },
+          {
+            "name": "idx_growth_diaries_period",
+            "unique": false,
+            "columns": [
+              "scope_type",
+              "period_key"
+            ]
+          },
+          {
+            "name": "idx_growth_diaries_scope_period",
+            "unique": true,
+            "columns": [
+              "scope_type",
+              "period_key",
+              null
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_growth_diaries_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "growth_diary_revisions": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "diary_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "body_markdown",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "user_reflection",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "sources_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "confirmed_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "diary_id",
+            "table": "growth_diaries",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "idx_growth_diary_revisions_diary",
+            "unique": false,
+            "columns": [
+              "diary_id",
+              "revision"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_growth_diary_revisions_2",
+            "unique": true,
+            "columns": [
+              "diary_id",
+              "revision"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_growth_diary_revisions_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "growth_diary_sources": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "diary_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_ref",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "epistemic_kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "excerpt_snapshot",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "title_snapshot",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "href_snapshot",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "diary_id",
+            "table": "growth_diaries",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "idx_growth_diary_sources_ref",
+            "unique": false,
+            "columns": [
+              "source_ref"
+            ]
+          },
+          {
+            "name": "idx_growth_diary_sources_diary",
+            "unique": false,
+            "columns": [
+              "diary_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_growth_diary_sources_2",
+            "unique": true,
+            "columns": [
+              "diary_id",
+              "source_ref"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_growth_diary_sources_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "knowledge_relations": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "source_ref",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "target_ref",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "relation_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "origin",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "basis",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "knowledge_relations_source",
+            "unique": false,
+            "columns": [
+              "source_ref",
+              "status",
+              "created_at"
+            ]
+          },
+          {
+            "name": "knowledge_relations_target",
+            "unique": false,
+            "columns": [
+              "target_ref",
+              "status",
+              "created_at"
+            ]
+          },
+          {
+            "name": "knowledge_relations_pair",
+            "unique": true,
+            "columns": [
+              "source_ref",
+              "target_ref",
+              "relation_type"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_knowledge_relations_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "mcp_servers": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "transport_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "endpoint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "auth_token_ciphertext",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "enabled",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "server_info_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "tools_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "disabled_tools_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_connected_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "last_error",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "mcp_servers_name",
+            "unique": true,
+            "columns": [
+              "name"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_mcp_servers_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "memories": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "scope",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "verification_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_ref",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "valid_from",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "valid_until",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "supersedes_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "enabled",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "memories_topic",
+            "unique": false,
+            "columns": [
+              "topic_id",
+              "status"
+            ]
+          },
+          {
+            "name": "memories_source",
+            "unique": false,
+            "columns": [
+              "source_ref"
+            ]
+          },
+          {
+            "name": "memories_enabled_updated",
+            "unique": false,
+            "columns": [
+              "status",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_memories_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "memory_sources": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "memory_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_entity_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_entity_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_version",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_excerpt",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "memory_id",
+            "table": "memories",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "memory_sources_entity",
+            "unique": false,
+            "columns": [
+              "source_entity_type",
+              "source_entity_id"
+            ]
+          },
+          {
+            "name": "memory_sources_unique",
+            "unique": true,
+            "columns": [
+              "memory_id",
+              "source_entity_type",
+              "source_entity_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_memory_sources_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "mutation_receipts": {
+        "columns": [
+          {
+            "name": "operation_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "target_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "request_fingerprint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "response_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_mutation_receipts_1",
+            "unique": true,
+            "columns": [
+              "operation_key"
+            ]
+          }
+        ]
+      },
+      "plan_drafts": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "target_plan_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "target_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "accepted_plan_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "accepted_plan_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "expires_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "sources_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "accepted_plan_id",
+            "table": "plans",
+            "to": "id",
+            "onDelete": "CASCADE"
+          },
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "target_plan_id",
+            "table": "plans",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "plan_drafts_target",
+            "unique": false,
+            "columns": [
+              "target_plan_id",
+              "target_revision"
+            ]
+          },
+          {
+            "name": "plan_drafts_updated",
+            "unique": false,
+            "columns": [
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_plan_drafts_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "plan_step_decisions": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "plan_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "step_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "decision",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "decided_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "plan_id",
+            "table": "plans",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "plan_step_decisions_attempt",
+            "unique": false,
+            "columns": [
+              "attempt_id"
+            ]
+          },
+          {
+            "name": "plan_step_decisions_step",
+            "unique": true,
+            "columns": [
+              "plan_id",
+              "step_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_plan_step_decisions_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "plan_versions": {
+        "columns": [
+          {
+            "name": "plan_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 2
+          },
+          {
+            "name": "content_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "plan_id",
+            "table": "plans",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_plan_versions_1",
+            "unique": true,
+            "columns": [
+              "plan_id",
+              "revision"
+            ]
+          }
+        ]
+      },
+      "plans": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "plans_updated",
+            "unique": false,
+            "columns": [
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "plans_topic_updated",
+            "unique": false,
+            "columns": [
+              "topic_id",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_plans_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "record_queries": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "question",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "keywords",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "range_from",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "range_to",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "answer_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "sources_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_version",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_token",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "finished_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "record_queries_status_idx",
+            "unique": false,
+            "columns": [
+              "status"
+            ]
+          },
+          {
+            "name": "record_queries_created_idx",
+            "unique": false,
+            "columns": [
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_record_queries_2",
+            "unique": true,
+            "columns": [
+              "operation_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_record_queries_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "research_explores": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "question",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "mode",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "use_personal_context",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "providers_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "sources_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "report_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "notes_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "budget_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "research_explores_operation",
+            "unique": true,
+            "columns": [
+              "operation_id"
+            ]
+          },
+          {
+            "name": "research_explores_status",
+            "unique": false,
+            "columns": [
+              "status",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_research_explores_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "research_runs": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "capture_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "capture_text",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "question",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "constraints_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "search_mode",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "search_query",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "repo_inputs_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "limits_json",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "candidates_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "selected_candidate_ids_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "sent_source_ids_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "result_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_version",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "stats_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "failed_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_token",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "saved_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "finished_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "research_runs_saved_idx",
+            "unique": false,
+            "columns": [
+              "saved_at"
+            ]
+          },
+          {
+            "name": "research_runs_status_idx",
+            "unique": false,
+            "columns": [
+              "status"
+            ]
+          },
+          {
+            "name": "research_runs_capture_idx",
+            "unique": false,
+            "columns": [
+              "capture_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_research_runs_2",
+            "unique": true,
+            "columns": [
+              "operation_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_research_runs_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "research_sources": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "research_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "repo_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "repo_full_name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "url",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "file_path",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "ref_name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "commit_sha",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "excerpt",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "fetched_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "research_id",
+            "table": "research_runs",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "research_sources_run_idx",
+            "unique": false,
+            "columns": [
+              "research_id",
+              "repo_full_name"
+            ]
+          },
+          {
+            "name": "research_sources_run_key_unique",
+            "unique": true,
+            "columns": [
+              "research_id",
+              "source_key"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_research_sources_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "resource_chunks": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "resource_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "ordinal",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "page",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "start_offset",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "text",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "resource_id",
+            "table": "resources",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "resource_chunks_resource",
+            "unique": false,
+            "columns": [
+              "resource_id",
+              "ordinal"
+            ]
+          },
+          {
+            "name": "resource_chunks_unique",
+            "unique": true,
+            "columns": [
+              "resource_id",
+              "ordinal"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_resource_chunks_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "resources": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "description",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "resource_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_url",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "file_ref",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_type",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_hash",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "extraction_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "extraction_error",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source_metadata_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "char_count",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "resources_url",
+            "unique": false,
+            "columns": [
+              "source_url"
+            ]
+          },
+          {
+            "name": "resources_type_updated",
+            "unique": false,
+            "columns": [
+              "resource_type",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "resources_status_updated",
+            "unique": false,
+            "columns": [
+              "extraction_status",
+              "updated_at",
+              "id"
+            ]
+          },
+          {
+            "name": "resources_hash",
+            "unique": true,
+            "columns": [
+              "content_hash"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_resources_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "schedule_blocks": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "description",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "category",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "all_day",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "location",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "source",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "plan_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "plan_step_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "protected",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "recurrence_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "starts_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "ends_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "timezone",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "cancelled_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "plan_id",
+            "table": "plans",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "SET NULL"
+          },
+          {
+            "from": "attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "schedule_blocks_category_idx",
+            "unique": false,
+            "columns": [
+              "category",
+              "starts_at"
+            ]
+          },
+          {
+            "name": "schedule_blocks_plan_idx",
+            "unique": false,
+            "columns": [
+              "plan_id",
+              "plan_step_id"
+            ]
+          },
+          {
+            "name": "schedule_blocks_starts_idx",
+            "unique": false,
+            "columns": [
+              "starts_at"
+            ]
+          },
+          {
+            "name": "schedule_blocks_attempt_start_idx",
+            "unique": false,
+            "columns": [
+              "attempt_id",
+              "starts_at"
+            ]
+          },
+          {
+            "name": "schedule_blocks_status_range_idx",
+            "unique": false,
+            "columns": [
+              "status",
+              "starts_at",
+              "ends_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_schedule_blocks_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "schedule_occurrence_exceptions": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "block_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "occurrence_start_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "action",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "override_starts_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "override_ends_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "block_id",
+            "table": "schedule_blocks",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "schedule_occurrence_exceptions_occurrence",
+            "unique": true,
+            "columns": [
+              "block_id",
+              "occurrence_start_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_schedule_occurrence_exceptions_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "search_fts_docs": {
+        "columns": [
+          {
+            "name": "doc_key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "entity_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "entity_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "source_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "indexed_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_search_fts_docs_updated",
+            "unique": false,
+            "columns": [
+              "entity_type",
+              "source_updated_at"
+            ]
+          },
+          {
+            "name": "idx_search_fts_docs_entity",
+            "unique": false,
+            "columns": [
+              "entity_type",
+              "entity_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_search_fts_docs_1",
+            "unique": true,
+            "columns": [
+              "doc_key"
+            ]
+          }
+        ]
+      },
+      "search_fts_index": {
+        "columns": [
+          {
+            "name": "doc_key",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "entity_type",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "entity_id",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "title_tokens",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "body_tokens",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": []
+      },
+      "search_fts_index_config": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "v",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_search_fts_index_config_1",
+            "unique": true,
+            "columns": [
+              "k"
+            ]
+          }
+        ]
+      },
+      "search_fts_index_content": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "c0",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "c1",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "c2",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "c3",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "c4",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": []
+      },
+      "search_fts_index_data": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "block",
+            "type": "BLOB",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": []
+      },
+      "search_fts_index_docsize": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "sz",
+            "type": "BLOB",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": []
+      },
+      "search_fts_index_idx": {
+        "columns": [
+          {
+            "name": "segid",
+            "type": "",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "term",
+            "type": "",
+            "notNull": true,
+            "pk": 2
+          },
+          {
+            "name": "pgno",
+            "type": "",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_search_fts_index_idx_1",
+            "unique": true,
+            "columns": [
+              "segid",
+              "term"
+            ]
+          }
+        ]
+      },
+      "sessions": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "account_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "expires_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revoked_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "account_id",
+            "table": "accounts",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "sessions_account_idx",
+            "unique": false,
+            "columns": [
+              "account_id",
+              "expires_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_sessions_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "source_links": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "url",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "label",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_source_links_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "stage_reviews": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "range_from",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "range_to",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "timezone",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "range_preset",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "stats_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "coverage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "sources_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_version",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "config_name",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "model_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "error_detail",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "usage_json",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "operation_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "context_token",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "saved_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_invalidated_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "content_invalid_reason",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "finished_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "stage_reviews_status_idx",
+            "unique": false,
+            "columns": [
+              "status"
+            ]
+          },
+          {
+            "name": "stage_reviews_created_idx",
+            "unique": false,
+            "columns": [
+              "created_at"
+            ]
+          },
+          {
+            "name": "stage_reviews_saved_idx",
+            "unique": false,
+            "columns": [
+              "saved_at"
+            ]
+          },
+          {
+            "name": "stage_reviews_operation_id_unique",
+            "unique": true,
+            "columns": [
+              "operation_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_stage_reviews_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "sync_apply_guard": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "active",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": []
+      },
+      "sync_changelog": {
+        "columns": [
+          {
+            "name": "seq",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "entity_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "entity_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "op",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "entity_revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_sync_changelog_seq_type",
+            "unique": false,
+            "columns": [
+              "seq",
+              "entity_type"
+            ]
+          },
+          {
+            "name": "idx_sync_changelog_entity",
+            "unique": false,
+            "columns": [
+              "entity_type",
+              "entity_id",
+              "seq"
+            ]
+          }
+        ]
+      },
+      "sync_conflicts": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "entity_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "entity_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "conflict_copy_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "local_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "remote_revision",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "summary",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "resolved",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "resolved_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_sync_conflicts_resolved",
+            "unique": false,
+            "columns": [
+              "resolved",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_sync_conflicts_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "sync_pending_refs": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "entity_type",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "entity_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "column_name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "target_table",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "target_column",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "target_value",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "resolved_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_sync_pending_refs_target",
+            "unique": false,
+            "columns": [
+              "target_table",
+              "target_value"
+            ]
+          },
+          {
+            "name": "idx_sync_pending_refs_open",
+            "unique": false,
+            "columns": [
+              "resolved_at",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_sync_pending_refs_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "sync_remote_state": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "enabled",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "server_url",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "token_cipher",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "allow_local",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "device_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "device_name",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_pulled_seq",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_pushed_seq",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "auto_sync_interval_sec",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_sync_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "last_sync_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_sync_message",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "last_pull_count",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "last_push_count",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_sync_remote_state_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "tool_approvals": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "tool_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "risk_level",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "argument_fingerprint",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "summary",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "expires_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "tool_approvals_status",
+            "unique": false,
+            "columns": [
+              "status",
+              "created_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_tool_approvals_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "tool_executions": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "tool_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "tool_source",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "server_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "risk_level",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "permission_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "execution_status",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "argument_fingerprint",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "argument_bytes",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "result_bytes",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "error_code",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "started_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "completed_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "duration_ms",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "server_id",
+            "table": "mcp_servers",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "tool_executions_tool",
+            "unique": false,
+            "columns": [
+              "tool_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "tool_executions_recent",
+            "unique": false,
+            "columns": [
+              "created_at",
+              "id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_tool_executions_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "topic_members": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "topic_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "capture_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "member_kind",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "capture_id",
+            "table": "captures",
+            "to": "id",
+            "onDelete": "CASCADE"
+          },
+          {
+            "from": "topic_id",
+            "table": "topics",
+            "to": "id",
+            "onDelete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "topic_members_capture_idx",
+            "unique": false,
+            "columns": [
+              "capture_id"
+            ]
+          },
+          {
+            "name": "topic_members_topic_created_idx",
+            "unique": false,
+            "columns": [
+              "topic_id",
+              "created_at"
+            ]
+          },
+          {
+            "name": "topic_members_topic_capture_unique",
+            "unique": true,
+            "columns": [
+              "topic_id",
+              "capture_id"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_topic_members_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "topics": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "exploring_question",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "continue_note",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "next_attempt_id",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "next_attempt_cleared_reason",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "revision",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "archived_at",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "created_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "description",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          },
+          {
+            "name": "category",
+            "type": "TEXT",
+            "notNull": false,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "next_attempt_id",
+            "table": "attempts",
+            "to": "id",
+            "onDelete": "SET NULL"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "topics_updated_idx",
+            "unique": false,
+            "columns": [
+              "updated_at"
+            ]
+          },
+          {
+            "name": "topics_archived_updated_idx",
+            "unique": false,
+            "columns": [
+              "archived_at",
+              "updated_at"
+            ]
+          },
+          {
+            "name": "sqlite_autoindex_topics_1",
+            "unique": true,
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "workspace_owner": {
+        "columns": [
+          {
+            "name": "singleton",
+            "type": "INTEGER",
+            "notNull": false,
+            "pk": 1
+          },
+          {
+            "name": "account_id",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "password_hash",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [
+          {
+            "from": "account_id",
+            "table": "accounts",
+            "to": "id",
+            "onDelete": "RESTRICT"
+          }
+        ],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_workspace_owner_1",
+            "unique": true,
+            "columns": [
+              "account_id"
+            ]
+          }
+        ]
+      },
+      "workspace_settings": {
+        "columns": [
+          {
+            "name": "key",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 1
+          },
+          {
+            "name": "value",
+            "type": "TEXT",
+            "notNull": true,
+            "pk": 0
+          },
+          {
+            "name": "updated_at",
+            "type": "INTEGER",
+            "notNull": true,
+            "pk": 0
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "sqlite_autoindex_workspace_settings_1",
+            "unique": true,
+            "columns": [
+              "key"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "syncTables": {
+    "sync_changelog": [
+      "entity_id",
+      "entity_revision",
+      "entity_type",
+      "op",
+      "seq",
+      "updated_at"
+    ],
+    "sync_remote_state": [
+      "allow_local",
+      "auto_sync_interval_sec",
+      "device_id",
+      "device_name",
+      "enabled",
+      "id",
+      "last_pull_count",
+      "last_pulled_seq",
+      "last_push_count",
+      "last_pushed_seq",
+      "last_sync_at",
+      "last_sync_message",
+      "last_sync_status",
+      "server_url",
+      "token_cipher",
+      "updated_at"
+    ],
+    "sync_apply_guard": [
+      "active",
+      "id"
+    ],
+    "sync_conflicts": [
+      "conflict_copy_id",
+      "created_at",
+      "entity_id",
+      "entity_type",
+      "id",
+      "local_revision",
+      "remote_revision",
+      "resolved",
+      "resolved_at",
+      "summary"
+    ]
+  },
+  "ftsTables": [
+    "search_fts_docs",
+    "search_fts_index",
+    "search_fts_index_config",
+    "search_fts_index_content",
+    "search_fts_index_data",
+    "search_fts_index_docsize",
+    "search_fts_index_idx"
+  ],
+  "drizzleDiff": {
+    "declaredTableCount": 22,
+    "mismatches": [
+      {
+        "table": "experience_notes",
+        "declaredButNotInDb": [],
+        "inDbButNotDeclared": [
+          "verification_status"
+        ]
+      },
+      {
+        "table": "schedule_blocks",
+        "declaredButNotInDb": [],
+        "inDbButNotDeclared": [
+          "all_day",
+          "category",
+          "description",
+          "location",
+          "plan_id",
+          "plan_step_id",
+          "protected",
+          "recurrence_json",
+          "source",
+          "title",
+          "topic_id"
+        ]
+      }
+    ],
+    "undeclaredTables": [
+      "_migrations",
+      "agent_api_tokens",
+      "agent_audit_logs",
+      "ai_command_claims",
+      "conversation_messages",
+      "conversations",
+      "experience_drafts",
+      "growth_diaries",
+      "growth_diary_revisions",
+      "growth_diary_sources",
+      "knowledge_relations",
+      "mcp_servers",
+      "memories",
+      "memory_sources",
+      "plan_drafts",
+      "plan_step_decisions",
+      "plan_versions",
+      "plans",
+      "research_explores",
+      "resource_chunks",
+      "resources",
+      "schedule_occurrence_exceptions",
+      "search_fts_docs",
+      "search_fts_index",
+      "search_fts_index_config",
+      "search_fts_index_content",
+      "search_fts_index_data",
+      "search_fts_index_docsize",
+      "search_fts_index_idx",
+      "sync_apply_guard",
+      "sync_changelog",
+      "sync_conflicts",
+      "sync_pending_refs",
+      "sync_remote_state",
+      "tool_approvals",
+      "tool_executions",
+      "workspace_owner",
+      "workspace_settings"
+    ],
+    "unappliedTables": []
+  },
+  "syncWhitelist": {
+    "entities": [
+      "attempt",
+      "capture",
+      "diary",
+      "experience_note",
+      "memory",
+      "schedule",
+      "topic",
+      "topic_member"
+    ],
+    "perEntity": {
+      "attempt": {
+        "table": "attempts",
+        "pk": "id",
+        "columns": [
+          "action_description",
+          "capture_id",
+          "created_at",
+          "estimated_minutes",
+          "evidence_json",
+          "follow_up",
+          "id",
+          "observed_at",
+          "open_questions",
+          "origin",
+          "outcome",
+          "plan_id",
+          "plan_revision",
+          "plan_step_id",
+          "problems",
+          "research_source_ids_json",
+          "research_suggested_json",
+          "result_text",
+          "revision",
+          "schedule_id",
+          "source_attempt_id",
+          "source_attempt_revision",
+          "source_experience_index",
+          "source_research_experiment_index",
+          "source_research_id",
+          "source_review_id",
+          "source_url",
+          "state",
+          "step",
+          "topic_id",
+          "updated_at"
+        ],
+        "existsInDb": true
+      },
+      "capture": {
+        "table": "captures",
+        "pk": "id",
+        "columns": [
+          "archived_at",
+          "created_at",
+          "id",
+          "kind",
+          "raw_text",
+          "revision",
+          "updated_at"
+        ],
+        "existsInDb": true
+      },
+      "diary": {
+        "table": "growth_diaries",
+        "pk": "id",
+        "columns": [
+          "body_markdown",
+          "confirmed_at",
+          "created_at",
+          "has_stale_sources",
+          "id",
+          "lock_version",
+          "origin",
+          "period_key",
+          "revision",
+          "scope_type",
+          "status",
+          "synced_capture_id",
+          "timezone",
+          "topic_id",
+          "updated_at",
+          "user_reflection"
+        ],
+        "existsInDb": true
+      },
+      "experience_note": {
+        "table": "experience_notes",
+        "pk": "capture_id",
+        "columns": [
+          "capture_id",
+          "conditions_text",
+          "context_capture_id",
+          "created_at",
+          "limitations_text",
+          "model_basis",
+          "needs_revision",
+          "origin_attempt_id",
+          "origin_kind",
+          "origin_point_index",
+          "origin_query_id",
+          "revision_reason",
+          "title",
+          "understanding_origin",
+          "updated_at",
+          "verification_status"
+        ],
+        "existsInDb": true
+      },
+      "memory": {
+        "table": "memories",
+        "pk": "id",
+        "columns": [
+          "content",
+          "created_at",
+          "enabled",
+          "id",
+          "kind",
+          "revision",
+          "scope",
+          "source_ref",
+          "source_type",
+          "status",
+          "supersedes_id",
+          "title",
+          "topic_id",
+          "updated_at",
+          "valid_from",
+          "valid_until",
+          "verification_status"
+        ],
+        "existsInDb": true
+      },
+      "schedule": {
+        "table": "schedule_blocks",
+        "pk": "id",
+        "columns": [
+          "all_day",
+          "attempt_id",
+          "cancelled_at",
+          "category",
+          "created_at",
+          "description",
+          "ends_at",
+          "id",
+          "location",
+          "note",
+          "plan_id",
+          "plan_step_id",
+          "protected",
+          "recurrence_json",
+          "revision",
+          "source",
+          "starts_at",
+          "status",
+          "timezone",
+          "title",
+          "topic_id",
+          "updated_at"
+        ],
+        "existsInDb": true
+      },
+      "topic": {
+        "table": "topics",
+        "pk": "id",
+        "columns": [
+          "archived_at",
+          "category",
+          "continue_note",
+          "created_at",
+          "description",
+          "exploring_question",
+          "id",
+          "next_attempt_cleared_reason",
+          "next_attempt_id",
+          "revision",
+          "title",
+          "updated_at"
+        ],
+        "existsInDb": true
+      },
+      "topic_member": {
+        "table": "topic_members",
+        "pk": "id",
+        "columns": [
+          "capture_id",
+          "created_at",
+          "id",
+          "member_kind",
+          "topic_id"
+        ],
+        "existsInDb": true
+      }
+    },
+    "forbiddenTables": [
+      "sessions",
+      "accounts",
+      "ai_settings",
+      "github_settings",
+      "agent_api_tokens",
+      "sync_remote_state",
+      "mutation_receipts"
+    ]
+  },
+  "exportSurface": {
+    "json": {
+      "source": "src/server/workspaceExport.ts",
+      "datasets": [
+        "conversationMessages",
+        "conversations",
+        "growthDiaries",
+        "growthDiaryRevisions",
+        "growthDiarySources",
+        "knowledgeRelations",
+        "plans"
+      ],
+      "tables": [
+        "conversation_messages",
+        "conversations",
+        "growth_diaries",
+        "growth_diary_revisions",
+        "growth_diary_sources",
+        "knowledge_relations",
+        "memories",
+        "plan_versions",
+        "plans",
+        "sqlite_master"
+      ]
+    },
+    "markdown": {
+      "source": "src/server/markdownVaultExport.ts",
+      "tables": [
+        "attempts",
+        "capture_links",
+        "captures",
+        "conversation_messages",
+        "conversations",
+        "experience_notes",
+        "experience_sources",
+        "growth_diaries",
+        "growth_diary_sources",
+        "memories",
+        "plan_versions",
+        "plans",
+        "resources",
+        "schedule_blocks",
+        "sqlite_master",
+        "topic_members",
+        "topics"
+      ]
+    },
+    "coreDataTables": [
+      "captures",
+      "attempts",
+      "topics",
+      "experience_notes",
+      "schedule_blocks",
+      "resources"
+    ],
+    "gaps": {
+      "jsonMissingCoreTables": [
+        "captures",
+        "attempts",
+        "topics",
+        "experience_notes",
+        "schedule_blocks",
+        "resources"
+      ],
+      "markdownMissingCoreTables": [],
+      "jsonOnlyTables": [
+        "growth_diary_revisions",
+        "knowledge_relations"
+      ],
+      "markdownOnlyTables": [
+        "attempts",
+        "capture_links",
+        "captures",
+        "experience_notes",
+        "experience_sources",
+        "resources",
+        "schedule_blocks",
+        "topic_members",
+        "topics"
+      ]
+    }
+  },
+  "sensitive": [
+    {
+      "table": "sessions",
+      "columns": [
+        "id"
+      ],
+      "rule": "会话表：`id` 本身就是 Cookie 里存放的会话令牌（未加密、未哈希），等同于登录凭据，不得导出/同步",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "accounts",
+      "columns": [
+        "username"
+      ],
+      "rule": "账号标识：本地单用户模型下它是唯一身份，导出与同步都不需要它，排除以缩小泄露面",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "ai_settings",
+      "columns": [
+        "api_key_ciphertext",
+        "api_key_fingerprint"
+      ],
+      "rule": "AI 密钥密文与指纹：依赖主密钥，跨设备无意义，导出只会扩大泄露面",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "github_settings",
+      "columns": [
+        "token_ciphertext",
+        "token_fingerprint"
+      ],
+      "rule": "GitHub Token 密文与指纹：同上",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "agent_api_tokens",
+      "columns": [
+        "token_hash",
+        "token_prefix"
+      ],
+      "rule": "Agent 令牌哈希与前缀：只用于鉴权与识别，绝不导出/同步",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "sync_remote_state",
+      "columns": [
+        "token_cipher"
+      ],
+      "rule": "同步服务令牌密文：设备本地状态，跨设备无意义",
+      "tableExists": true,
+      "missingColumns": []
+    },
+    {
+      "table": "mutation_receipts",
+      "columns": [
+        "response_json"
+      ],
+      "rule": "幂等回执缓存了完整响应体（可能含个人内容），属纯运行期状态，不得导出/同步",
+      "tableExists": true,
+      "missingColumns": []
+    }
+  ]
+}
