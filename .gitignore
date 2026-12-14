@@ -62,3 +62,4 @@ output/qoder-submission/
 .home-states.json
 .menu-body.txt
 .menu-transformed.txt
+.tmp_*

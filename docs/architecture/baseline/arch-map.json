@@ -3,24 +3,24 @@
   "generatedBy": "scripts/arch/lib/archGraph.mjs",
   "analyzer": "typescript AST (ts.createSourceFile + node walk)",
   "totals": {
-    "modules": 392,
-    "edges": 1429,
-    "uniqueEdgePairs": 1380,
-    "runtimeEdgePairs": 1274,
-    "typeOnlyEdgePairs": 155,
+    "modules": 397,
+    "edges": 1445,
+    "uniqueEdgePairs": 1394,
+    "runtimeEdgePairs": 1286,
+    "typeOnlyEdgePairs": 157,
     "mixedPairs": 49,
     "edgeKinds": {
-      "static": 1128,
-      "dynamic": 146,
+      "static": 1134,
+      "dynamic": 154,
       "require": 0,
-      "type-only": 155
+      "type-only": 157
     },
     "layers": 8,
     "violations": 0,
     "domainViolations": 0,
     "cycles": 2,
     "runtimeCycles": 1,
-    "loc": 205384
+    "loc": 207481
   },
   "layers": {
     "loc": {
@@ -30,8 +30,8 @@
       "client": 88136,
       "core": 1285,
       "db": 3138,
-      "server": 57424,
-      "test": 14451
+      "server": 58485,
+      "test": 15487
     },
     "files": {
       "desktop": 24,
@@ -40,8 +40,8 @@
       "client": 156,
       "core": 5,
       "db": 5,
-      "server": 92,
-      "test": 60
+      "server": 95,
+      "test": 62
     }
   },
   "layerMatrix": {
@@ -55,14 +55,14 @@
     "db->core": 3,
     "db->db": 3,
     "server->db": 69,
-    "server->server": 298,
-    "server->core": 10,
+    "server->server": 303,
+    "server->core": 11,
     "test->client": 5,
     "test->core": 14,
     "test->db": 16,
-    "test->server": 62,
+    "test->server": 68,
     "test->tool": 1,
-    "test->test": 24,
+    "test->test": 26,
     "test->desktop": 31
   },
   "violations": [],
@@ -75,6 +75,7 @@
       "agentloop->toolexecutor": 1,
       "agentloop->toolregistry": 1,
       "agentloop->workspaceapi": 1,
+      "toolargs->todaysnapshotservice": 1,
       "toolcatalog->toolregistry": 1,
       "aiprovider->aisettings": 1,
       "aiprovider->contextpolicy": 1,
@@ -217,10 +218,12 @@
       "mcpserverroutes->mcpserverservice": 1,
       "mcpserverroutes->todaysnapshotservice": 1,
       "mcpserverservice->agenttokenservice": 1,
+      "mcpserverservice->toolargs": 1,
       "mcpserverservice->aisettings": 1,
       "mcpserverservice->dailybriefservice": 1,
       "mcpserverservice->dailyplannerservice": 1,
       "mcpserverservice->diaryservice": 1,
+      "mcpserverservice->statemachine": 1,
       "mcpserverservice->deletecapture": 1,
       "mcpserverservice->ftssearchservice": 1,
       "mcpserverservice->syncengineservice": 1,
@@ -283,6 +286,7 @@
       "searchproviders->contextengine": 1,
       "searchproviders->resourceservice": 1,
       "searchproviders->webaccessservice": 1,
+      "assertsyncrow->entitytypes": 1,
       "pendingrefs->entitytypes": 1,
       "referencepolicy->entitytypes": 1,
       "syncengineservice->aiexperience": 1,
@@ -292,6 +296,7 @@
       "syncengineservice->ftssearchservice": 1,
       "syncengineservice->reviewdata": 1,
       "syncengineservice->scheduleservice": 1,
+      "syncengineservice->assertsyncrow": 1,
       "syncengineservice->pendingrefs": 1,
       "syncengineservice->referencepolicy": 1,
       "syncengineservice->entitytypes": 1,
@@ -1205,12 +1210,6 @@
       "domain": "app"
     },
     {
-      "path": "src/server/mcpServerService.ts",
-      "loc": 1790,
-      "layer": "server",
-      "domain": "mcpserverservice"
-    },
-    {
       "path": "src/server/experienceService.ts",
       "loc": 1786,
       "layer": "server",
@@ -1221,6 +1220,12 @@
       "loc": 1781,
       "layer": "tool",
       "domain": "e2e"
+    },
+    {
+      "path": "src/server/mcpServerService.ts",
+      "loc": 1781,
+      "layer": "server",
+      "domain": "mcpserverservice"
     },
     {
       "path": "src/client/pages/ReviewPage.tsx",
@@ -1554,14 +1559,14 @@
       "layer": "server"
     },
     {
+      "path": "tests/arch001/_harness.ts",
+      "count": 19,
+      "layer": "test"
+    },
+    {
       "path": "src/server/outboundGuard.ts",
       "count": 17,
       "layer": "server"
-    },
-    {
-      "path": "tests/arch001/_harness.ts",
-      "count": 17,
-      "layer": "test"
     },
     {
       "path": "src/client/v2/desktop/DesktopContext.tsx",
@@ -1721,6 +1726,16 @@
       "layer": "client"
     },
     {
+      "path": "src/server/mcpServerService.ts",
+      "count": 14,
+      "layer": "server"
+    },
+    {
+      "path": "src/server/syncEngineService.ts",
+      "count": 14,
+      "layer": "server"
+    },
+    {
       "path": "src/client/v2/MemoriesV2Page.tsx",
       "count": 13,
       "layer": "client"
@@ -1729,16 +1744,6 @@
       "path": "src/client/v2/ResearchV2Page.tsx",
       "count": 13,
       "layer": "client"
-    },
-    {
-      "path": "src/server/syncEngineService.ts",
-      "count": 13,
-      "layer": "server"
-    },
-    {
-      "path": "tests/companion002/companionAndDailyPlanner.test.ts",
-      "count": 13,
-      "layer": "test"
     }
   ],
   "entries": {
@@ -1858,8 +1863,8 @@
   "reachability": {
     "buildEntryCount": 5,
     "toolEntryCount": 22,
-    "reachableFromBuildEntries": 251,
-    "reachableFromToolEntries": 125,
+    "reachableFromBuildEntries": 254,
+    "reachableFromToolEntries": 128,
     "orphanModules": [
       "integrations/hob-plugin/bridge.mjs",
       "src/client/ThemeSwitcher.tsx",
@@ -2533,20 +2538,39 @@
       "docs/activity-notes.md",
       "docs/ai-api-contract.md",
       "docs/ai-notes.md",
+      "docs/architecture/AGENT-INTEGRATION.md",
+      "docs/architecture/AI-SECURITY.md",
       "docs/architecture/ARCHITECTURE-BASELINE.md",
+      "docs/architecture/DATABASE.md",
       "docs/architecture/DEPENDENCY-RULES.md",
+      "docs/architecture/FINAL-AUDIT.md",
+      "docs/architecture/INDEPENDENT-AUDIT-001A-F.md",
+      "docs/architecture/OVERVIEW.md",
       "docs/architecture/README.md",
+      "docs/architecture/RUNTIME.md",
+      "docs/architecture/SYNC.md",
+      "docs/architecture/TESTING.md",
       "docs/architecture/baseline/api-contract.json",
       "docs/architecture/baseline/arch-map.json",
       "docs/architecture/baseline/arch-ratchet.json",
       "docs/architecture/baseline/db-invariants.json",
       "docs/architecture/baseline/migrations.json",
-      "docs/architecture/reports/ARCH-001A.md",
-      "docs/architecture/reports/ARCH-001B.md",
-      "docs/architecture/reports/ARCH-001C.md",
-      "docs/architecture/reports/ARCH-001D.md",
-      "docs/architecture/reports/ARCH-001E-css-analysis.md",
-      "docs/architecture/reports/ARCH-001E.md",
+      "docs/architecture/decisions/0001-app-factory-and-thin-entry.md",
+      "docs/architecture/decisions/0002-diary-same-day-conflict-preserve-both.md",
+      "docs/architecture/decisions/0003-reference-policy-and-two-pass-apply.md",
+      "docs/architecture/decisions/0004-agent-sync-scope-separation.md",
+      "docs/architecture/decisions/0005-privacy-scrub-in-db-triggers.md",
+      "docs/architecture/decisions/0006-pending-regression-double-strict-gate.md",
+      "docs/architecture/decisions/README.md",
+      "docs/architecture/reports/DELIVERY-REPORT-001A-F.md",
+      "docs/archive/ARCH-001A.md",
+      "docs/archive/ARCH-001B.md",
+      "docs/archive/ARCH-001C.md",
+      "docs/archive/ARCH-001D.md",
+      "docs/archive/ARCH-001E-css-analysis.md",
+      "docs/archive/ARCH-001E.md",
+      "docs/archive/ARCH-001F.md",
+      "docs/archive/README.md",
       "docs/ask-api-contract.md",
       "docs/ask-notes.md",
       "docs/backup-notes.md",
@@ -8159,6 +8183,22 @@
         "type-only": 0
       }
     },
+    "src/server/ai/tools/toolArgs.ts": {
+      "loc": 328,
+      "layer": "server",
+      "domain": "toolargs",
+      "imports": [
+        "src/server/todaySnapshotService.ts"
+      ],
+      "runtimeImports": [],
+      "assets": [],
+      "kinds": {
+        "static": 0,
+        "dynamic": 0,
+        "require": 0,
+        "type-only": 1
+      }
+    },
     "src/server/ai/tools/toolCatalog.ts": {
       "loc": 87,
       "layer": "server",
@@ -8771,6 +8811,20 @@
         "type-only": 0
       }
     },
+    "src/server/domains/attempts/stateMachine.ts": {
+      "loc": 223,
+      "layer": "server",
+      "domain": "statemachine",
+      "imports": [],
+      "runtimeImports": [],
+      "assets": [],
+      "kinds": {
+        "static": 0,
+        "dynamic": 0,
+        "require": 0,
+        "type-only": 0
+      }
+    },
     "src/server/domains/captures/deleteCapture.ts": {
       "loc": 175,
       "layer": "server",
@@ -8984,24 +9038,26 @@
       }
     },
     "src/server/index.ts": {
-      "loc": 72,
+      "loc": 101,
       "layer": "server",
       "domain": "index",
       "imports": [
         "src/core/runtimeConfig.ts",
         "src/core/runtimeState.ts",
+        "src/core/shutdown.ts",
         "src/db/db.ts",
         "src/server/app.ts"
       ],
       "runtimeImports": [
         "src/core/runtimeConfig.ts",
         "src/core/runtimeState.ts",
+        "src/core/shutdown.ts",
         "src/db/db.ts",
         "src/server/app.ts"
       ],
       "assets": [],
       "kinds": {
-        "static": 4,
+        "static": 5,
         "dynamic": 0,
         "require": 0,
         "type-only": 0
@@ -9133,16 +9189,18 @@
       }
     },
     "src/server/mcpServerService.ts": {
-      "loc": 1790,
+      "loc": 1781,
       "layer": "server",
       "domain": "mcpserverservice",
       "imports": [
         "src/db/db.ts",
         "src/server/agentTokenService.ts",
+        "src/server/ai/tools/toolArgs.ts",
         "src/server/aiSettings.ts",
         "src/server/dailyBriefService.ts",
         "src/server/dailyPlannerService.ts",
         "src/server/diaryService.ts",
+        "src/server/domains/attempts/stateMachine.ts",
         "src/server/domains/captures/deleteCapture.ts",
         "src/server/ftsSearchService.ts",
         "src/server/syncEngineService.ts",
@@ -9153,10 +9211,12 @@
       "runtimeImports": [
         "src/db/db.ts",
         "src/server/agentTokenService.ts",
+        "src/server/ai/tools/toolArgs.ts",
         "src/server/aiSettings.ts",
         "src/server/dailyBriefService.ts",
         "src/server/dailyPlannerService.ts",
         "src/server/diaryService.ts",
+        "src/server/domains/attempts/stateMachine.ts",
         "src/server/domains/captures/deleteCapture.ts",
         "src/server/ftsSearchService.ts",
         "src/server/syncEngineService.ts",
@@ -9166,7 +9226,7 @@
       ],
       "assets": [],
       "kinds": {
-        "static": 12,
+        "static": 14,
         "dynamic": 0,
         "require": 0,
         "type-only": 0
@@ -9690,6 +9750,22 @@
         "type-only": 0
       }
     },
+    "src/server/sync/apply/assertSyncRow.ts": {
+      "loc": 490,
+      "layer": "server",
+      "domain": "assertsyncrow",
+      "imports": [
+        "src/server/sync/protocol/entityTypes.ts"
+      ],
+      "runtimeImports": [],
+      "assets": [],
+      "kinds": {
+        "static": 0,
+        "dynamic": 0,
+        "require": 0,
+        "type-only": 1
+      }
+    },
     "src/server/sync/apply/pendingRefs.ts": {
       "loc": 206,
       "layer": "server",
@@ -9770,6 +9846,7 @@
         "src/server/ftsSearchService.ts",
         "src/server/reviewData.ts",
         "src/server/scheduleService.ts",
+        "src/server/sync/apply/assertSyncRow.ts",
         "src/server/sync/apply/pendingRefs.ts",
         "src/server/sync/entities/referencePolicy.ts",
         "src/server/sync/protocol/entityTypes.ts",
@@ -9785,6 +9862,7 @@
         "src/server/ftsSearchService.ts",
         "src/server/reviewData.ts",
         "src/server/scheduleService.ts",
+        "src/server/sync/apply/assertSyncRow.ts",
         "src/server/sync/apply/pendingRefs.ts",
         "src/server/sync/entities/referencePolicy.ts",
         "src/server/sync/protocol/entityTypes.ts",
@@ -9793,7 +9871,7 @@
       ],
       "assets": [],
       "kinds": {
-        "static": 13,
+        "static": 14,
         "dynamic": 0,
         "require": 0,
         "type-only": 0
@@ -10262,7 +10340,7 @@
       }
     },
     "tests/agent001/webAndMcpServer.test.ts": {
-      "loc": 849,
+      "loc": 858,
       "layer": "test",
       "domain": "webandmcpserver",
       "imports": [
@@ -10349,28 +10427,8 @@
         "type-only": 0
       }
     },
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts": {
-      "loc": 49,
-      "layer": "test",
-      "domain": "s10",
-      "imports": [
-        "src/server/markdownVaultExport.ts",
-        "tests/arch001/_harness.ts"
-      ],
-      "runtimeImports": [
-        "src/server/markdownVaultExport.ts",
-        "tests/arch001/_harness.ts"
-      ],
-      "assets": [],
-      "kinds": {
-        "static": 1,
-        "dynamic": 1,
-        "require": 0,
-        "type-only": 0
-      }
-    },
     "tests/arch001/safetyInvariants.test.ts": {
-      "loc": 453,
+      "loc": 661,
       "layer": "test",
       "domain": "safetyinvariants",
       "imports": [
@@ -10657,6 +10715,54 @@
         "type-only": 0
       }
     },
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts": {
+      "loc": 556,
+      "layer": "test",
+      "domain": "p0",
+      "imports": [
+        "src/server/agentTokenService.ts",
+        "src/server/domains/attempts/stateMachine.ts",
+        "src/server/mcpServerRoutes.ts",
+        "src/server/mcpServerService.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "runtimeImports": [
+        "src/server/agentTokenService.ts",
+        "src/server/domains/attempts/stateMachine.ts",
+        "src/server/mcpServerRoutes.ts",
+        "src/server/mcpServerService.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "assets": [],
+      "kinds": {
+        "static": 1,
+        "dynamic": 4,
+        "require": 0,
+        "type-only": 0
+      }
+    },
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts": {
+      "loc": 208,
+      "layer": "test",
+      "domain": "p0",
+      "imports": [
+        "src/server/sync/apply/assertSyncRow.ts",
+        "src/server/syncEngineService.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "runtimeImports": [
+        "src/server/sync/apply/assertSyncRow.ts",
+        "src/server/syncEngineService.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "assets": [],
+      "kinds": {
+        "static": 1,
+        "dynamic": 3,
+        "require": 0,
+        "type-only": 0
+      }
+    },
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts": {
       "loc": 56,
       "layer": "test",
@@ -10879,6 +10985,26 @@
       "kinds": {
         "static": 0,
         "dynamic": 1,
+        "require": 0,
+        "type-only": 0
+      }
+    },
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts": {
+      "loc": 104,
+      "layer": "test",
+      "domain": "s10",
+      "imports": [
+        "src/server/markdownVaultExport.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "runtimeImports": [
+        "src/server/markdownVaultExport.ts",
+        "tests/arch001/_harness.ts"
+      ],
+      "assets": [],
+      "kinds": {
+        "static": 1,
+        "dynamic": 2,
         "require": 0,
         "type-only": 0
       }
@@ -12423,6 +12549,7 @@
     "src/server/agentLoop.ts -> src/server/toolRegistry.ts",
     "src/server/agentLoop.ts -> src/server/workspaceApi.ts",
     "src/server/agentTokenService.ts -> src/db/db.ts",
+    "src/server/ai/tools/toolArgs.ts -> src/server/todaySnapshotService.ts",
     "src/server/ai/tools/toolCatalog.ts -> src/db/db.ts",
     "src/server/ai/tools/toolCatalog.ts -> src/server/toolRegistry.ts",
     "src/server/aiExperience.ts -> src/db/db.ts",
@@ -12590,6 +12717,7 @@
     "src/server/historyReference.ts -> src/server/conversationService.ts",
     "src/server/index.ts -> src/core/runtimeConfig.ts",
     "src/server/index.ts -> src/core/runtimeState.ts",
+    "src/server/index.ts -> src/core/shutdown.ts",
     "src/server/index.ts -> src/db/db.ts",
     "src/server/index.ts -> src/server/app.ts",
     "src/server/intentRouter.ts -> src/db/db.ts",
@@ -12609,10 +12737,12 @@
     "src/server/mcpServerRoutes.ts -> src/server/todaySnapshotService.ts",
     "src/server/mcpServerService.ts -> src/db/db.ts",
     "src/server/mcpServerService.ts -> src/server/agentTokenService.ts",
+    "src/server/mcpServerService.ts -> src/server/ai/tools/toolArgs.ts",
     "src/server/mcpServerService.ts -> src/server/aiSettings.ts",
     "src/server/mcpServerService.ts -> src/server/dailyBriefService.ts",
     "src/server/mcpServerService.ts -> src/server/dailyPlannerService.ts",
     "src/server/mcpServerService.ts -> src/server/diaryService.ts",
+    "src/server/mcpServerService.ts -> src/server/domains/attempts/stateMachine.ts",
     "src/server/mcpServerService.ts -> src/server/domains/captures/deleteCapture.ts",
     "src/server/mcpServerService.ts -> src/server/ftsSearchService.ts",
     "src/server/mcpServerService.ts -> src/server/syncEngineService.ts",
@@ -12694,6 +12824,7 @@
     "src/server/searchProviders.ts -> src/server/contextEngine.ts",
     "src/server/searchProviders.ts -> src/server/resourceService.ts",
     "src/server/searchProviders.ts -> src/server/webAccessService.ts",
+    "src/server/sync/apply/assertSyncRow.ts -> src/server/sync/protocol/entityTypes.ts",
     "src/server/sync/apply/pendingRefs.ts -> src/db/db.ts",
     "src/server/sync/apply/pendingRefs.ts -> src/server/sync/protocol/entityTypes.ts",
     "src/server/sync/entities/referencePolicy.ts -> src/server/sync/protocol/entityTypes.ts",
@@ -12706,6 +12837,7 @@
     "src/server/syncEngineService.ts -> src/server/ftsSearchService.ts",
     "src/server/syncEngineService.ts -> src/server/reviewData.ts",
     "src/server/syncEngineService.ts -> src/server/scheduleService.ts",
+    "src/server/syncEngineService.ts -> src/server/sync/apply/assertSyncRow.ts",
     "src/server/syncEngineService.ts -> src/server/sync/apply/pendingRefs.ts",
     "src/server/syncEngineService.ts -> src/server/sync/entities/referencePolicy.ts",
     "src/server/syncEngineService.ts -> src/server/sync/protocol/entityTypes.ts",
@@ -12806,8 +12938,6 @@
     "tests/arch001/architectureGuard.test.ts -> scripts/arch/lib/archGraph.mjs",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> src/server/syncEngineService.ts",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> tests/arch001/_harness.ts",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/safetyInvariants.test.ts -> src/db/dataPaths.ts",
     "tests/arch001/safetyInvariants.test.ts -> src/db/db.ts",
     "tests/arch001/scenarios/b1-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts",
@@ -12840,6 +12970,15 @@
     "tests/arch001/scenarios/e-home-turns.test.ts -> src/client/features/home/state/turnsPartition.ts",
     "tests/arch001/scenarios/e-memory-viewmodel.test.ts -> src/client/features/memory/memoryViewModel.ts",
     "tests/arch001/scenarios/lockLifecycle.test.ts -> desktop/vaultManager.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/agentTokenService.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/domains/attempts/stateMachine.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerRoutes.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerService.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> tests/arch001/_harness.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/sync/apply/assertSyncRow.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/syncEngineService.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> tests/arch001/_harness.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s02-source-deletion-residue.test.ts -> tests/arch001/_harness.ts",
@@ -12865,6 +13004,9 @@
     "tests/arch001/scenarios/s07-offline-policy-parity.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s08-vault-ownership-loss.test.ts -> desktop/vaultManager.ts",
     "tests/arch001/scenarios/s09-stop-recovery-rollback.test.ts -> desktop/vaultManager.ts",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/networkPolicy.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeConfig.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeState.ts",
@@ -13854,6 +13996,7 @@
     "src/server/agentLoop.ts -> src/server/toolRegistry.ts [type-only]",
     "src/server/agentLoop.ts -> src/server/workspaceApi.ts [static]",
     "src/server/agentTokenService.ts -> src/db/db.ts [static]",
+    "src/server/ai/tools/toolArgs.ts -> src/server/todaySnapshotService.ts [type-only]",
     "src/server/ai/tools/toolCatalog.ts -> src/db/db.ts [static]",
     "src/server/ai/tools/toolCatalog.ts -> src/server/toolRegistry.ts [static]",
     "src/server/aiExperience.ts -> src/db/db.ts [static]",
@@ -14021,6 +14164,7 @@
     "src/server/historyReference.ts -> src/server/conversationService.ts [static]",
     "src/server/index.ts -> src/core/runtimeConfig.ts [static]",
     "src/server/index.ts -> src/core/runtimeState.ts [static]",
+    "src/server/index.ts -> src/core/shutdown.ts [static]",
     "src/server/index.ts -> src/db/db.ts [static]",
     "src/server/index.ts -> src/server/app.ts [static]",
     "src/server/intentRouter.ts -> src/db/db.ts [static]",
@@ -14040,10 +14184,12 @@
     "src/server/mcpServerRoutes.ts -> src/server/todaySnapshotService.ts [type-only]",
     "src/server/mcpServerService.ts -> src/db/db.ts [static]",
     "src/server/mcpServerService.ts -> src/server/agentTokenService.ts [static]",
+    "src/server/mcpServerService.ts -> src/server/ai/tools/toolArgs.ts [static]",
     "src/server/mcpServerService.ts -> src/server/aiSettings.ts [static]",
     "src/server/mcpServerService.ts -> src/server/dailyBriefService.ts [static]",
     "src/server/mcpServerService.ts -> src/server/dailyPlannerService.ts [static]",
     "src/server/mcpServerService.ts -> src/server/diaryService.ts [static]",
+    "src/server/mcpServerService.ts -> src/server/domains/attempts/stateMachine.ts [static]",
     "src/server/mcpServerService.ts -> src/server/domains/captures/deleteCapture.ts [static]",
     "src/server/mcpServerService.ts -> src/server/ftsSearchService.ts [static]",
     "src/server/mcpServerService.ts -> src/server/syncEngineService.ts [static]",
@@ -14125,6 +14271,7 @@
     "src/server/searchProviders.ts -> src/server/contextEngine.ts [static]",
     "src/server/searchProviders.ts -> src/server/resourceService.ts [static]",
     "src/server/searchProviders.ts -> src/server/webAccessService.ts [static]",
+    "src/server/sync/apply/assertSyncRow.ts -> src/server/sync/protocol/entityTypes.ts [type-only]",
     "src/server/sync/apply/pendingRefs.ts -> src/db/db.ts [static]",
     "src/server/sync/apply/pendingRefs.ts -> src/server/sync/protocol/entityTypes.ts [type-only]",
     "src/server/sync/entities/referencePolicy.ts -> src/server/sync/protocol/entityTypes.ts [type-only]",
@@ -14137,6 +14284,7 @@
     "src/server/syncEngineService.ts -> src/server/ftsSearchService.ts [static]",
     "src/server/syncEngineService.ts -> src/server/reviewData.ts [static]",
     "src/server/syncEngineService.ts -> src/server/scheduleService.ts [static]",
+    "src/server/syncEngineService.ts -> src/server/sync/apply/assertSyncRow.ts [static]",
     "src/server/syncEngineService.ts -> src/server/sync/apply/pendingRefs.ts [static]",
     "src/server/syncEngineService.ts -> src/server/sync/entities/referencePolicy.ts [static]",
     "src/server/syncEngineService.ts -> src/server/sync/protocol/entityTypes.ts [static]",
@@ -14237,8 +14385,6 @@
     "tests/arch001/architectureGuard.test.ts -> scripts/arch/lib/archGraph.mjs [dynamic]",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> src/server/syncEngineService.ts [dynamic]",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> tests/arch001/_harness.ts [static]",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts [dynamic]",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts [static]",
     "tests/arch001/safetyInvariants.test.ts -> src/db/dataPaths.ts [dynamic]",
     "tests/arch001/safetyInvariants.test.ts -> src/db/db.ts [dynamic]",
     "tests/arch001/scenarios/b1-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts [dynamic]",
@@ -14271,6 +14417,15 @@
     "tests/arch001/scenarios/e-home-turns.test.ts -> src/client/features/home/state/turnsPartition.ts [dynamic]",
     "tests/arch001/scenarios/e-memory-viewmodel.test.ts -> src/client/features/memory/memoryViewModel.ts [dynamic]",
     "tests/arch001/scenarios/lockLifecycle.test.ts -> desktop/vaultManager.ts [dynamic]",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/agentTokenService.ts [dynamic]",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/domains/attempts/stateMachine.ts [dynamic]",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerRoutes.ts [dynamic]",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerService.ts [dynamic]",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> tests/arch001/_harness.ts [static]",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/sync/apply/assertSyncRow.ts [dynamic]",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/syncEngineService.ts [dynamic]",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> tests/arch001/_harness.ts [dynamic]",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> tests/arch001/_harness.ts [static]",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts [dynamic]",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> tests/arch001/_harness.ts [static]",
     "tests/arch001/scenarios/s02-source-deletion-residue.test.ts -> tests/arch001/_harness.ts [static]",
@@ -14296,6 +14451,9 @@
     "tests/arch001/scenarios/s07-offline-policy-parity.test.ts -> tests/arch001/_harness.ts [static]",
     "tests/arch001/scenarios/s08-vault-ownership-loss.test.ts -> desktop/vaultManager.ts [dynamic]",
     "tests/arch001/scenarios/s09-stop-recovery-rollback.test.ts -> desktop/vaultManager.ts [dynamic]",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts [dynamic]",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts [dynamic]",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts [static]",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/networkPolicy.ts [static]",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeConfig.ts [static]",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeState.ts [static]",
@@ -15312,6 +15470,7 @@
     "src/server/historyReference.ts -> src/server/conversationService.ts",
     "src/server/index.ts -> src/core/runtimeConfig.ts",
     "src/server/index.ts -> src/core/runtimeState.ts",
+    "src/server/index.ts -> src/core/shutdown.ts",
     "src/server/index.ts -> src/db/db.ts",
     "src/server/index.ts -> src/server/app.ts",
     "src/server/intentRouter.ts -> src/db/db.ts",
@@ -15330,10 +15489,12 @@
     "src/server/mcpServerRoutes.ts -> src/server/mcpServerService.ts",
     "src/server/mcpServerService.ts -> src/db/db.ts",
     "src/server/mcpServerService.ts -> src/server/agentTokenService.ts",
+    "src/server/mcpServerService.ts -> src/server/ai/tools/toolArgs.ts",
     "src/server/mcpServerService.ts -> src/server/aiSettings.ts",
     "src/server/mcpServerService.ts -> src/server/dailyBriefService.ts",
     "src/server/mcpServerService.ts -> src/server/dailyPlannerService.ts",
     "src/server/mcpServerService.ts -> src/server/diaryService.ts",
+    "src/server/mcpServerService.ts -> src/server/domains/attempts/stateMachine.ts",
     "src/server/mcpServerService.ts -> src/server/domains/captures/deleteCapture.ts",
     "src/server/mcpServerService.ts -> src/server/ftsSearchService.ts",
     "src/server/mcpServerService.ts -> src/server/syncEngineService.ts",
@@ -15419,6 +15580,7 @@
     "src/server/syncEngineService.ts -> src/server/ftsSearchService.ts",
     "src/server/syncEngineService.ts -> src/server/reviewData.ts",
     "src/server/syncEngineService.ts -> src/server/scheduleService.ts",
+    "src/server/syncEngineService.ts -> src/server/sync/apply/assertSyncRow.ts",
     "src/server/syncEngineService.ts -> src/server/sync/apply/pendingRefs.ts",
     "src/server/syncEngineService.ts -> src/server/sync/entities/referencePolicy.ts",
     "src/server/syncEngineService.ts -> src/server/sync/protocol/entityTypes.ts",
@@ -15516,8 +15678,6 @@
     "tests/arch001/architectureGuard.test.ts -> scripts/arch/lib/archGraph.mjs",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> src/server/syncEngineService.ts",
     "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts -> tests/arch001/_harness.ts",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts",
-    "tests/arch001/pending/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/safetyInvariants.test.ts -> src/db/dataPaths.ts",
     "tests/arch001/safetyInvariants.test.ts -> src/db/db.ts",
     "tests/arch001/scenarios/b1-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts",
@@ -15550,6 +15710,14 @@
     "tests/arch001/scenarios/e-home-turns.test.ts -> src/client/features/home/state/turnsPartition.ts",
     "tests/arch001/scenarios/e-memory-viewmodel.test.ts -> src/client/features/memory/memoryViewModel.ts",
     "tests/arch001/scenarios/lockLifecycle.test.ts -> desktop/vaultManager.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/agentTokenService.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/domains/attempts/stateMachine.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerRoutes.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> src/server/mcpServerService.ts",
+    "tests/arch001/scenarios/p0-attempt-mcp.test.ts -> tests/arch001/_harness.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/sync/apply/assertSyncRow.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> src/server/syncEngineService.ts",
+    "tests/arch001/scenarios/p0-sync-row-validation.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> src/server/syncEngineService.ts",
     "tests/arch001/scenarios/s01-diary-sync-conflict.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s02-source-deletion-residue.test.ts -> tests/arch001/_harness.ts",
@@ -15575,6 +15743,8 @@
     "tests/arch001/scenarios/s07-offline-policy-parity.test.ts -> tests/arch001/_harness.ts",
     "tests/arch001/scenarios/s08-vault-ownership-loss.test.ts -> desktop/vaultManager.ts",
     "tests/arch001/scenarios/s09-stop-recovery-rollback.test.ts -> desktop/vaultManager.ts",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> src/server/markdownVaultExport.ts",
+    "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts -> tests/arch001/_harness.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/networkPolicy.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeConfig.ts",
     "tests/boot003d/aiSettingsPolicy.test.ts -> src/core/runtimeState.ts",
@@ -15665,6 +15835,7 @@
       "src/server/agentLoop.ts -> src/server/toolExecutor.ts",
       "src/server/agentLoop.ts -> src/server/toolRegistry.ts",
       "src/server/agentLoop.ts -> src/server/workspaceApi.ts",
+      "src/server/ai/tools/toolArgs.ts -> src/server/todaySnapshotService.ts",
       "src/server/ai/tools/toolCatalog.ts -> src/server/toolRegistry.ts",
       "src/server/aiProvider.ts -> src/server/aiSettings.ts",
       "src/server/aiProvider.ts -> src/server/contextPolicy.ts",
@@ -15809,10 +15980,12 @@
       "src/server/mcpServerRoutes.ts -> src/server/mcpServerService.ts",
       "src/server/mcpServerRoutes.ts -> src/server/todaySnapshotService.ts",
       "src/server/mcpServerService.ts -> src/server/agentTokenService.ts",
+      "src/server/mcpServerService.ts -> src/server/ai/tools/toolArgs.ts",
       "src/server/mcpServerService.ts -> src/server/aiSettings.ts",
       "src/server/mcpServerService.ts -> src/server/dailyBriefService.ts",
       "src/server/mcpServerService.ts -> src/server/dailyPlannerService.ts",
       "src/server/mcpServerService.ts -> src/server/diaryService.ts",
+      "src/server/mcpServerService.ts -> src/server/domains/attempts/stateMachine.ts",
       "src/server/mcpServerService.ts -> src/server/domains/captures/deleteCapture.ts",
       "src/server/mcpServerService.ts -> src/server/ftsSearchService.ts",
       "src/server/mcpServerService.ts -> src/server/syncEngineService.ts",
@@ -15876,6 +16049,7 @@
       "src/server/searchProviders.ts -> src/server/contextEngine.ts",
       "src/server/searchProviders.ts -> src/server/resourceService.ts",
       "src/server/searchProviders.ts -> src/server/webAccessService.ts",
+      "src/server/sync/apply/assertSyncRow.ts -> src/server/sync/protocol/entityTypes.ts",
       "src/server/sync/apply/pendingRefs.ts -> src/server/sync/protocol/entityTypes.ts",
       "src/server/sync/entities/referencePolicy.ts -> src/server/sync/protocol/entityTypes.ts",
       "src/server/syncEngineService.ts -> src/server/aiExperience.ts",
@@ -15885,6 +16059,7 @@
       "src/server/syncEngineService.ts -> src/server/ftsSearchService.ts",
       "src/server/syncEngineService.ts -> src/server/reviewData.ts",
       "src/server/syncEngineService.ts -> src/server/scheduleService.ts",
+      "src/server/syncEngineService.ts -> src/server/sync/apply/assertSyncRow.ts",
       "src/server/syncEngineService.ts -> src/server/sync/apply/pendingRefs.ts",
       "src/server/syncEngineService.ts -> src/server/sync/entities/referencePolicy.ts",
       "src/server/syncEngineService.ts -> src/server/sync/protocol/entityTypes.ts",

@@ -841,7 +841,16 @@ test('A13 Hob 原生插件包完整性与 MCP Stdio 桥接子进程真实握手�
     await waitForCount(2);
     const toolsResp = responses[1] as { id: number; result: { tools: Array<{ name: string }> } };
     assert.equal(toolsResp.id, 2);
-    assert.ok(toolsResp.result.tools.length >= 14);
+    /**
+     * 精确数量断言（原为 `>= 14`，是宽松形态：工具被悄悄删到 14 个也不会报警）。
+     * 与同文件上方 `assert.equal(list.result.tools.length, 17)` 保持同一口径：
+     * 工具清单变化必须显式改这里，并在阶段报告中说明。
+     */
+    assert.equal(
+      toolsResp.result.tools.length,
+      17,
+      `Stdio 桥暴露的 MCP 工具数量必须精确为 17（当前 ${toolsResp.result.tools.length}）`,
+    );
     assert.ok(toolsResp.result.tools.some((t) => t.name === 'shinian_search'));
   } finally {
     child.kill();

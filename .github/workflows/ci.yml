@@ -58,6 +58,13 @@ jobs:
       - name: Run full unit & security gate test suites
         run: npm run test:unit
 
+      # ARCH-001F：架构门禁此前**从未进入 CI**，只在开发者本地手工执行，
+      # 导致六条规则（跨层依赖、循环、上帝文件棘轮、AI SDK 导入点、
+      # 领域方向禁令、分层例外不得扩大）实际上没有强制力。
+      # 这里显式纳入，使「治理」成为可执行的约束而不是文档承诺。
+      - name: Enforce architecture guardrails (six rules)
+        run: npm run check:architecture
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate
 

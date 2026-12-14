@@ -8,14 +8,28 @@ docs/architecture/
 ├── README.md                    ← 本文件：命令 + 刷新流程
 ├── ARCHITECTURE-BASELINE.md     架构清单（模块数/依赖矩阵/孤立模块/循环/数据结构摘要）
 ├── DEPENDENCY-RULES.md          依赖规则（分层/六条约束/棘轮/红线）
+├── OVERVIEW.md                  10 分钟总览（东西在哪、怎么跑、改哪里）
+├── DATABASE.md                  数据文件/迁移/租户上下文/WAL/隐私触发器/已知结构漂移
+├── RUNTIME.md                   桌面·Web·前端开发三种模式、Core 子进程、停机、写入资格四态
+├── AI-SECURITY.md               出站门禁、记忆授权 fail-closed、工具风险上限、不可破坏清单
+├── AGENT-INTEGRATION.md         Agent 令牌/MCP/REST/审计 + 已知缺陷（P0-04/05/06）
+├── SYNC.md                      同步设计（实体白名单、引用策略、两遍应用、冲突）
+├── TESTING.md                   测试体系与 pending 红名单闸门
+├── FINAL-AUDIT.md               当前架构审计结论与剩余技术债
+├── INDEPENDENT-AUDIT-001A-F.md  当前独立审计（不采信开发方报告）
+├── decisions/                   架构决策记录（ADR 0001…0006，含被否掉的替代方案）
 ├── baseline/                    机器可读基线（可执行断言的输入）
-│   ├── arch-map.json            全量图谱：359 模块 / 1363 依赖边（四类依赖）
+│   ├── arch-map.json            全量图谱：392 模块 / 1429 依赖边（四类依赖）
 │   ├── arch-ratchet.json        棘轮基线：违规/循环/上帝文件/领域边/例外/入口
-│   ├── db-invariants.json       数据库结构：控制库+业务库/49 触发器/Drizzle 漂移/同步白名单/导出面
+│   ├── db-invariants.json       数据库结构：控制库+业务库/60 表/58 触发器/Drizzle 漂移/同步白名单/导出面
 │   └── migrations.json          已发布迁移的内容与编号冻结（sha256）
 └── reports/
-    └── ARCH-001A.md             ARCH-001A 阶段报告
+    └── DELIVERY-REPORT-001A-F.md  当前交付报告（阶段报告已归档到 ../archive/）
 ```
+
+> 历史阶段报告（ARCH-001A…001F、ARCH-001E-css-analysis）已移到**同级目录**
+> `docs/archive/`（不在本目录内）：见 [../archive/README.md](../archive/README.md)。
+> 它们是历史记录，**不代表当前实现**。
 
 ## 一、命令
 
@@ -26,7 +40,7 @@ docs/architecture/
 | `npm run arch:map` | 重新生成 `arch-map.json` 与 `arch-ratchet.json` | **仅在有意收紧基线时**（见第三节） |
 | `npm run arch:db` | 在合成 Vault 上回放全部迁移，重算结构基线 | 仅在新增表/触发器/列后 |
 | `npm run arch:migrations` | 重新冻结已发布迁移 sha256 | 仅在**新增**迁移后 |
-| `npm run test:arch001` | 架构守卫 + 安全不变量 + 场景回归（46 项，必须全绿） | 每阶段必跑（已并入 `test:unit`） |
+| `npm run test:arch001` | 架构守卫 + 安全不变量 + 场景回归（历史基线 142 项，必须全绿；以自己的输出为准） | 每阶段必跑（已并入 `test:unit`） |
 | `npm run test:arch001:pending` | 已知缺陷红名单闸门 | 每阶段必跑（已并入 `test:unit`） |
 
 ## 二、六条约束
@@ -100,7 +114,9 @@ docs/architecture/
 
 - [ARCHITECTURE-BASELINE.md](./ARCHITECTURE-BASELINE.md)：架构现状的客观清单
 - [DEPENDENCY-RULES.md](./DEPENDENCY-RULES.md)：依赖规则与判定细则
-- [reports/ARCH-001A.md](./reports/ARCH-001A.md)：本阶段执行报告
+- [reports/DELIVERY-REPORT-001A-F.md](./reports/DELIVERY-REPORT-001A-F.md)：当前交付报告
+- [../archive/README.md](../archive/README.md)：历史阶段报告（ARCH-001A…001F，**不代表当前实现**）
+- [decisions/README.md](./decisions/README.md)：为什么这样设计（ADR 索引）
 - `docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md`：产品级 Local-first 架构总览
 - `docs/DESKTOP-001A-VAULT-CONTRACT.md`：Vault 生命周期契约
 - `docs/memory-handoff.md`：P0-01 出站授权门禁的实现与口径

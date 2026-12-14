@@ -23,6 +23,7 @@ import {
   recordPendingRef,
   type PendingRefInput,
 } from './sync/apply/pendingRefs';
+import { assertSyncRow, toSyncRowRejection, type SyncRowRejection } from './sync/apply/assertSyncRow';
 import os from 'node:os';
 import { defaultTenant, runWithTenant, sqlite } from '../db/db';
 import { createGuardedFetch, decryptSecret, encryptSecret } from './aiSettings';
@@ -752,10 +753,10 @@ export interface IncomingPushChange {
 export function applyClientPush(
   incomingChanges: IncomingPushChange[],
 ): {
-  applied: number;
-  skipped: number;
-  conflicts: SyncPushConflict[];
+  applied: number; skipped: number; conflicts: SyncPushConflict[];
   latestSeq: number;
+  /** P0-05：被行校验拒绝并跳过的行明细（**新增**字段，上面 4 个既有字段含义不变）。 */
+  rejected?: SyncRowRejection[];
 } {
   ensureBaselineChangelog();
   const valid = incomingChanges
@@ -770,13 +771,10 @@ export function applyClientPush(
       : UPSERT_ORDER[b.entityType] - UPSERT_ORDER[a.entityType];
   });
 
-  let applied = 0;
-  let skipped = 0;
-  const conflicts: SyncPushConflict[] = [];
+  let applied = 0; let skipped = 0;
+  const conflicts: SyncPushConflict[] = []; const rejected: SyncRowRejection[] = [];
 
-  /**
-   * 第一遍收集「父尚未到达」的引用，第二遍统一回填（实体落库与关系补全分离）。
-   */
+  // 第一遍收集「父尚未到达」的引用，第二遍统一回填（实体落库与关系补全分离）。
   const batchPendingRefs: PendingRefInput[] = [];
 
   const tx = sqlite.transaction(() => {
@@ -792,17 +790,19 @@ export function applyClientPush(
         continue;
       }
 
-      if (!change.data || typeof change.data !== 'object') {
-        skipped += 1;
+      if (!change.data || typeof change.data !== 'object') { skipped += 1; continue; }
+
+      // P0-05：落库前的行级不变量校验；规则与出处全部在 `sync/apply/assertSyncRow.ts`。
+      // 必须在 upsertEntityRaw 之前，且失败只跳过本行——绝不能靠撞 NOT NULL/CHECK 异常，那会整批回滚。
+      const rowCheck = assertSyncRow(change.entityType, change.data);
+      if (!rowCheck.ok) {
+        rejected.push(toSyncRowRejection(change.entityType, change.entityId, rowCheck)); skipped += 1;
         continue;
       }
 
       const remoteExisting = readEntityRow(change.entityType, change.entityId);
       if (remoteExisting) {
-        const baseRev =
-          change.baseRevision !== undefined && change.baseRevision !== null
-            ? Number(change.baseRevision)
-            : null;
+        const baseRev = change.baseRevision === undefined || change.baseRevision === null ? null : Number(change.baseRevision);
         if (isRealContentConflict(change.entityType, remoteExisting, change.data, baseRev)) {
           conflicts.push({
             entityType: change.entityType,
@@ -871,7 +871,7 @@ export function applyClientPush(
     }
     notifySyncChange(latestSeq);
   }
-  return { applied, skipped, conflicts, latestSeq };
+  return { applied, skipped, conflicts, latestSeq, rejected };
 }
 
 /* ============================================================================

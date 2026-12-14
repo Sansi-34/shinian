@@ -38,6 +38,14 @@ import {
   type AuthenticatedAgentToken,
 } from './agentTokenService';
 import { notifySyncChange } from './syncEngineService';
+import { checkAttemptTransition } from './domains/attempts/stateMachine';
+import {
+  McpInvalidToolArgsError,
+  narrowNoteKind,
+  narrowPlanPriority,
+  narrowTimeBucket,
+  prepareMcpToolCall,
+} from './ai/tools/toolArgs';
 
 export class AgentActionError extends Error {
   readonly status: number;
@@ -820,9 +828,17 @@ export function agentToggleTodayTodo(
   }
   assertScope(token, 'write', transport, 'shinian_toggle_today_todo', `attempt:${cleanId}`);
 
+  // 多取父笔记的 archived_at：Attempt 表没有归档列，归档事实记在 captures 上（状态机 ctx.archived）。
   const row = sqlite
-    .prepare('SELECT id, step, state, revision FROM attempts WHERE id = ?')
-    .get(cleanId) as { id: string; step: string; state: string; revision: number } | undefined;
+    .prepare(
+      `SELECT a.id, a.step, a.state, a.revision, c.archived_at AS capture_archived_at
+         FROM attempts a
+         LEFT JOIN captures c ON c.id = a.capture_id
+        WHERE a.id = ?`,
+    )
+    .get(cleanId) as
+    | { id: string; step: string; state: string; revision: number; capture_archived_at: number | null }
+    | undefined;
   if (!row) {
     throw new AgentActionError(404, 'todo_not_found', `未找到 ID 为 ${cleanId} 的今日待办事项。`);
   }
@@ -830,6 +846,28 @@ export function agentToggleTodayTodo(
   const nextCompleted =
     typeof input.completed === 'boolean' ? input.completed : row.state !== 'done';
   const nextState = nextCompleted ? 'done' : 'todo';
+
+  /**
+   * P0-04：勾选/取消勾选**不得绕过** Attempt 状态机。
+   * 旧实现只做 assertScope(token,'write') 就直接 UPDATE 翻转 state，
+   * 于是终态（cancelled）的实践、以及父笔记已归档的待办都能被 Agent 改写。
+   */
+  const verdict = checkAttemptTransition(row.state, nextState, {
+    archived: row.capture_archived_at !== null,
+  });
+  if (!verdict.allowed) {
+    recordAgentAudit({
+      token,
+      transport,
+      action: 'shinian_toggle_today_todo',
+      targetRef: `attempt:${cleanId}`,
+      scopeRequired: 'write',
+      status: 'denied',
+      summary: verdict.reason,
+    });
+    throw new AgentActionError(400, 'attempt_state_transition_invalid', verdict.reason);
+  }
+
   const now = Date.now();
   const nextRevision = (row.revision ?? 1) + 1;
 
@@ -1271,121 +1309,67 @@ const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '
 
 async function executeMcpToolCall(
   name: string,
-  args: Record<string, unknown>,
+  rawArgs: Record<string, unknown>,
   token: AuthenticatedAgentToken,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  switch (name) {
+  // P0-06：17 个工具的入参在这里**统一**按 inputSchema 的 zod 镜像校验一次（只校验类型/形状）。
+  // 类型错误 → McpInvalidToolArgsError（映射为 JSON-RPC -32602 invalid params），
+  // 且发生在任何业务函数之前，因此「类型错误」天然等于「零副作用、绝不落库」。
+  // 数值越界夹取、未知枚举回落、数组元素过滤、以及「字段缺失」的友好错误码 + 审计
+  // 都**刻意**留在业务层（`?? ''` 只是把缺省值原样交给业务层，不是类型强转）。
+  const call = prepareMcpToolCall(name, rawArgs);
+  if (!call) throw new AgentActionError(404, 'unknown_tool', `未知工具：${name}`);
+  switch (call.name) {
     case 'shinian_search':
-      return agentSearchWorkspace(token, 'mcp_http', {
-        query: String(args.query ?? ''),
-        types: Array.isArray(args.types) ? args.types.map(String) : undefined,
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
-      });
+      return agentSearchWorkspace(token, 'mcp_http', { ...call.args, query: call.args.query ?? '' });
     case 'shinian_list_notes':
-      return agentListNotes(token, 'mcp_http', {
-        kind: args.kind === 'experience' || args.kind === 'all' ? args.kind : 'thought',
-        archived: args.archived === true,
-        topicId: typeof args.topicId === 'string' ? args.topicId : undefined,
-        q: typeof args.q === 'string' ? args.q : undefined,
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
-        offset: typeof args.offset === 'number' ? args.offset : undefined,
-      });
+      return agentListNotes(token, 'mcp_http', { ...call.args, kind: narrowNoteKind(call.args.kind) });
     case 'shinian_get_note':
-      return agentGetNote(token, 'mcp_http', String(args.id ?? ''));
+      return agentGetNote(token, 'mcp_http', call.args.id ?? '');
     case 'shinian_create_note':
-      return agentCreateNote(token, 'mcp_http', {
-        title: typeof args.title === 'string' ? args.title : undefined,
-        content: String(args.content ?? ''),
-        topicIds: Array.isArray(args.topicIds) ? args.topicIds.map(String) : undefined,
-      });
+      return agentCreateNote(token, 'mcp_http', { ...call.args, content: call.args.content ?? '' });
     case 'shinian_update_note':
-      return agentUpdateNote(token, 'mcp_http', String(args.id ?? ''), {
-        content: String(args.content ?? ''),
-        expectedRevision: typeof args.expectedRevision === 'number' ? args.expectedRevision : undefined,
+      return agentUpdateNote(token, 'mcp_http', call.args.id ?? '', {
+        content: call.args.content ?? '',
+        expectedRevision: call.args.expectedRevision,
       });
     case 'shinian_archive_note':
-      return agentArchiveNote(
-        token,
-        'mcp_http',
-        String(args.id ?? ''),
-        args.archived === undefined ? true : Boolean(args.archived),
-      );
+      return agentArchiveNote(token, 'mcp_http', call.args.id ?? '', call.args.archived);
     case 'shinian_delete_note':
-      return agentDeleteNote(token, 'mcp_http', String(args.id ?? ''), args.confirm === true);
+      // confirm 缺失**必须**落到业务层：那里是 delete_confirmation_required + denied 审计（B3-07）。
+      return agentDeleteNote(token, 'mcp_http', call.args.id ?? '', call.args.confirm);
     case 'shinian_list_topics':
-      return agentListTopics(token, 'mcp_http', {
-        q: typeof args.q === 'string' ? args.q : undefined,
-        archived: args.archived === true,
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
-      });
+      return agentListTopics(token, 'mcp_http', call.args);
     case 'shinian_create_topic':
-      return agentCreateTopic(token, 'mcp_http', {
-        title: String(args.title ?? ''),
-        exploringQuestion: typeof args.exploringQuestion === 'string' ? args.exploringQuestion : undefined,
-        description: typeof args.description === 'string' ? args.description : undefined,
-        captureIds: Array.isArray(args.captureIds) ? args.captureIds.map(String) : undefined,
-      });
+      return agentCreateTopic(token, 'mcp_http', { ...call.args, title: call.args.title ?? '' });
     case 'shinian_list_diaries':
-      return agentListDiaries(token, 'mcp_http', {
-        from: typeof args.from === 'string' ? args.from : undefined,
-        to: typeof args.to === 'string' ? args.to : undefined,
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
-      });
+      return agentListDiaries(token, 'mcp_http', call.args);
     case 'shinian_upsert_diary':
-      return agentUpsertDiary(token, 'mcp_http', String(args.dateKey ?? ''), {
-        bodyMarkdown: String(args.bodyMarkdown ?? ''),
-        userReflection: typeof args.userReflection === 'string' ? args.userReflection : undefined,
-        confirm: args.confirm === true,
+      return agentUpsertDiary(token, 'mcp_http', call.args.dateKey ?? '', {
+        bodyMarkdown: call.args.bodyMarkdown,
+        userReflection: call.args.userReflection,
+        confirm: call.args.confirm,
       });
     case 'shinian_get_today_overview':
-      return agentGetTodayOverview(token, 'mcp_http', {
-        timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
-      });
+      return agentGetTodayOverview(token, 'mcp_http', call.args);
     case 'shinian_add_today_todo':
       return agentAddTodayTodo(token, 'mcp_http', {
-        title: String(args.title ?? ''),
-        bucket: args.bucket as TimeBucket | undefined,
-        priority: args.priority as PlanPriority | undefined,
-        estimatedMinutes: typeof args.estimatedMinutes === 'number' ? args.estimatedMinutes : undefined,
-        why: typeof args.why === 'string' ? args.why : undefined,
-        addToSchedule: args.addToSchedule === true,
-        startTime: typeof args.startTime === 'string' ? args.startTime : undefined,
-        endTime: typeof args.endTime === 'string' ? args.endTime : undefined,
-        dateKey: typeof args.dateKey === 'string' ? args.dateKey : undefined,
+        ...call.args,
+        title: call.args.title ?? '',
+        bucket: narrowTimeBucket(call.args.bucket),
+        priority: narrowPlanPriority(call.args.priority),
       });
     case 'shinian_web_search':
-      return agentWebSearch(
-        token,
-        'mcp_http',
-        {
-          query: String(args.query ?? ''),
-          limit: typeof args.limit === 'number' ? args.limit : undefined,
-        },
-        signal,
-      );
+      return agentWebSearch(token, 'mcp_http', { ...call.args, query: call.args.query ?? '' }, signal);
     case 'shinian_get_daily_brief':
-      return agentGetDailyBrief(token, 'mcp_http', {
-        timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
-      });
+      return agentGetDailyBrief(token, 'mcp_http', call.args);
     case 'shinian_toggle_today_todo':
-      return agentToggleTodayTodo(token, 'mcp_http', String(args.id ?? ''), {
-        completed: typeof args.completed === 'boolean' ? args.completed : undefined,
+      return agentToggleTodayTodo(token, 'mcp_http', call.args.id ?? '', {
+        completed: call.args.completed,
       });
     case 'shinian_generate_evening_diary':
-      return agentGenerateEveningDiary(
-        token,
-        'mcp_http',
-        {
-          dateKey: typeof args.dateKey === 'string' ? args.dateKey : undefined,
-          timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
-          agentNote: typeof args.agentNote === 'string' ? args.agentNote : undefined,
-          saveDraft: args.saveDraft === undefined ? true : Boolean(args.saveDraft),
-        },
-        signal,
-      );
-    default:
-      throw new AgentActionError(404, 'unknown_tool', `未知工具：${name}`);
+      return agentGenerateEveningDiary(token, 'mcp_http', call.args, signal);
   }
 }
 
@@ -1478,6 +1462,13 @@ async function handleSingleRpc(
           isError: false,
         });
       } catch (err) {
+        /**
+         * P0-06：入参不合法是**协议层参数错误**，必须按 JSON-RPC 返回 -32602 invalid params
+         * （沿用既有的 rpcError 封装），而不是塞进 isError:true 的工具结果里冒充「工具执行失败」。
+         */
+        if (err instanceof McpInvalidToolArgsError) {
+          return rpcError(id, -32602, err.message, { tool: err.toolName, issues: err.issues });
+        }
         const message = err instanceof Error ? err.message : String(err);
         const code = err instanceof AgentActionError ? err.code : 'tool_execution_error';
         return rpcOk(id, {

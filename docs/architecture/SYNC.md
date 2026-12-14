@@ -56,9 +56,22 @@
 
 ## 5. 删除策略
 
-- 删除写**墓碑**到 `sync_tombstones`，其它设备据此删除而非"复活"；
-- 墓碑与 `sync_pending_refs` **语义完全分离**：前者=用户删了，后者=引用还没到。
-  混用会导致「删掉的数据被同步复活」。
+- 删除**不是**写一张叫 `sync_tombstones` 的表（**该表不存在**）。真实机制是：
+  `0031_sync_engine.sql` 为 8 个同步实体各建了一个 `sync_log_*_del` 触发器
+  （`AFTER DELETE`，且 `WHEN sync_apply_guard.active = 0`），删除时往
+  **`sync_changelog`** 插入一行 `op = 'delete'` 的记录：
+
+  ```sql
+  INSERT INTO sync_changelog (entity_type, entity_id, op, entity_revision, updated_at)
+  VALUES ('capture', OLD.id, 'delete', OLD.revision, ...);
+  ```
+
+  其它设备拉到这条 `op='delete'` 就执行删除，而不是"复活"。
+  `sync_apply_guard` 的作用是：**应用远端变更期间不记录 changelog**，
+  否则会把刚收到的删除又记一遍，形成回声。
+
+- 「删除变更（`sync_changelog.op='delete'`）」与「待补全引用（`sync_pending_refs`）」
+  **语义完全分离**：前者=用户删了，后者=引用还没到。混用会导致「删掉的数据被同步复活」。
 
 ## 6. 已修复的缺陷（有回归用例）
 

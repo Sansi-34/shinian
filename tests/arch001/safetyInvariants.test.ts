@@ -106,6 +106,93 @@ function sha256(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+/* --------------------------------------------------------------------------
+ * 安全触发器的**精确**期望清单（写死在这里，不跟随基线自动漂移）。
+ *
+ * 为什么必须写死：docs/architecture/baseline/db-invariants.json 由 `npm run arch:db`
+ * 自动重生成。任何形如 `length >= N` 的断言，都能被「删掉一个隐私清洗触发器 + 重生成基线」
+ * 静默绕过；因此数量必须是精确相等，且每类前缀的数量与语义单独校验。
+ *
+ * 【变更纪律】任何触发器增减都必须
+ *   1) 在这里显式改数字（EXPECTED_TENANT_TRIGGER_COUNT 与对应前缀的 count）；
+ *   2) 在阶段报告中说明理由与安全影响；
+ *   3) 新增前缀必须在 TRIGGER_SEMANTICS 里登记（未登记会被 SI-05f 判为未分类）。
+ * 绝不允许把断言放宽回 `>=` / `> 0` 形式。
+ * -------------------------------------------------------------------------- */
+const EXPECTED_TENANT_TRIGGER_COUNT = 58;
+
+type TriggerSemantics = {
+  /** 触发器名前缀 */
+  prefix: string;
+  /** 该前缀下必须存在的触发器数量（精确值） */
+  count: number;
+  /** 触发器体内必须出现的 DML 动词（用于拦住「存在但什么都不做」的空壳） */
+  verbs: string[];
+  /** 触发器体内必须出现的目标表名（必须真的写回/删除这些表） */
+  tables: string[];
+  /** 这类触发器的安全职责（出错时的提示语） */
+  note: string;
+};
+
+const TRIGGER_SEMANTICS: TriggerSemantics[] = [
+  {
+    prefix: 'cleanup_workspace_sources_',
+    count: 5,
+    verbs: ['DELETE FROM'],
+    tables: ['memories', 'knowledge_relations', 'memory_sources'],
+    note: '删除源数据后清理工作空间来源引用（防孤儿）',
+  },
+  {
+    prefix: 'scrub_diary_sources_',
+    count: 8,
+    verbs: ['UPDATE'],
+    tables: ['growth_diaries', 'growth_diary_sources'],
+    note: '删除源数据后清洗成长日记来源快照（防隐私残留）',
+  },
+  {
+    prefix: 'derived_scrub_revisions_on_',
+    count: 8,
+    verbs: ['UPDATE'],
+    tables: ['growth_diary_revisions'],
+    note: '删除源数据后清洗成长日记派生副本（sources_json / AI 草稿）',
+  },
+  {
+    prefix: 'fts_drop_on_diary_body_cleared',
+    count: 1,
+    verbs: ['DELETE FROM'],
+    tables: ['search_fts_index', 'search_fts_docs'],
+    note: '日记正文被清空时同步摘除 FTS5 索引行（防已删内容仍可检索）',
+  },
+  {
+    prefix: 'fts_cleanup_on_',
+    count: 10,
+    verbs: ['DELETE FROM'],
+    tables: ['search_fts_index', 'search_fts_docs'],
+    note: '删除源数据后同步清理 FTS5 索引行（防检索复活）',
+  },
+  {
+    prefix: 'sync_log_',
+    count: 24,
+    verbs: ['INSERT INTO'],
+    tables: ['sync_changelog'],
+    note: '写同步变更日志（墓碑与增量同步的真源）',
+  },
+  {
+    prefix: 'cleanup_resource_relations',
+    count: 1,
+    verbs: ['DELETE FROM'],
+    tables: ['knowledge_relations', 'memory_sources'],
+    note: '删除资料后清理知识关系',
+  },
+  {
+    prefix: 'detach_plans_from_deleted_topic',
+    count: 1,
+    verbs: ['UPDATE', 'INSERT INTO'],
+    tables: ['plans', 'plan_versions'],
+    note: '删除主题前解除计划归属（防级联误删）',
+  },
+];
+
 function listSql(dir: string): string[] {
   return fs.readdirSync(path.join(REPO_ROOT, dir)).filter((name) => name.endsWith('.sql')).sort();
 }
@@ -113,6 +200,13 @@ function listSql(dir: string): string[] {
 /** 业务数据访问必须发生在租户上下文内（真实安全机制，测试不绕过）。 */
 function inTenant<T>(fn: () => T): T {
   return dbMod.runWithTenant(dbMod.defaultTenant, fn);
+}
+
+/** 真实（合成）租户库里 sqlite_master 的触发器名 → 触发器体 SQL。 */
+function readRealTriggers(): Map<string, string> {
+  const rows = inTenant(() => dbMod.defaultTenant.prepare(
+    `SELECT name, sql FROM sqlite_master WHERE type='trigger'`).all() as { name: string; sql: string | null }[]);
+  return new Map(rows.map((row) => [row.name, row.sql ?? '']));
 }
 
 /* ==========================================================================
@@ -226,20 +320,33 @@ test('SI-04b 测试隔离门禁：数据路径不得越出测试临时根，也�
  * SI-05：数据库安全结构不得回退
  * ========================================================================== */
 
-test('SI-05a 隐私清洗 / FTS / 同步触发器一个都不能少', () => {
-  const triggers = new Set(
-    inTenant(() => dbMod.defaultTenant.prepare(`SELECT name FROM sqlite_master WHERE type='trigger'`).all() as { name: string }[])
-      .map((row) => row.name),
-  );
-  const missing = dbBaseline.tenant.triggers.map((row) => row.name).filter((name) => !triggers.has(name));
+test('SI-05a 隐私清洗 / FTS / 同步触发器一个都不能少，且数量必须精确', () => {
+  const realNames = [...readRealTriggers().keys()];
+  const realSet = new Set(realNames);
+  const baselineNames = dbBaseline.tenant.triggers.map((row) => row.name);
+  const baselineSet = new Set(baselineNames);
+
+  const missing = baselineNames.filter((name) => !realSet.has(name));
   assert.deepEqual(missing, [], `以下安全触发器在初始化后的库中不存在：\n${missing.join('\n')}\n` +
     '这些触发器是「删除源数据后不留隐私残留」的唯一保障，不允许被迁移改写或删除。');
-  // ARCH-001A 基线是 49 个；ARCH-001B B2 新增 9 个派生副本清洗触发器（8 个源表 + 1 个 FTS 摘除）。
-  // 数量只允许增加，减少即说明有触发器被删（上面的 missing 断言会先报出来）。
-  assert.ok(
-    dbBaseline.tenant.triggers.length >= 49,
-    `基线登记的触发器数量不得少于 49（当前 ${dbBaseline.tenant.triggers.length}）`,
+
+  // ARCH-001A 基线 49 个 → ARCH-001B B2 新增 9 个派生副本清洗触发器 = 58 个。
+  // 精确相等（不是 >=）：基线由 `npm run arch:db` 自动重生成，
+  // 「删掉一个隐私清洗触发器 + 重生成基线」必须在这里撞墙。
+  assert.equal(
+    dbBaseline.tenant.triggers.length,
+    EXPECTED_TENANT_TRIGGER_COUNT,
+    `基线登记的触发器数量必须精确等于 ${EXPECTED_TENANT_TRIGGER_COUNT}（当前 ${dbBaseline.tenant.triggers.length}）。\n` +
+      '触发器数量变化必须显式修改 tests/arch001/safetyInvariants.test.ts 中的 EXPECTED_TENANT_TRIGGER_COUNT，'
+      + '并在阶段报告中说明理由与安全影响；不得把断言放宽回 >= 形式。',
   );
+  assert.equal(
+    realNames.length,
+    EXPECTED_TENANT_TRIGGER_COUNT,
+    `真实库中的触发器数量必须精确等于 ${EXPECTED_TENANT_TRIGGER_COUNT}（当前 ${realNames.length}）`,
+  );
+  const unregistered = realNames.filter((name) => !baselineSet.has(name));
+  assert.deepEqual(unregistered, [], `真实库存在但基线未登记的触发器（基线过期或被手工改动）：\n${unregistered.join('\n')}`);
 });
 
 test('SI-05b 同步引擎表与关键列不得缺失（墓碑 / 防回声 / 冲突登记）', () => {
@@ -266,22 +373,8 @@ test('SI-05c 基线登记的表与 FTS5 虚拟表不得消失', () => {
   assert.deepEqual(missingFts, [], `FTS5 虚拟表消失：\n${missingFts.join('\n')}`);
 });
 
-test('SI-05d 触发器不得被改写成「存在但不清洗」的空壳', () => {
-  const rows = inTenant(() => dbMod.defaultTenant.prepare(`SELECT name, sql FROM sqlite_master WHERE type='trigger'`).all() as
-    { name: string; sql: string | null }[]);
-  const byName = new Map(rows.map((row) => [row.name, row.sql ?? '']));
-
-  const expectedTargets: { prefix: string; mustContain: string }[] = [
-    { prefix: 'cleanup_workspace_sources_', mustContain: 'workspace_sources' },
-    { prefix: 'scrub_diary_sources_', mustContain: 'growth_diary_sources' },
-    // ARCH-001B B2：派生副本清洗必须真的写回 JSON（空壳会被这里拦住）
-    { prefix: 'derived_scrub_revisions_on_', mustContain: 'growth_diary_revisions' },
-    { prefix: 'fts_drop_on_diary_body_cleared', mustContain: 'search_fts_index' },
-    { prefix: 'fts_cleanup_on_', mustContain: 'fts_' },
-    { prefix: 'sync_log_', mustContain: 'sync_changelog' },
-    { prefix: 'cleanup_resource_relations', mustContain: 'resource_relations' },
-    { prefix: 'detach_plans_from_deleted_topic', mustContain: 'plans' },
-  ];
+test('SI-05d 触发器不得被改写：事件类型与职责说明必须与基线一致', () => {
+  const byName = readRealTriggers();
 
   const problems: string[] = [];
   for (const trigger of dbBaseline.tenant.triggers) {
@@ -298,13 +391,72 @@ test('SI-05d 触发器不得被改写成「存在但不清洗」的空壳', () =
     if (!trigger.responsibility || trigger.responsibility.startsWith('未分类')) {
       problems.push(`${trigger.name}：职责未分类（新增触发器必须补职责说明）`);
     }
-    const rule = expectedTargets.find((item) => trigger.name.startsWith(item.prefix));
-    if (rule === undefined) continue;
-    if (!normalized.includes(rule.mustContain)) {
-      problems.push(`${trigger.name}：触发器体内不再包含 ${rule.mustContain}（疑似被改写为空壳）`);
-    }
   }
   assert.deepEqual(problems, [], `安全触发器语义被削弱：\n${problems.join('\n')}`);
+});
+
+test('SI-05f 每一类安全触发器都必须真实存在，且触发器体不是「存在但什么都不做」的空壳', () => {
+  // 这道断言由 TRIGGER_SEMANTICS（写死的前缀清单）驱动，**不是**由基线内容驱动：
+  // 即使有人删掉触发器后重生成基线，这里仍然要求该类前缀存在于基线 + sqlite_master 中。
+  const byName = readRealTriggers();
+  const realNames = [...byName.keys()];
+  const baselineNames = dbBaseline.tenant.triggers.map((row) => row.name);
+
+  const problems: string[] = [];
+  let classifiedCount = 0;
+
+  for (const rule of TRIGGER_SEMANTICS) {
+    const inBaseline = baselineNames.filter((name) => name.startsWith(rule.prefix));
+    const inReal = realNames.filter((name) => name.startsWith(rule.prefix));
+    classifiedCount += inBaseline.length;
+
+    if (inBaseline.length === 0) {
+      problems.push(`${rule.prefix}*：基线里一个都没有（职责：${rule.note}）——删触发器后重生成基线不能绕过本断言`);
+    }
+    if (inReal.length === 0) {
+      problems.push(`${rule.prefix}*：真实库里一个都没有（职责：${rule.note}）`);
+    }
+    if (inBaseline.length !== rule.count) {
+      problems.push(`${rule.prefix}*：基线登记 ${inBaseline.length} 个，期望精确 ${rule.count} 个`
+        + '（数量变化必须显式修改 TRIGGER_SEMANTICS 并说明理由）');
+    }
+    if (inReal.length !== rule.count) {
+      problems.push(`${rule.prefix}*：真实库有 ${inReal.length} 个，期望精确 ${rule.count} 个`);
+    }
+
+    // 语义校验针对该前缀下的**每一个**真实触发器（不是只抽查一个）。
+    for (const name of inReal) {
+      const sql = byName.get(name) ?? '';
+      if (sql.trim().length === 0) {
+        problems.push(`${name}：sqlite_master 里的触发器体为空`);
+        continue;
+      }
+      const normalized = ` ${sql.replace(/\s+/g, ' ').toLowerCase()} `;
+      for (const verb of rule.verbs) {
+        if (!normalized.includes(` ${verb.toLowerCase()} `)) {
+          problems.push(`${name}：触发器体内没有 ${verb}（疑似被改写成存在但不做任何事）`);
+        }
+      }
+      for (const table of rule.tables) {
+        if (!normalized.includes(table)) {
+          problems.push(`${name}：触发器体内不再引用目标表 ${table}（疑似被改写成不做实际清洗的空壳）`);
+        }
+      }
+    }
+  }
+
+  const unclassified = realNames.filter((name) => !TRIGGER_SEMANTICS.some((rule) => name.startsWith(rule.prefix)));
+  if (unclassified.length > 0) {
+    problems.push(`以下触发器没有归入任何已知安全类别（必须在 TRIGGER_SEMANTICS 中登记并补语义校验）：\n`
+      + unclassified.join('\n'));
+  }
+
+  assert.deepEqual(problems, [], `安全触发器语义被削弱：\n${problems.join('\n')}`);
+  assert.equal(
+    classifiedCount,
+    EXPECTED_TENANT_TRIGGER_COUNT,
+    `TRIGGER_SEMANTICS 各类数量之和必须等于精确总数 ${EXPECTED_TENANT_TRIGGER_COUNT}（当前 ${classifiedCount}）`,
+  );
 });
 
 test('SI-05e 合成库与仓库正式数据目录零交叉（隔离自证）', () => {
@@ -425,13 +577,21 @@ test('SI-08c 敏感数据排除规则不得腐烂（规则里写的表与列必�
  * ========================================================================== */
 
 test('SI-09a JSON 导出的缺口不得扩大（当前缺 6 张核心表，已登记）', () => {
-  const baselineGap = new Set(dbBaseline.exportSurface.gaps.jsonMissingCoreTables);
-  const current = new Set(dbBaseline.exportSurface.gaps.jsonMissingCoreTables);
-  const added = [...current].filter((table) => !baselineGap.has(table));
-  assert.deepEqual(added, [], `JSON 导出新增缺口：${added.join(', ')}`);
-  // 当前缺口必须被如实记录（不能靠「基线里删掉」来假装修好）
+  // 用「核心表清单」与「JSON 导出实际涉及的表清单」现算缺口，
+  // 避免「基线里删掉一行 = 假装缺口修好」以及「自己跟自己比」的恒真断言。
+  const jsonTables = new Set(dbBaseline.exportSurface.json.tables);
+  const computedMissing = dbBaseline.exportSurface.coreDataTables.filter((table) => !jsonTables.has(table)).sort();
+  // 基线自报的缺口必须与现算结果一致（防止基线字段与实际清单互相打架）
   assert.deepEqual(
-    [...baselineGap].sort(),
+    [...dbBaseline.exportSurface.gaps.jsonMissingCoreTables].sort(),
+    computedMissing,
+    `基线自报的 JSON 导出缺口与「核心表 - JSON 导出表」的现算结果不一致：\n`
+      + `自报 ${JSON.stringify([...dbBaseline.exportSurface.gaps.jsonMissingCoreTables].sort())}\n`
+      + `现算 ${JSON.stringify(computedMissing)}`,
+  );
+  // 缺口必须被如实记录成显式清单（不能靠「基线里删掉」来假装修好）
+  assert.deepEqual(
+    computedMissing,
     ['attempts', 'captures', 'experience_notes', 'resources', 'schedule_blocks', 'topics'],
     'JSON 导出当前缺 captures/attempts/topics/experience_notes/schedule_blocks/resources 六张核心表；'
       + '修复后必须同步刷新基线，不能只改断言',
@@ -446,8 +606,56 @@ test('SI-09b Markdown 导出必须覆盖全部核心数据表（当前是完整�
   );
 });
 
-test('SI-09c 两种导出的数据集必须被显式记录（便于发现「导出名不副实」）', () => {
-  assert.ok(dbBaseline.exportSurface.json.datasets.length > 0, 'JSON 导出的数据集清单不能为空');
-  assert.ok(dbBaseline.exportSurface.json.tables.length > 0, 'JSON 导出涉及的表清单不能为空');
-  assert.ok(dbBaseline.exportSurface.markdown.tables.length > 0, 'Markdown 导出涉及的表清单不能为空');
+test('SI-09c 两种导出的数据集与表清单必须与写死的清单逐一相符（删掉一个导出数据集会被发现）', () => {
+  // 精确清单（写死）：不许只判非空。悄悄删掉一个导出数据集 = 用户数据少导出一块，
+  // 必须在这里撞墙。变更清单时必须显式修改下面的数组并在报告中说明。
+  const EXPECTED_JSON_DATASETS = [
+    'conversationMessages',
+    'conversations',
+    'growthDiaries',
+    'growthDiaryRevisions',
+    'growthDiarySources',
+    'knowledgeRelations',
+    'plans',
+  ];
+  const EXPECTED_JSON_TABLES = [
+    'conversation_messages',
+    'conversations',
+    'growth_diaries',
+    'growth_diary_revisions',
+    'growth_diary_sources',
+    'knowledge_relations',
+    'memories',
+    'plan_versions',
+    'plans',
+    'sqlite_master',
+  ];
+  const EXPECTED_MARKDOWN_TABLES = [
+    'attempts',
+    'capture_links',
+    'captures',
+    'conversation_messages',
+    'conversations',
+    'experience_notes',
+    'experience_sources',
+    'growth_diaries',
+    'growth_diary_sources',
+    'memories',
+    'plan_versions',
+    'plans',
+    'resources',
+    'schedule_blocks',
+    'sqlite_master',
+    'topic_members',
+    'topics',
+  ];
+
+  const sorted = (values: string[]): string[] => [...values].sort();
+
+  assert.deepEqual(sorted(dbBaseline.exportSurface.json.datasets), sorted(EXPECTED_JSON_DATASETS),
+    'JSON 导出数据集清单发生变化（删掉/改名一个数据集等于悄悄缩小用户的导出范围）');
+  assert.deepEqual(sorted(dbBaseline.exportSurface.json.tables), sorted(EXPECTED_JSON_TABLES),
+    'JSON 导出涉及的表清单发生变化');
+  assert.deepEqual(sorted(dbBaseline.exportSurface.markdown.tables), sorted(EXPECTED_MARKDOWN_TABLES),
+    'Markdown 导出涉及的表清单发生变化');
 });

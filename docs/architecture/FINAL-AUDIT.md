@@ -257,3 +257,52 @@ pending 红名单（2 项，均为**已确认未修复**）：
 第四、五、六项基本未动（仅文档 4 篇）。
 
 不得将上述未完成项标记为完成。
+
+---
+
+# 第二轮修订（独立审查 + 修复后，2026-12-14 晚）
+
+> 上文 §11/§12 的部分结论在本轮已被修复，为避免"过期结论冒充当前实现"，逐条更新。
+> 凡未在此列出的，仍按上文处理。
+
+## 已关闭项
+
+| 原编号 | 原结论 | 当前状态 | 证据 |
+| --- | --- | --- | --- |
+| **NEW-P0-1** 成果未提交、克隆即坏 | 阻断级 | **已关闭**：分 4 个提交入库（`abaf416`→`bbd2c0d`），干净 clone 内关键文件全部存在、工作树干净 | `git clone` + `Test-Path` 实测 |
+| **NEW-P0-2** 隐私触发器断言弱化为 `>=49` | 阻断级 | **已关闭**：恢复为精确 `58`（`EXPECTED_TENANT_TRIGGER_COUNT`），并新增前缀驱动的"非空壳"语义断言（SI-05f）。变异验证：把 58 改成 57 会真实报红 | `npm run test:arch001` 145 项；变异测试 |
+| **SI-09a 恒真断言** | 未发现（本轮审计新发现） | **已修复**：原断言拿集合与它自己比较（`baselineGap` 与 `current` 同源），`added` 恒为空。现改为用 `coreDataTables − json.tables` 现算缺口再比对 | 同上 |
+| **SI-09c 仅判非空** | 未发现 | **已修复**：三份数据集/表清单改为写死清单精确相等 | 同上 |
+| `tools.length >= 14` 宽松断言 | P2 | **已修复**：改为精确 `17`（`tests/agent001:844`），与同文件既有精确断言同口径 | `npm run test:agent:mcp` 10 项 |
+| **SC-10 独立日程导出** | 仍红、根因未定位 | **已关闭**：真因是**用例读错字段**（读 `result.files`，真实返回是 `{filename, zip, ...}`），产品侧 001F 的 17 列扩宽其实已生效。用例重写为解包真实 ZIP 后断言内容，并新增 SC-10b | `s10-standalone-schedule-export.test.ts` 2 项通过 |
+| F-FU-1 `docs/archive/` 未建 | P0 | **已关闭**：7 份历史阶段报告已移入 `docs/archive/`，并写明"不代表当前实现" | `docs/archive/` 实测存在 |
+| F-FU-8 6 篇架构文档未写 | P1 | **已关闭**：`CONTRIBUTING.md`、`DATABASE.md`、`RUNTIME.md`、`AI-SECURITY.md`、`AGENT-INTEGRATION.md`、`decisions/`（6 个 ADR）已写完 | 实测存在 |
+| `sync_tombstones` 描述错误 | 未发现 | **已修复**：该表**不存在**；真实机制是 `0031` 的 `sync_log_*_del` 触发器往 `sync_changelog` 写 `op='delete'`。`SYNC.md` §5 已改正 | 迁移原文 |
+| `src/core/shutdown.ts` 是死代码 | 未发现（本轮审计新发现） | **已修复**：此前**无任何生产引用**（仅被自己的测试引用），001C 报告中"统一停机"属虚报。现已接入 `src/server/index.ts`，让 Web CLI 首次获得信号驱动的优雅停机 | `index.ts:22` 引用 + typecheck |
+| 架构门禁从未进入 CI | 未发现 | **已修复**：`ci.yml` 新增 `check:architecture` 步骤。此前六条规则只在本地手工执行 | `.github/workflows/ci.yml` |
+| P0-04 Agent 勾选绕过状态机 | 未修复 | **已修复**（Agent 路径）；owner HTTP 路径本轮只加了**状态枚举校验**，完整转换规则因缺 UI E2E 未启用 | `p0-attempt-mcp.test.ts` 13 项 |
+| P0-05 同步 push 绕过领域校验 | 未修复 | **已修复**：新增 `sync/apply/assertSyncRow.ts` 行校验层 | `p0-sync-row-validation.test.ts` |
+| P0-06 MCP 不按 inputSchema 校验 | 未修复 | **已修复**：17 个工具 zod 化，`String()` 强转全部移除 | 同上 |
+
+## 仍未关闭
+
+| 编号 | 债务 | 说明 |
+| --- | --- | --- |
+| **SC-04b** | 同步丢 `plan_id` | 唯一剩余 pending 红名单项。需重建 `attempts` 去掉指向本地专属 `plan_versions` 的复合外键；实测 `DROP TABLE` 被 2 个视图（`workspace_knowledge_relations`、`workspace_node_topics`）+ 7 触发器 + 8 索引牵制，属独立高风险 schema 手术，登记 ARCH-001G |
+| F-FU-4 | FTS5 全量重建 + `catch {}` 吞异常 | 未修 |
+| F-FU-5 | Drizzle 只声明 22/60 表；`schedule_blocks` 少 11 列 | 未修（已量化） |
+| F-FU-2/F-FU-3 | tests/scripts 目录未重组；Hob 桥未收敛 | 未修 |
+| 上帝文件棘轮上调 | `main.ts 3990` / `syncEngineService 1516` 为**存量债务**（只降不升，已按债项而非静默放宽处理） | 需后续收缩 |
+| E-FU-1 | 视觉回归未自动化 | 未修（无浏览器运行时） |
+| 真实 Electron 启动 / `npm run verify` / 多设备真机 | 未验证 | 环境限制 |
+
+## 独立审查新增的发现（本轮审计产出，供后续跟踪）
+
+1. **`interrupted` 状态在 agent 新建的 `stateMachine.ts` 中缺失**（真实 5 态写成 4 态）——
+   已退回修复。教训：状态枚举必须以 `app.ts:88` 与 `practiceService` 的 zod 枚举为准。
+2. **`attempts.state` 有 4 处写入路径**，状态机此前只接 1 处（Agent）。
+   本轮补了 owner HTTP 的枚举校验；`experienceService.ts:1140` 与 `planService.ts:249` 仍直写，
+   需在 UI E2E 可验证后再纳入完整转换规则。
+3. **`app.ts#close()` 本身已具备完整有序停机与幂等**，因此 001C 的 `shutdown.ts`
+   属于"为已满足的需求新增抽象"；本轮改为接入真正缺停机的 Web CLI 路径，赋予其实际作用。
+4. **CI 从未执行架构门禁**，导致六条规则长期无强制力（本轮已补）。
