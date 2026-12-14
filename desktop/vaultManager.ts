@@ -930,13 +930,31 @@ function decideStaleLockReclaim(
     };
   }
 
+  /**
+   * ARCH-001C：**删除了「心跳静默即可回收」这条分支**。
+   *
+   * 旧实现在这里判断 `mainPid !== 自己 && !coreAlive && 心跳超 45s` → 回收。
+   * 但「心跳静默」根本不能证明写入者已停止：
+   *  `desktop/main.ts` 的停机维护会先停 Core（coreAlive=false），
+   *  然后在主进程里执行**完全同步**的备份/恢复（readSync/writeSync 循环），
+   *  事件循环被占满 → 10s 心跳定时器根本不执行 → 45s 后另一个实例判定「可回收」，
+   *  于是两个 Core 同时写同一个 SQLite。
+   *
+   * 现在：只要 `mainPid` 仍然存活，就一律不回收（fail-closed）。
+   * PID 复用导致「看起来还活着」时，代价是**阻断并提示用户**，
+   * 而不是冒双写入者的风险 —— 前者可恢复，后者会静默损坏数据。
+   * 「进程确实已退出」的情形仍由上面 `!mainAlive && !coreAlive` 分支自动回收。
+   */
   const hbMs = Date.parse(holder.heartbeatAt);
   const hbExpired = Number.isFinite(hbMs) && (nowMs - hbMs) >= LOCK_STALE_HEARTBEAT_MS;
   if (holder.mainPid !== process.pid && !coreAlive && hbExpired) {
     return {
-      reclaimable: true,
-      reason: `检测到本机失效锁（心跳已停止超过 ${Math.round((nowMs - hbMs) / 1000)} 秒），自动安全清理并重新加锁`,
-      expectedRaw: existing.raw,
+      reclaimable: false,
+      reason:
+        `该锁的主进程（PID ${String(holder.mainPid)}）在本机仍然存活，只是心跳已静默 `
+        + `${Math.round((nowMs - hbMs) / 1000)} 秒。心跳静默不能证明写入者已停止`
+        + '（例如对方正在执行同步 I/O 密集的停机维护），因此拒绝自动回收。'
+        + '请先退出那个拾念实例；若确认它是残留进程，可手动结束后再打开。',
     };
   }
 
@@ -1219,6 +1237,28 @@ export async function acquireVaultLock(
     return { ok: false, detail: `锁文件当前状态不可判定（${current.state}）` };
   };
 
+  /**
+   * ARCH-001C：运行期失锁必须**向上通报**，不能只写一条诊断字符串。
+   *
+   * 触发时机：初始化完成之后（`ownershipConfirmed` 为 true）复核失败。
+   * 取锁阶段的失败不走这里——那时应该直接抛错给调用方。
+   */
+  let ownershipConfirmed = false;
+  let ownershipLostNotified = false;
+  const ownershipLostListeners: Array<(detail: string) => void> = [];
+
+  const notifyOwnershipLost = (detail: string): void => {
+    if (ownershipLostNotified) return;
+    ownershipLostNotified = true;
+    for (const listener of ownershipLostListeners) {
+      try {
+        listener(detail);
+      } catch {
+        // 监听者自身的异常不得影响锁状态机
+      }
+    }
+  };
+
   const stopHeartbeat = (detail: string): void => {
     if (!heartbeatActive) return;
     heartbeatActive = false;
@@ -1227,6 +1267,7 @@ export async function acquireVaultLock(
       timer = null;
     }
     lastVaultDiagnostic = `vault.lock 心跳已停止：${detail}`;
+    if (ownershipConfirmed) notifyOwnershipLost(detail);
   };
 
   /** 心跳：**先复核所有权再写**（FIX-C02：心跳必须关联同一个锁所有者）。 */
@@ -1253,6 +1294,18 @@ export async function acquireVaultLock(
   const handle: VaultLockHandle = {
     lockOwnerId,
     lockFile: paths.lockFile,
+    onOwnershipLost(listener: (detail: string) => void): void {
+      if (typeof listener !== 'function') return;
+      ownershipLostListeners.push(listener);
+      // 已经发生过的丢失：立刻补发一次，避免监听者注册太晚而永远收不到。
+      if (ownershipLostNotified) {
+        try {
+          listener(lastVaultDiagnostic ?? 'ownership-lost');
+        } catch {
+          /* ignore */
+        }
+      }
+    },
     updateCoreBinding(binding: {
       readonly coreInstanceId: string | null;
       readonly corePid: number | null;
@@ -1342,6 +1395,9 @@ export async function acquireVaultLock(
   activeLockVaultIds.set(info.vaultId.toLowerCase(), registryKey);
   lastVaultDiagnostic = `已取得排他锁（lockOwnerId=${lockOwnerId.slice(0, 8)}…，generation=${String(generation)}，`
     + `心跳间隔 ${HEARTBEAT_INTERVAL_MS}ms）`;
+  // 取锁成功（含心跳已启动）之后才算「所有权已确认」——
+  // 此后任何复核失败都属于**运行期失锁**，必须向上通报。
+  ownershipConfirmed = true;
   return handle;
 }
 

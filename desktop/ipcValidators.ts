@@ -65,6 +65,17 @@ export const IPC_CHANNELS = {
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
 /**
+ * ARCH-001C：协议版本判定已抽到零依赖的 `desktop/ipc/protocolVersion.ts`，
+ * 这里只做**再导出**，保持既有 import 路径可用。
+ */
+export {
+  IPC_PROTOCOL_VERSION,
+  IPC_PROTOCOL_MIN_ACCEPTED,
+  checkIpcProtocolVersion,
+} from './ipc/protocolVersion.js';
+export type { IpcProtocolCheck, IpcProtocolCheckCode } from './ipc/protocolVersion.js';
+
+/**
  * 契约 §3.3 推事件通道（main → renderer）。**不是** invoke 通道：
  * 不进 `ALL_IPC_CHANNELS`，也不允许被 `preload` 用于 `invoke`。
  */

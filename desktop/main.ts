@@ -44,7 +44,6 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron';
 import type {
-  MenuItemConstructorOptions,
   MessageBoxOptions,
   MessageBoxReturnValue,
   NativeImage,
@@ -72,10 +71,25 @@ import {
   VAULT_SWITCH_REQUIRES_RESTART,
 } from './lifecycleGate.js';
 import { decideExitCode } from './stopReceipt.js';
+import {
+  actionsOnOwnershipLost,
+  isWritable,
+  nextState as nextSessionState,
+  shouldAcceptCoreMessage,
+  type SessionWriteState,
+} from './session/vaultSessionController.js';
+import {
+  classifyMaintenanceResult,
+  isSafeOutcome as isSafeMaintenanceOutcome,
+  mayEmitWorkspaceReady,
+  mayRestartAfterMaintenance,
+  type MaintenanceOutcome,
+} from './recovery/maintenanceOutcome.js';
+import { installApplicationMenu as installApplicationMenuImpl } from './window/applicationMenu.js';
 // DESKTOP-BOOT-003B FIX-02：Core 构建清单校验（产物 ↔ 源码候选一致性）。
 import { CORE_BUILD_MANIFEST_FILE, verifyCoreBuild } from './coreBuildManifest.js';
 import type { CoreLifecycleState } from './coreLifecycle.js';
-import { createIpcGuard, IPC_CHANNELS, IPC_EVENT_CHANNELS, IPC_INPUT_SCHEMAS, IpcRejection } from './ipcValidators.js';
+import { createIpcGuard, IPC_CHANNELS, IPC_EVENT_CHANNELS, IPC_INPUT_SCHEMAS, IPC_PROTOCOL_VERSION, IpcRejection } from './ipcValidators.js';
 import type {
   DesktopCoreExitStatus,
   DesktopCoreStopRecord,
@@ -584,6 +598,31 @@ function sanitizeUrlForLog(rawUrl: string): string {
  * 工作空间状态：代次 / 忙碌 / 错误 / 事件推送（契约 §3.4 / §3.5 / §3.6 / §3.7）
  * ========================================================================== */
 
+/**
+ * ARCH-001C：**唯一的会话写入资格**。
+ *
+ * 旧实现没有这个状态：运行期失去锁所有权时，`vaultManager` 只停心跳写诊断，
+ * 主进程仍然认为一切正常 —— Core 继续在别人的锁下写，IPC 继续放行写入。
+ *
+ * 现在所有「能不能写」的判定都必须问它（`isWritable`）。
+ */
+let sessionWriteState: SessionWriteState = 'suspended';
+
+/** 迁移会话状态；非法迁移只记日志、不静默修正（便于追溯「这条写入为什么被放行」）。 */
+function setSessionWriteState(
+  event: Parameters<typeof nextSessionState>[1],
+  reason: string,
+): void {
+  const next = nextSessionState(sessionWriteState, event);
+  if (next === null) {
+    logLine('warn', `会话状态迁移被拒绝：${sessionWriteState} --${event.type}--> (${reason})`);
+    return;
+  }
+  const previous = sessionWriteState;
+  sessionWriteState = next;
+  if (previous !== next) logLine('info', `会话写入资格：${previous} → ${next}（${reason}）`);
+}
+
 /** 递增 Vault 生命周期代次：这是切换/重开的**第一步**，此后旧代次请求全部 `ipc_generation_stale`。 */
 function bumpVaultGeneration(reason: string): number {
   vaultGeneration += 1;
@@ -727,6 +766,77 @@ function setWorkspaceError(error: DesktopErrorState): void {
 function clearWorkspaceError(): void {
   workspaceError = null;
   workspaceRejection = null;
+}
+
+/** 运行期失锁的故障错误状态（单一来源，供 handler 与 DesktopState 复用）。 */
+function ownershipLostError(detail: string): DesktopErrorState {
+  return {
+    code: 'vault_ownership_lost',
+    message:
+      '本机已失去对该工作空间的排他锁（锁被其他实例接管或被外部删除）。'
+      + '为防止两个进程同时写入造成数据损坏，已立即停止本地核心并**封禁一切写入**。',
+    recoveryPath: '请关闭其他拾念实例（或确认没有残留进程）后，在「工作空间」页重新打开该目录。',
+    detail: [
+      `触发原因：${detail}`,
+      '已执行：停止本地核心 → 封禁业务写入 → 记录故障态。',
+      '未执行（刻意）：**没有**删除任何 vault.lock —— 该锁现在属于其他所有者。',
+      '注意：本会话不会自动恢复；必须重新打开工作空间以获得新的写入授权。',
+    ],
+  };
+}
+
+/**
+ * ARCH-001C：运行期失锁的统一处理入口。
+ *
+ * 三件事必须**同时**发生（见 `actionsOnOwnershipLost()` 的契约）：
+ *   1. `stop-core`    —— 旧代次 Core 绝不允许继续写；
+ *   2. `seal-writes`  —— 封禁一切写 IPC 与新 Core 启动；
+ *   3. `mark-fault`   —— 记为故障态，**不自动恢复**。
+ *
+ * 刻意不做：不删除锁文件（它属于别人）、不重启 Core、不发 `workspace:ready`。
+ */
+async function handleOwnershipLost(detail: string, generation: number): Promise<void> {
+  // 迟到的旧代次通知直接丢弃：当前会话已经换了一代，与新会话无关。
+  const acceptance = shouldAcceptCoreMessage({
+    messageGeneration: generation,
+    currentGeneration: vaultGeneration,
+    state: sessionWriteState,
+  });
+  if (!acceptance.accept) {
+    logLine('warn', `忽略旧代次的失锁通知（gen=${generation}，当前=${vaultGeneration}，${acceptance.reason}）`);
+    return;
+  }
+  if (sessionWriteState === 'sealed-ownership-lost') return; // 幂等
+
+  logLine('error', `检测到运行期失去 Vault 锁所有权：${detail}（gen=${generation}）`);
+  for (const action of actionsOnOwnershipLost()) {
+    if (action === 'seal-writes') {
+      setSessionWriteState({ type: 'ownership-lost', detail }, 'ownership-lost');
+      vaultBusy = true; // 复用既有 busy 闸门：除 allowedWhileBusy 通道外全部拒绝
+    } else if (action === 'mark-fault') {
+      setCoreLastError('vault_ownership_lost', '已失去工作空间排他锁，本地核心已停止且写入已封禁。');
+      setWorkspaceError(ownershipLostError(detail));
+    } else if (action === 'stop-core') {
+      // 立即停 Core；即使停机本身失败也**不**回滚封禁（fail-closed）。
+      const handle = core;
+      if (handle !== null) {
+        try {
+          setCoreLifecycle('stopping');
+          const stopResult = await handle.stop(`ownership-lost:${generation}`);
+          recordCoreStop(stopResult, 'ownership-lost');
+          lastCoreLifecycle = stopOutcomeState(stopResult.confirmed);
+        } catch (error: unknown) {
+          logLine('error', `失锁后停止核心异常：${error instanceof Error ? error.message : String(error)}`);
+          lastCoreLifecycle = 'error';
+        } finally {
+          core = null;
+          corePort = null;
+          desktopToken = null;
+        }
+      }
+    }
+  }
+  installApplicationMenu();
 }
 
 /**
@@ -985,6 +1095,19 @@ async function activateResolvedVault(info: VaultInfo, generation: number): Promi
     generation,
     heartbeatAt: new Date().toISOString(),
   };
+
+  /**
+   * ARCH-001C：把「运行期失锁」接到停机 + 封写流程。
+   *
+   * 绑定到**本次取到的锁句柄**与**本次代次**：句柄一旦被替换（切换工作空间），
+   * 旧句柄的事件会被 `shouldAcceptCoreMessage` 的代次检查判为陈旧并丢弃。
+   */
+  lock.onOwnershipLost((detail: string) => {
+    void handleOwnershipLost(detail, generation).catch((error: unknown) => {
+      logLine('error', `失锁处理链路异常：${error instanceof Error ? error.message : String(error)}`);
+    });
+  });
+  setSessionWriteState({ type: 'suspend', reason: 'activating' }, `激活工作空间 gen=${generation}`);
 
   let masterKey: Buffer;
   try {
@@ -1399,6 +1522,18 @@ async function startCore(): Promise<number> {
 async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
   // DESKTOP-BOOT-003D FIX-01：退出过程中禁止再 fork 新的写入者。
   assertNotExiting('Core 启动');
+  /**
+   * ARCH-001C：失锁之后**永远**不允许再起 Core。
+   *
+   * 这里必须独立于 `recheckLockOwnership`：后者读的是磁盘锁文件，
+   * 而「我们已经知道自己丢了锁」是更强的、不可被文件名欺骗的事实。
+   */
+  if (!isWritable(sessionWriteState) && sessionWriteState === 'sealed-ownership-lost') {
+    throw new Error(
+      'vault_ownership_lost_sealed：本会话已失去工作空间排他锁，禁止启动新的 Core 写入者；'
+      + '请重新打开工作空间以获得新的写入授权。',
+    );
+  }
   assertNoInheritedProductionEnv();
   const active = vaultSession;
   if (active === null) {
@@ -2391,131 +2526,27 @@ async function resolveChosenWorkspaceTarget(chosen: string): Promise<{ path: str
 
 /** 安装最小原生菜单：应用 / 工作空间 / 帮助（动作全部复用既有能力）。 */
 function installApplicationMenu(): void {
-  if (shuttingDown) return;
-  const recent = recentVaultEntries();
-  const recentItems: MenuItemConstructorOptions[] = recent.length === 0
-    ? [{ label: '（暂无最近工作空间）', enabled: false }]
-    : recent.map((entry) => ({
-        label: `${entry.label ?? path.basename(entry.vaultPath)}${entry.pathExists ? '' : '（路径已不可用）'}`,
-        enabled: entry.pathExists && !vaultBusy,
-        click: () => {
-          void menuOpenWorkspace(entry.vaultPath, 'open');
-        },
-      }));
-
-  const active = vaultSession;
-  const installRoot = runtimePaths?.installRoot ?? null;
-  const workspaceSubmenu: MenuItemConstructorOptions[] = [
-    {
-      label: '打开数据文件夹',
-      enabled: active !== null,
-      click: () => {
-        if (active !== null) void openLocalDirectory(active.info.vaultPath, '数据文件夹');
-      },
+  // ARCH-001C：菜单构建已抽到 desktop/window/applicationMenu.ts（纯模板 + deps 注入）。
+  installApplicationMenuImpl({
+    shuttingDown,
+    vaultBusy,
+    vaultSession,
+    runtimePaths,
+    recentVaultEntries,
+    menuOpenWorkspace,
+    openLocalDirectory,
+    showLogLocation,
+    promptVaultDirectory,
+    resolveChosenWorkspaceTarget,
+    runOfflineBackupFromMenu,
+    showOfflineNotice,
+    toggleQuickCaptureWindow,
+    showAboutDialog,
+    logLine,
+    markExplicitQuit: () => {
+      explicitQuitRequested = true;
     },
-    ...(installRoot === null
-      ? []
-      : [{
-          label: '打开程序安装文件夹',
-          click: () => {
-            void openLocalDirectory(installRoot, '程序安装文件夹');
-          },
-        }]),
-    { type: 'separator' },
-    {
-      label: '切换或新建数据目录…',
-      accelerator: 'CmdOrCtrl+O',
-      click: () => {
-        void (async (): Promise<void> => {
-          if (vaultBusy) {
-            logLine('warn', '菜单操作被忽略：工作空间正在切换。');
-            return;
-          }
-          const chosen = await promptVaultDirectory();
-          if (chosen === null) return;
-          const target = await resolveChosenWorkspaceTarget(chosen);
-          if (target !== null) await menuOpenWorkspace(target.path, target.mode);
-        })();
-      },
-    },
-    {
-      label: '重新加载当前数据目录',
-      enabled: active !== null && !vaultBusy,
-      click: () => {
-        if (active !== null) void menuOpenWorkspace(active.info.vaultPath, 'open');
-      },
-    },
-    { type: 'separator' },
-    { label: '最近数据目录', submenu: recentItems },
-    { type: 'separator' },
-    {
-      label: '运行停机离线备份…',
-      enabled: active !== null && !vaultBusy,
-      click: () => {
-        void runOfflineBackupFromMenu();
-      },
-    },
-  ];
-
-  const template: MenuItemConstructorOptions[] = [
-    {
-      label: '应用',
-      submenu: [
-        {
-          label: '速记浮窗（随手记念头/存链接）',
-          accelerator: 'Alt+Shift+N',
-          click: () => {
-            toggleQuickCaptureWindow(true);
-          },
-        },
-        { type: 'separator' },
-        {
-          label: '关于拾念 SHINIAN',
-          click: () => {
-            void showAboutDialog();
-          },
-        },
-        { type: 'separator' },
-        {
-          label: '退出拾念',
-          accelerator: 'CmdOrCtrl+Q',
-          click: () => {
-            explicitQuitRequested = true;
-            app.quit();
-          },
-        },
-      ],
-    },
-    {
-      label: '工作空间',
-      submenu: workspaceSubmenu,
-    },
-    {
-      label: '帮助',
-      submenu: [
-        {
-          label: '离线与隐私说明',
-          click: () => {
-            void showOfflineNotice();
-          },
-        },
-        {
-          label: '日志位置',
-          click: () => {
-            void showLogLocation();
-          },
-        },
-      ],
-    },
-  ];
-
-  try {
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-  } catch (error: unknown) {
-    // 菜单安装失败不得影响主流程：按 Windows 默认行为降级为「无应用菜单」，并留下可诊断日志。
-    const detail = error instanceof Error ? error.message : 'unknown';
-    logLine('warn', `安装原生菜单失败（不影响启动）：${detail}`);
-  }
+  });
 }
 
 /* ==========================================================================
@@ -2619,7 +2650,14 @@ interface RecoveryKeyImportResult {
  */
 async function withStoppedCoreForMaintenance<T>(
   reason: string,
-  options: { readonly forceReloadAfter?: boolean },
+  options: {
+    readonly forceReloadAfter?: boolean;
+    /**
+     * 本次维护是否**动过数据库内容**（备份为 false，恢复为 true）。
+     * 用于把任务结果归一成四态：未写入的失败是安全失败，写入后的失败才可能不可回滚。
+     */
+    readonly wroteData?: boolean;
+  },
   task: (active: ActiveVaultSession, stopReceipt: OfflineBackupStopReceiptSummary | null) => Promise<T> | T,
 ): Promise<T> {
   return await runWorkspaceExclusive(reason, async () => {
@@ -2634,6 +2672,14 @@ async function withStoppedCoreForMaintenance<T>(
 
     const previousPort = corePort;
     let stopReceiptSummary: OfflineBackupStopReceiptSummary | null = null;
+    /**
+     * ARCH-001C：维护结果必须是**四态之一**，不能只有「成功 / 抛错」。
+     * 初值 `no-write` 表示「还没动手」——任何在动手前抛错的路径都天然安全。
+     */
+    let outcome: MaintenanceOutcome = {
+      kind: 'no-write',
+      detail: '维护任务尚未开始写入，进程状态未被改动。',
+    };
     vaultBusy = true;
     installApplicationMenu();
 
@@ -2662,26 +2708,84 @@ async function withStoppedCoreForMaintenance<T>(
         desktopToken = null;
         setCoreLifecycle('stopped');
       }
-
-      return await task(active, stopReceiptSummary);
+      const result = await task(active, stopReceiptSummary);
+      // 任务正常返回即视为「已提交」；`ok === false` 时降级为 incomplete（绝不乐观）。
+      outcome = classifyMaintenanceResult({
+        threw: false,
+        wroteData: options.wroteData === true,
+        code: (result as { code?: string } | null)?.code ?? 'ok',
+        verified: (result as { ok?: boolean } | null)?.ok !== false,
+        detail: '维护任务返回成功。',
+        safetyBackupPath: (result as { bundlePath?: string } | null)?.bundlePath ?? null,
+      });
+      return result;
     } finally {
       let nextPort: number | null = null;
-      if (!exitLatch && vaultSession !== null && core === null) {
+      /**
+       * 旧实现：`!exitLatch && vaultSession !== null && core === null` → 重启 Core。
+       * 该条件**完全不看维护是否成功**，于是「恢复失败 → 重启 Core →
+       * 前端收到 workspace:ready → 用户在半个错误数据库上继续写」。
+       *
+       * 现在由纯函数 `mayRestartAfterMaintenance` 判定（单测 C04/C07 覆盖）。
+       */
+      const restart = mayRestartAfterMaintenance({
+        outcome,
+        sessionState: sessionWriteState,
+        exitLatch,
+        vaultSessionPresent: vaultSession !== null,
+        coreIsNull: core === null,
+      });
+      if (restart.allowed) {
         try {
           resetCoreErrorState();
           nextPort = await startCore();
           coreReadyAt = new Date().toISOString();
           clearCoreLastError();
           setCoreLifecycle('ready');
+          setSessionWriteState({ type: 'activate' }, '维护后重启 Core 成功');
           if (mainWindow !== null && !mainWindow.isDestroyed()) {
             bindDesktopTokenToWebContents(mainWindow);
           }
-          emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: vaultSession.info });
+          // 要求 6：只有「安全结果 + 可写 + Core 真就绪」才允许宣布 ready。
+          if (vaultSession !== null && mayEmitWorkspaceReady({
+            outcome,
+            sessionState: sessionWriteState,
+            coreReady: true,
+          })) {
+            emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: vaultSession.info });
+          } else {
+            logLine('warn', '维护后未发送 workspace:ready（结果或会话状态不满足发布条件）。');
+          }
         } catch (restartError: unknown) {
           const detail = restartError instanceof Error ? restartError.message : String(restartError);
           logLine('error', `停机维护（${reason}）后重启 Core 失败：${detail}`);
           setCoreLastError('core_ready_failed', `停机维护后未能重新启动本地核心：${detail}`);
+          lastCoreLifecycle = 'error';
         }
+      } else if (!isSafeMaintenanceOutcome(outcome)) {
+        /**
+         * 恢复未完成（incomplete）：逐条执行五项后果 ——
+         * 阻断写入 / 保存故障态 / 保留安全备份 / 抑制 ready / 提供受控恢复入口。
+         * **刻意不做**：不重启 Core、不发 workspace:ready。
+         */
+        const unsafe = outcome as Extract<MaintenanceOutcome, { kind: 'incomplete' }>;
+        setSessionWriteState({ type: 'suspend', reason: 'maintenance-incomplete' }, '维护未完成，封禁写入');
+        setCoreLastError('recovery_incomplete', unsafe.recoveryHint);
+        setWorkspaceError({
+          code: 'recovery_incomplete',
+          message: '上一次恢复未完成，已阻断业务写入。为避免在未完成恢复的数据库上继续写入，本地核心保持停止状态。',
+          recoveryPath: unsafe.recoveryHint,
+          detail: [
+            `结果：${unsafe.detail}`,
+            unsafe.safetyBackupPath === null
+              ? '恢复前安全备份：未知（请立即查看日志并联系支持）'
+              : `恢复前安全备份已保留：${unsafe.safetyBackupPath}`,
+            '本次**没有**重启本地核心，也没有发送 workspace:ready。',
+          ],
+        });
+        logLine('error', `维护结果不安全（${unsafe.kind}，reason=${reason}）：${unsafe.detail}`);
+      } else {
+        logLine('warn', `维护后未重启核心：${restart.reason}`);
       }
       vaultBusy = false;
       installApplicationMenu();
@@ -2813,9 +2917,10 @@ async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRe
   const safeBundlePath = assertBundleInsideActiveBackupsDir(bundlePath, current.paths.backupsDir);
 
   let succeeded = false;
-  const outcome = await withStoppedCoreForMaintenance(
-    'offline-restore',
-    { forceReloadAfter: true },
+    const outcome = await withStoppedCoreForMaintenance(
+      'offline-restore',
+      // 恢复**会改动数据库内容**：失败时可能处于不可自动回滚的状态。
+      { forceReloadAfter: true, wroteData: true },
     (active, stopReceipt) => {
       const res = restoreOfflineBackup({
         bundlePath: safeBundlePath,
@@ -3093,6 +3198,8 @@ function registerIpcHandlers(): void {
       runtimeMode: 'desktop';
       offlineOnly: boolean;
       vaultId: string | null;
+      ipcProtocolVersion: number;
+      sessionWriteState: string;
     } => ({
       appVersion: app.getVersion(),
       electronVersion: process.versions.electron ?? 'unknown',
@@ -3100,6 +3207,9 @@ function registerIpcHandlers(): void {
       runtimeMode: 'desktop',
       offlineOnly: DESKTOP_OFFLINE_ONLY,
       vaultId: vaultSession?.info.vaultId ?? null,
+      // ARCH-001C：让 preload/渲染层能自检协议版本与写入资格，不必靠猜。
+      ipcProtocolVersion: IPC_PROTOCOL_VERSION,
+      sessionWriteState,
     }),
   );
 
@@ -3289,6 +3399,7 @@ async function switchVaultToPath(nextVaultPath: string, options: SwitchVaultOpti
     const generation = bumpVaultGeneration(`切换工作空间(${mode})`);
     vaultBusy = true;
     workspaceInitState = 'opening';
+    setSessionWriteState({ type: 'suspend', reason: 'vault-switch' }, `切换工作空间(${mode})`);
     clearWorkspaceError();
     resetCoreErrorState();
     resetStopRecords();
@@ -3312,6 +3423,7 @@ async function switchVaultToPath(nextVaultPath: string, options: SwitchVaultOpti
       setCoreLifecycle('ready');
       registerIpcHandlers();
       workspaceInitState = 'ready';
+      setSessionWriteState({ type: 'activate' }, `切换工作空间完成 gen=${generation}`);
 
       if (mainWindow === null || mainWindow.isDestroyed()) {
         createMainWindow(port);
@@ -3527,7 +3639,18 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
     }
 
     // ④ 释放锁的三重前置：可信退出 + 会话与句柄 owner 一致 + 磁盘上仍是我们持有。
+    /**
+     * ARCH-001C：释放锁的第四重前置 —— **数据库必须已干净关闭**。
+     *
+     * 旧实现缺这一项：`coreRunner` 第 2/3 层 `proc.kill()` 成功后返回的
+     * `evidence` 仍是 `'exit-event'`，于是「子进程被强杀、WAL 未 checkpoint、
+     * 停机回执为 null」也被判为「已确认停机」，锁被释放，
+     * 下一个写入者直接落在未 checkpoint 的库上，且备份会被 `backup_unclean_wal` 拒绝。
+     *
+     * `cleanShutdown` = 可信退出 + 回执 graceful + `dbClose === 'ok'`（见 stopReceipt.ts）。
+     */
     const lockSafeToRelease = stopConfirmed
+      && cleanShutdown
       && (stopEvidence === 'exit-event' || stopEvidence === 'no-child-handle' || stopEvidence === 'already-stopped')
       && (boundSession === null || (boundSession.lock.lockOwnerId === boundSession.lockOwnerId
         && recheckLockOwnership(boundSession.lock)));
