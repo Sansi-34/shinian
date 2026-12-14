@@ -5,6 +5,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
+import {
+  classifyMemoryError,
+  fromDateInputValue,
+  hasBrokenSource,
+  isTerminalMemoryStatus,
+  memoryHeadline,
+  toDateInputValue,
+} from '../features/memory/memoryViewModel';
 import type {
   AiSettings,
   MemoryCandidateConflict,
@@ -48,6 +56,7 @@ type SourceOption = {
   href: string | null;
 };
 
+/** 来源探测状态（与 `features/memory/memoryViewModel` 的 SourceLookupState 结构一致）。 */
 type SourceLookupState =
   | { status: 'loading' }
   | { status: 'ok'; title: string; href: string | null }
@@ -56,23 +65,14 @@ type SourceLookupState =
 
 const PAGE_LIMIT = 100;
 
-function memoryHeadline(memory: PersonalMemory): string {
-  if (memory.title?.trim()) return memory.title.trim();
-  const first = memory.content.trim().split(/[\n。！？]/)[0]?.trim() || memory.content.trim();
-  return first.length > 48 ? `${first.slice(0, 48)}…` : first;
-}
-
-function toDateInputValue(ts: number | null): string {
-  if (!ts || !Number.isFinite(ts)) return '';
-  return new Date(ts).toISOString().slice(0, 10);
-}
-
-function fromDateInputValue(raw: string): number | null {
-  if (!raw.trim()) return null;
-  const ms = new Date(`${raw.trim()}T23:59:59`).getTime();
-  return Number.isFinite(ms) && ms > 0 ? ms : null;
-}
-
+/**
+ * ARCH-001E：以下纯逻辑已抽到 `features/memory/memoryViewModel`（可独立单测）：
+ *  - memoryHeadline / toDateInputValue / fromDateInputValue
+ *  - hasBrokenSource（来源失效判定）
+ *  - isTerminalMemoryStatus（终态判定）
+ *  - classifyMemoryError（错误归类，替代本地的 parseApiError）
+ * 兼容适配：保留本地 `parseApiError` 名称与返回形状，内部委托给 classifyMemoryError。
+ */
 function parseApiError(
   e: unknown,
   fallback: string
@@ -84,70 +84,16 @@ function parseApiError(
   isAuthError: boolean;
 } {
   if (e instanceof ApiError) {
-    const code = String(e.body?.error ?? '');
-    if (e.status === 401) {
-      return {
-        code: 'unauthenticated',
-        message: memoryErrorText('unauthenticated'),
-        isConflict: false,
-        isUnavailable: false,
-        isAuthError: true,
-      };
-    }
-    if (e.status === 403) {
-      return {
-        code: 'forbidden',
-        message: memoryErrorText('forbidden'),
-        isConflict: false,
-        isUnavailable: false,
-        isAuthError: true,
-      };
-    }
-    if (e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504) {
-      return {
-        code: code || 'service_unavailable',
-        message: e.body?.message || memoryErrorText('service_unavailable'),
-        isConflict: false,
-        isUnavailable: true,
-        isAuthError: false,
-      };
-    }
-    const msg = e.body?.message || memoryErrorText(code, fallback);
-    return {
-      code,
-      message: msg,
-      isConflict: e.status === 409 && code === 'revision_conflict',
-      isUnavailable: false,
-      isAuthError: code === 'authorization_revoked' || code === 'outbound_memory_denied',
-    };
+    return classifyMemoryError(
+      { kind: 'api', status: e.status, code: String(e.body?.error ?? ''), message: e.body?.message || undefined },
+      fallback,
+      memoryErrorText
+    );
   }
   if (e instanceof TypeError) {
-    return {
-      code: 'service_unavailable',
-      message: '无法连接本地后端服务，请确认服务正在运行后重试。',
-      isConflict: false,
-      isUnavailable: true,
-      isAuthError: false,
-    };
+    return classifyMemoryError({ kind: 'type' }, fallback, memoryErrorText);
   }
-  return { code: '', message: fallback, isConflict: false, isUnavailable: false, isAuthError: false };
-}
-
-/** 检测一条记忆是否有任一来源已被服务端标为 missing 或前端探测已删除 */
-function hasBrokenSource(
-  memory: PersonalMemory,
-  sourceMeta: Record<string, SourceLookupState>
-): boolean {
-  if ((memory.sources ?? []).some((s) => s.status === 'missing')) return true;
-  if (sourceMeta[memory.sourceRef]?.status === 'deleted') return true;
-  return (memory.sources ?? []).some(
-    (s) => sourceMeta[`${s.sourceEntityType}:${s.sourceEntityId}`]?.status === 'deleted'
-  );
-}
-
-/** 终态记忆按 memoryLifecycle.ts 规则不可原地编辑或恢复启用 */
-function isTerminalMemoryStatus(status: PersonalMemory['status']): boolean {
-  return status === 'superseded' || status === 'expired';
+  return classifyMemoryError({ kind: 'unknown' }, fallback, memoryErrorText);
 }
 
 export default function MemoriesV2Page() {

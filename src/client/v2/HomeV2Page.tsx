@@ -79,7 +79,6 @@ import {
   cancelPersistedTurn,
   deleteVaultConversation,
   getVaultConversationSnapshot,
-  hydrateVaultConversations,
   loadOlderConversationMessages,
   refreshConversationList,
   renameVaultConversation,
@@ -88,8 +87,6 @@ import {
   selectVaultConversation,
   sendPersistedTurn,
   startNewBlankConversation,
-  subscribeVaultConversations,
-  type VaultConversationSnapshot,
 } from './home/conversationStore';
 import Pill, { type StatusKind } from './ui/Pill';
 import MacSelect from './ui/MacSelect';
@@ -111,6 +108,12 @@ import SaveDiscussionOutcomeModal, {
 } from './resource/SaveDiscussionOutcomeModal';
 import ExploreReportView from './explore/ExploreReportView';
 import { computeFreeSlotCandidates } from './schedule/scheduleCoordination';
+import { useConversationTurns } from '../features/home/state/useConversationTurns';
+import {
+  PLAN_BUSY_ACTION,
+  needsPreSave,
+  runPlanTurnCommand,
+} from '../features/home/commands/planDraftCommands';
 import CompanionTurnView, { type CompanionTurn } from './companion/CompanionTurnView';
 import {
   SessionReauthBanner,
@@ -580,39 +583,30 @@ export default function HomeV2Page() {
     Boolean(!searchParams.get('q') && initialDraftText.trim())
   );
   const [submitting, setSubmitting] = useState(false);
-  // CONVERSATION-001：统一对话持久化状态来自脱离 React 组件生命周期的 conversationStore（以 SQLite 为唯一可信源）
-  const [convSnap, setConvSnap] = useState<VaultConversationSnapshot>(() =>
-    getVaultConversationSnapshot(vaultId)
-  );
-  const [extraTurns, setExtraTurns] = useState<Exclude<ChatTurn, CompanionTurn>[]>([]);
+  /**
+   * ARCH-001E：会话轮次状态已抽到 `features/home/state/useConversationTurns`。
+   *
+   * 该 hook 修掉两个缺陷：
+   *  1. `replaceVaultTurns` 原本写在 `setExtraTurns` 的更新器**内部**（更新器不纯，
+   *     StrictMode 下会双写外部 store）；
+   *  2. 更新器使用的快照是渲染期捕获的旧值，可能在 store 已更新后把新消息覆盖掉。
+   *
+   * 对外签名保持完全一致：`convSnap` / `turns` / `setTurns(prev => ...)` 用法不变。
+   */
+  const urlConversationId = (searchParams.get('conversationId') || '').trim() || null;
+  const {
+    convSnap,
+    turns,
+    setTurns,
+    clearExtraTurns,
+  } = useConversationTurns<ChatTurn>({
+    vaultId,
+    requestedConversationId: urlConversationId,
+  });
   const [convSearchInput, setConvSearchInput] = useState('');
   const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
   const [renamingTitle, setRenamingTitle] = useState('');
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
-
-  const turns = useMemo<ChatTurn[]>(
-    () => [...convSnap.turns, ...extraTurns],
-    [convSnap.turns, extraTurns]
-  );
-
-  // 兼容现有所有局部 setTurns 调用：companion 轮次自动同步到模块级 conversationStore（切页不丢规划草案等状态）
-  const setTurns = useCallback(
-    (nextOrUpdater: ChatTurn[] | ((prev: ChatTurn[]) => ChatTurn[])) => {
-      const currentSnap = getVaultConversationSnapshot(vaultId);
-      setExtraTurns((prevExtra) => {
-        const prevAll: ChatTurn[] = [...currentSnap.turns, ...prevExtra];
-        const nextAll =
-          typeof nextOrUpdater === 'function' ? nextOrUpdater(prevAll) : nextOrUpdater;
-        const nextCompanions = nextAll.filter((t): t is CompanionTurn => t.kind === 'companion');
-        const nextOthers = nextAll.filter(
-          (t): t is Exclude<ChatTurn, CompanionTurn> => t.kind !== 'companion'
-        );
-        replaceVaultTurns(vaultId, () => nextCompanions);
-        return nextOthers;
-      });
-    },
-    [vaultId]
-  );
 
   const [activeAskId, setActiveAskId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -680,17 +674,7 @@ export default function HomeV2Page() {
 
   // CONVERSATION-001：订阅模块级持久化会话 Store 并从服务端 SQLite 恢复当前 Vault 活跃会话
   // 组件卸载时仅退订 UI 通知，绝不中止在途模型生成任务，也不再把 sessionStorage 当作聊天记录存储。
-  const urlConversationId = (searchParams.get('conversationId') || '').trim() || null;
-  useEffect(() => {
-    setConvSnap(getVaultConversationSnapshot(vaultId));
-    const unsubscribe = subscribeVaultConversations(vaultId, () => {
-      setConvSnap(getVaultConversationSnapshot(vaultId));
-    });
-    void hydrateVaultConversations(vaultId, {
-      requestedConversationId: urlConversationId,
-    });
-    return unsubscribe;
-  }, [vaultId, urlConversationId]);
+  // ARCH-001E：订阅与 hydrate 已迁入 `useConversationTurns`（含相同参数与相同时机）。
 
   // 会话列表搜索（防抖调用后端 GET /api/conversations?q=...，同时检索标题与消息正文）
   useEffect(() => {
@@ -1176,7 +1160,7 @@ export default function HomeV2Page() {
     assistAbortRef.current?.abort();
     assistAbortRef.current = null;
     setSubmitting(false);
-    setExtraTurns([]);
+    clearExtraTurns();
     setExplicitIntent(null);
     setActiveAskId(null);
     setInput('');
@@ -3398,77 +3382,48 @@ export default function HomeV2Page() {
     }
   }
 
+  /**
+   * ARCH-001E：四个计划草案命令已收敛到 `runPlanTurnCommand`（features/home/commands）。
+   *
+   * 重复的六步（标记忙碌 → 调 API → 合入结果 → 刷新侧栏 → 翻译错误码 → 标记冲突）
+   * 只有一份实现，因此新命令不会漏掉错误翻译或冲突标记。
+   * 各命令的 busyAction、成功文案、是否刷新侧栏均按原值传入，行为逐字保持一致。
+   */
+  const planCommandContext = {
+    setTurns,
+    refreshSidebar: loadSidebar,
+    planErrorText: workspacePlanErrorText,
+    genericErrorText: (error: unknown, fallback: string) => errText(error, fallback),
+    extractError: (error: unknown) => {
+      const code = error instanceof ApiError ? String(error.body?.error ?? '') : '';
+      const message = error instanceof ApiError ? String(error.body?.message ?? '') : '';
+      return { code, message };
+    },
+  };
+
   async function reloadPlanTurnDraft(turnId: string, draftId: string) {
-    setTurns((prev) =>
-      prev.map((t) =>
-        t.id === turnId && t.kind === 'plan' ? { ...t, busy: true, busyAction: 'save', error: null } : t
-      )
-    );
-    try {
-      const res = await api.getPlanDraft(draftId);
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                draft: res.draft,
-                conflictReloadAvailable: false,
-                decisionNote: `已载入服务端最新草案（v${res.draft.revision}）。`,
-              }
-            : t
-        )
-      );
-    } catch (e) {
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? { ...t, busy: false, busyAction: null, error: errText(e, '拉取最新草案失败。') }
-            : t
-        )
-      );
-    }
+    await runPlanTurnCommand(planCommandContext, {
+      turnId,
+      busyAction: PLAN_BUSY_ACTION.reload,
+      // 原有行为：进入忙碌态时**不**清「载入最新」提示（避免按钮闪一下）。
+      resetConflictOnEntry: false,
+      run: () => api.getPlanDraft(draftId),
+      apply: (res) => ({
+        draft: res.draft,
+        conflictReloadAvailable: false,
+        decisionNote: `已载入服务端最新草案（v${res.draft.revision}）。`,
+      }),
+    });
   }
 
   async function savePlanTurnDraft(turnId: string, draft: PlanDraft, content: PlanContent) {
-    setTurns((prev) =>
-      prev.map((t) =>
-        t.id === turnId && t.kind === 'plan'
-          ? { ...t, busy: true, busyAction: 'save', error: null, conflictReloadAvailable: false }
-          : t
-      )
-    );
-    try {
-      const res = await api.editPlanDraft(draft.id, { content, revision: draft.revision });
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? { ...t, busy: false, busyAction: null, draft: res.draft, decisionNote: '已保存草案修改。' }
-            : t
-        )
-      );
-      void loadSidebar();
-    } catch (e) {
-      const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      const msg =
-        e instanceof ApiError
-          ? workspacePlanErrorText(code, e.body?.message || '保存草案失败。')
-          : errText(e, '网络异常，本地编辑仍已保留，请重试。');
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                error: msg,
-                conflictReloadAvailable: code === 'revision_conflict',
-              }
-            : t
-        )
-      );
-    }
+    await runPlanTurnCommand(planCommandContext, {
+      turnId,
+      busyAction: PLAN_BUSY_ACTION.save,
+      run: () => api.editPlanDraft(draft.id, { content, revision: draft.revision }),
+      apply: (res) => ({ draft: res.draft, decisionNote: '已保存草案修改。' }),
+      fallbackErrorText: '保存草案失败。',
+    });
   }
 
   async function deferPlanTurnDraft(
@@ -3477,106 +3432,43 @@ export default function HomeV2Page() {
     content: PlanContent,
     dirty: boolean
   ) {
-    setTurns((prev) =>
-      prev.map((t) =>
-        t.id === turnId && t.kind === 'plan'
-          ? { ...t, busy: true, busyAction: 'defer', error: null, conflictReloadAvailable: false }
-          : t
-      )
-    );
-    try {
-      let current = draft;
-      if (dirty) {
-        const edited = await api.editPlanDraft(current.id, { content, revision: current.revision });
-        current = edited.draft;
-      }
-      const res = await api.deferPlanDraft(current.id, {
-        revision: current.revision,
-        operationId: newOperationId(),
-      });
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                draft: res.draft,
-                decisionNote: '草案已暂存，7 天内可在「规划」页继续编辑或确认。',
-              }
-            : t
-        )
-      );
-      void loadSidebar();
-    } catch (e) {
-      const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      const msg =
-        e instanceof ApiError
-          ? workspacePlanErrorText(code, e.body?.message || '暂存草案失败。')
-          : errText(e, '网络异常，暂存失败，请重试。');
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                error: msg,
-                conflictReloadAvailable: code === 'revision_conflict',
-              }
-            : t
-        )
-      );
-    }
+    await runPlanTurnCommand(planCommandContext, {
+      turnId,
+      busyAction: PLAN_BUSY_ACTION.defer,
+      run: async () => {
+        // 原有语义：内容有改动时**先落一次编辑**，拿到新 revision 再暂存。
+        let current = draft;
+        if (needsPreSave(dirty)) {
+          const edited = await api.editPlanDraft(current.id, { content, revision: current.revision });
+          current = edited.draft;
+        }
+        return api.deferPlanDraft(current.id, {
+          revision: current.revision,
+          operationId: newOperationId(),
+        });
+      },
+      apply: (res) => ({
+        draft: res.draft,
+        decisionNote: '草案已暂存，7 天内可在「规划」页继续编辑或确认。',
+      }),
+      fallbackErrorText: '暂存草案失败。',
+    });
   }
 
   async function rejectPlanTurnDraft(turnId: string, draft: PlanDraft) {
-    setTurns((prev) =>
-      prev.map((t) =>
-        t.id === turnId && t.kind === 'plan'
-          ? { ...t, busy: true, busyAction: 'reject', error: null, conflictReloadAvailable: false }
-          : t
-      )
-    );
-    try {
-      const res = await api.rejectPlanDraft(draft.id, {
+    await runPlanTurnCommand(planCommandContext, {
+      turnId,
+      busyAction: PLAN_BUSY_ACTION.reject,
+      run: () => api.rejectPlanDraft(draft.id, {
         revision: draft.revision,
         operationId: newOperationId(),
-      });
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                draft: res.draft,
-                decisionNote: '已拒绝这份规划草案，未创建任何正式计划。',
-              }
-            : t
-        )
-      );
-      void loadSidebar();
-    } catch (e) {
-      const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
-      const msg =
-        e instanceof ApiError
-          ? workspacePlanErrorText(code, e.body?.message || '拒绝草案失败。')
-          : errText(e, '网络异常，操作未完成，请重试。');
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.id === turnId && t.kind === 'plan'
-            ? {
-                ...t,
-                busy: false,
-                busyAction: null,
-                error: msg,
-                conflictReloadAvailable: code === 'revision_conflict',
-              }
-            : t
-        )
-      );
-    }
+      }),
+      apply: (res) => ({
+        draft: res.draft,
+        decisionNote: '已拒绝这份规划草案，未创建任何正式计划。',
+      }),
+      fallbackErrorText: '拒绝草案失败。',
+    });
   }
 
   function startPlanFromText(promptText: string, history?: AssistHistoryEntry[]) {
@@ -5846,7 +5738,7 @@ export default function HomeV2Page() {
                     onClick={() => {
                       setConfirmDeleteConvId(null);
                       setActiveAskId(null);
-                      setExtraTurns([]);
+                      clearExtraTurns();
                       if (mode === 'capture') selectMode('companion');
                       void selectVaultConversation(vaultId, conv.id);
                     }}

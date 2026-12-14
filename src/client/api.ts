@@ -181,71 +181,30 @@ import type {
   EveningDiaryDraftResult,
 } from './types';
 
-const API_BASE = '/api';
-
-// 线上体验版（Qoder Site）不接后端，请求改为读写访问者浏览器里的 localStorage。
-const STANDALONE_MODE = import.meta.env.VITE_SHINIAN_STANDALONE === '1';
-
-export type ApiTransportMode = 'standalone' | 'same-origin';
-
 /**
- * 传输模式判定（遵循 DESKTOP-001BC 契约 §7.1 修订 R5）：
- *  - 桌面模式由 Electron 加载同源 Core Origin（http://127.0.0.1:<port>/），
- *    令牌由主进程按 webContentsId 精确注入，因此桌面与 Web 共用同源相对路径 `/api/...`，
- *    严禁在渲染进程拼接 port / baseUrl。
+ * ARCH-001E：传输层已抽到 `src/client/api/transport`（唯一知道"请求怎么发出去"的地方）。
+ * 这里**只做再导出**，保持既有的 `import api, { ApiError } from '../api'` 全部可用。
  */
-export function resolveApiTransportMode(): ApiTransportMode {
-  return STANDALONE_MODE ? 'standalone' : 'same-origin';
-}
-
-async function standaloneTransport<T>(path: string, options?: RequestInit): Promise<T> {
-  const { localRequest } = await import('./standalone');
-  const { status, body } = await localRequest(path, options);
-  if (status >= 400) throw new ApiError(status, body);
-  return body as T;
-}
-
-async function sameOriginFetchTransport<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      // 无请求体时不要声明 JSON，避免服务端把空 body 当作非法 JSON
-      ...(options?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(options?.headers ?? {}),
-    },
-  });
-
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(res.status, body);
-  }
-  return body as T;
-}
-
-// 本地时间戳：shinian-export-YYYYMMDD-HHmmss.json
-function exportStamp(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(
-    date.getHours()
-  )}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-export class ApiError extends Error {
-  status: number;
-  body: any;
-  constructor(status: number, body: any) {
-    super(body?.error ?? `请求失败 (${status})`);
-    this.status = status;
-    this.body = body ?? {};
-  }
-}
-
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  if (resolveApiTransportMode() === 'standalone') {
-    return standaloneTransport<T>(path, options);
-  }
-  return sameOriginFetchTransport<T>(path, options);
-}
+import {
+  API_BASE,
+  ApiError,
+  isStandaloneMode,
+  request,
+  exportStamp,
+  resolveApiTransportMode,
+  toApiErrorLike,
+  type ApiErrorLike,
+  type ApiTransportMode,
+} from './api/transport';
+export {
+  API_BASE,
+  ApiError,
+  exportStamp,
+  resolveApiTransportMode,
+  toApiErrorLike,
+  type ApiErrorLike,
+  type ApiTransportMode,
+};
 
 // ---------- 主题：集中适配层 ----------
 // 后端契约字段可能随实现调整；页面只依赖这里的 Topic 结构。
@@ -919,7 +878,7 @@ export const api = {
     },
     signal?: AbortSignal
   ): Promise<AssistCaptureResponse> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       return request<AssistCaptureResponse>('/ai/assist-capture/stream', {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1396,7 +1355,7 @@ export const api = {
 
   // 导出：返回文件 blob 与服务端建议的文件名
   async exportData() {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       const { localExport } = await import('./standalone');
       return localExport();
     }
@@ -1416,7 +1375,7 @@ export const api = {
   },
 
   async exportMarkdownVault(): Promise<{ blob: Blob; filename: string; fileCount: number | null }> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       throw new ApiError(409, {
         error: 'standalone_unsupported',
         message: '线上体验版暂不支持全库 Markdown ZIP 导出，请在桌面版或本地服务使用。',
@@ -1458,7 +1417,7 @@ export const api = {
     };
     totalRecords: number;
   }> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       return {
         version: 'v1',
         installed: false,
@@ -2136,7 +2095,7 @@ export const api = {
     id: string,
     input: TopicExportDownloadInput
   ): Promise<TopicExportDownloadResult> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       throw new ApiError(400, {
         error: 'export_unavailable',
         message: '线上体验版暂不支持 ZIP 导出，请在本地版使用。',
