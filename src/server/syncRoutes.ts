@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 拾念 SHINIAN · 多端增量同步协议路由与管理端设置路由（SYNC-ENGINE-001）
  *
  * 1. 云端同步协议端点（走独立 Agent Bearer 鉴权 `/api/agent/v1/sync/*`）：
@@ -15,7 +15,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { hasAgentScope, recordAgentAudit, type AuthenticatedAgentToken } from './agentTokenService';
+import { SYNC_SCOPE, hasAgentScope, recordAgentAudit, type AuthenticatedAgentToken } from './agentTokenService';
 import {
   SYNC_ENTITY_TYPES,
   applyClientPush,
@@ -39,11 +39,19 @@ function requireHumanOwner(req: FastifyRequest, reply: FastifyReply): boolean {
   return true;
 }
 
+/**
+ * 同步端点鉴权（ARCH-001B B3）。
+ *
+ * 旧实现要求 `read` / `write`——也就是说**任何普通写作 Agent 令牌都能当同步设备用**，
+ * 于是一个「帮用户记笔记的 Agent」天然获得了「整库复制到另一台机器」的能力。
+ *
+ * 现在同步只认 `sync` 能力（设备复制专用），且拒绝时给出可执行的重新配对指引。
+ */
 function requireSyncAgent(
   req: FastifyRequest,
   reply: FastifyReply,
-  scope: 'read' | 'write',
   action: string,
+  contentScope?: 'read' | 'write',
 ): AuthenticatedAgentToken | null {
   const token = req.agentToken;
   if (!token) {
@@ -53,18 +61,41 @@ function requireSyncAgent(
     });
     return null;
   }
-  if (!hasAgentScope(token, scope)) {
+  if (!hasAgentScope(token, SYNC_SCOPE)) {
     recordAgentAudit({
       token,
       transport: 'rest_api',
       action,
-      scopeRequired: scope,
+      scopeRequired: SYNC_SCOPE,
       status: 'denied',
-      summary: `同步请求缺少 ${scope} 权限`,
+      summary: '同步请求被拒绝：该令牌未获得设备复制能力（sync）',
+    });
+    reply.code(403).send({
+      error: 'sync_scope_required',
+      message:
+        '该令牌没有「设备复制（sync）」能力，无法参与多端同步。'
+        + '同步与 Agent 的读写权限是两件事：请到「设置 → 联网与 Agent 接入」'
+        + '对该令牌执行「配对为同步设备」，或新建一个专用同步令牌。'
+        + '（既有令牌不会被自动升级，需要你显式确认。）',
+    });
+    return null;
+  }
+  // 方向由内容能力决定：拉取需要 read，推送需要 write。
+  // 「设备能力」与「内容能力」是两个正交维度，缺一不可——
+  // 这样只读设备令牌可以拉取但永远推不上去，普通写作 Agent 也永远进不了同步通道。
+  if (contentScope && !hasAgentScope(token, contentScope)) {
+    recordAgentAudit({
+      token,
+      transport: 'rest_api',
+      action,
+      scopeRequired: contentScope,
+      status: 'denied',
+      summary: `同步请求缺少 ${contentScope} 内容能力（设备能力已具备）`,
     });
     reply.code(403).send({
       error: 'insufficient_scope',
-      message: `同步操作需要 "${scope}" 权限。`,
+      message: `同步${contentScope === 'write' ? '推送' : '拉取'}还需要 "${contentScope}" 内容能力；`
+        + `当前令牌已具备设备复制能力，但缺少 ${contentScope}。`,
     });
     return null;
   }
@@ -102,13 +133,13 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   /* ---------------- 1. 云端 Sync Server 端点（Bearer Token） ---------------- */
 
   app.get('/api/agent/v1/sync/status', async (req, reply) => {
-    const token = requireSyncAgent(req, reply, 'read', 'sync_status');
+    const token = requireSyncAgent(req, reply, 'sync_status', 'read');
     if (!token) return;
     return getSyncServerStatus();
   });
 
   app.get('/api/agent/v1/sync/pull', async (req, reply) => {
-    const token = requireSyncAgent(req, reply, 'read', 'sync_pull');
+    const token = requireSyncAgent(req, reply, 'sync_pull', 'read');
     if (!token) return;
     const q = (req.query ?? {}) as { cursor?: string; limit?: string };
     const cursor = q.cursor ? Number.parseInt(q.cursor, 10) : 0;
@@ -126,16 +157,38 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   });
 
   app.post('/api/agent/v1/sync/push', async (req, reply) => {
-    const token = requireSyncAgent(req, reply, 'write', 'sync_push');
+    const token = requireSyncAgent(req, reply, 'sync_push', 'write');
     if (!token) return;
     try {
       const parsed = pushBodySchema.parse(req.body ?? {});
+
+      // B3-5：**批次前置校验**。任何一条变更不在同步白名单内，整批拒绝，
+      // 绝不「先写进去一半再报错」——那会留下部分未授权写入。
+      const rejected = (parsed.changes as IncomingPushChange[])
+        .filter((change) => !(SYNC_ENTITY_TYPES as readonly string[]).includes(change.entityType));
+      if (rejected.length > 0) {
+        recordAgentAudit({
+          token,
+          transport: 'rest_api',
+          action: 'sync_push',
+          scopeRequired: SYNC_SCOPE,
+          status: 'denied',
+          summary: `批次被整批拒绝：${rejected.length} 条变更的实体类型不在同步白名单内`,
+        });
+        return reply.code(400).send({
+          error: 'sync_entity_not_allowed',
+          message: `批次包含不可同步的实体类型（${[...new Set(rejected.map((c) => c.entityType))].join(', ')}），`
+            + '已整批拒绝，未写入任何数据。',
+          rejectedCount: rejected.length,
+        });
+      }
+
       const result = applyClientPush(parsed.changes as IncomingPushChange[]);
       recordAgentAudit({
         token,
         transport: 'rest_api',
         action: 'sync_push',
-        scopeRequired: 'write',
+        scopeRequired: SYNC_SCOPE,
         status: 'ok',
         summary: `推送同步：写入 ${result.applied} / 跳过 ${result.skipped} / 冲突 ${result.conflicts.length}`,
       });
@@ -149,7 +202,7 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/agent/v1/sync/events', async (req, reply) => {
-    const token = requireSyncAgent(req, reply, 'read', 'sync_events');
+    const token = requireSyncAgent(req, reply, 'sync_events', 'read');
     if (!token) return;
     reply.hijack();
     const res = reply.raw;

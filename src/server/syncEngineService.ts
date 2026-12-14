@@ -13,6 +13,16 @@
  *  - 删除墓碑防复活：删除事件写入 `sync_changelog(op='delete')`，两端同步彻底清理且不复活。
  */
 import { randomUUID } from 'node:crypto';
+import { findSameDayDiary, preserveDiaryBusinessKeyConflict, recordConflictOnly } from './syncDiaryConflict';
+import {
+  referenceRulesOf,
+  type SyncReferenceDiagnostics,
+} from './sync/entities/referencePolicy';
+import {
+  completePendingRefs,
+  recordPendingRef,
+  type PendingRefInput,
+} from './sync/apply/pendingRefs';
 import os from 'node:os';
 import { defaultTenant, runWithTenant, sqlite } from '../db/db';
 import { createGuardedFetch, decryptSecret, encryptSecret } from './aiSettings';
@@ -31,30 +41,12 @@ import {
 import { deleteSchedulesForAttemptIds } from './scheduleService';
 import { cleanupTopicsForDeletedCapture } from './topicService';
 
-export const SYNC_ENTITY_TYPES = [
-  'capture',
-  'topic',
-  'experience_note',
-  'topic_member',
-  'attempt',
-  'schedule',
-  'diary',
-  'memory',
-] as const;
-
-export type SyncEntityType = (typeof SYNC_ENTITY_TYPES)[number];
-
-/** Upsert 拓扑顺序（父表在前，子表在后）；Delete 按逆序执行。 */
-const UPSERT_ORDER: Record<SyncEntityType, number> = {
-  capture: 1,
-  topic: 2,
-  experience_note: 3,
-  topic_member: 4,
-  attempt: 5,
-  schedule: 6,
-  diary: 7,
-  memory: 8,
-};
+/**
+ * 同步协议常量已抽到叶子模块 `sync/protocol/entityTypes`（消除与引用策略表的循环依赖）。
+ * 这里**再导出**，保持既有 `import { SYNC_ENTITY_TYPES } from './syncEngineService'` 可用。
+ */
+export { SYNC_ENTITY_TYPES, UPSERT_ORDER, isSyncEntityType, type SyncEntityType } from './sync/protocol/entityTypes';
+import { SYNC_ENTITY_TYPES, UPSERT_ORDER, type SyncEntityType } from './sync/protocol/entityTypes';
 
 const SYNC_TOKEN_AAD = 'shinian:sync-remote-token:v1';
 
@@ -137,9 +129,16 @@ const TABLE_SPECS: Record<SyncEntityType, TableSpec> = {
     pk: 'id',
     revCol: 'lock_version',
     updatedCol: 'updated_at',
+    /**
+     * B2 安全投影：**不包含 `ai_draft_json`**。
+     *
+     * 理由：AI 草稿里带着 `sourceRefs[].excerptSnapshot`（来源摘录）。一旦跨设备同步，
+     * 另一台设备上「已经被删除的来源摘录」会随草稿一起复活——正是 B2 要堵的隐私回流。
+     * 草稿属于本地派生数据，重新生成成本很低；正文与手写反思（用户内容）照常同步。
+     */
     columns: [
       'id', 'scope_type', 'period_key', 'timezone', 'topic_id', 'status', 'origin',
-      'body_markdown', 'user_reflection', 'ai_draft_json', 'synced_capture_id',
+      'body_markdown', 'user_reflection', 'synced_capture_id',
       'has_stale_sources', 'revision', 'lock_version', 'confirmed_at',
       'created_at', 'updated_at',
     ],
@@ -174,6 +173,13 @@ export interface SyncPushConflict {
   remoteRevision: number;
   remoteData: Record<string, unknown>;
   reason: string;
+  /**
+   * 冲突类型（B1）：
+   *  - content（缺省）：同一实体 id 的并发文本修改 —— 保留云端版 + 本地另存副本；
+   *  - usiness-key：日记「同日同范围同主题但 id 不同」—— **双方都不覆盖**，
+   *    云端已保全远端版，推送方只需知道「这条没能写进去」并登记冲突。
+   */
+  kind?: 'content' | 'business-key';
 }
 
 export interface SyncConflictRecord {
@@ -316,80 +322,106 @@ export function ensureBaselineChangelog(): number {
   return added;
 }
 
-function sanitizeForeignKeys(entityType: SyncEntityType, data: Record<string, unknown>): Record<string, unknown> | null {
+/**
+ * ARCH-001F：外键处理改为**按引用策略表**执行（见 `sync/entities/referencePolicy`）。
+ *
+ * 旧实现对每一列都做「父不存在 → 置 NULL」，把三类语义完全不同的引用混为一谈：
+ *
+ *  | 引用 | 旧行为 | 后果 | 现在 |
+ *  | --- | --- | --- | --- |
+ *  | `attempt.capture_id`（必填父） | 置 NULL 后照样落库 | **孤儿尝试**：界面看不到归属、导出多一条、永不级联清理 | 整行跳过 + 计入 skipped |
+ *  | `topic.next_attempt_id`（软引用） | 置 NULL | 同批次里 topic(2) 早于 attempt(5)，**钉住关系永久丢失** | 原样保留，父到达后自愈 |
+ *  | `attempt.plan_id`（本地专属） | 置 NULL | `plans` 不在同步白名单，**每次同步都切断一次跨页依赖** | 永不改动 |
+ *
+ * 返回 `null` 一律表示「整行跳过」，调用方必须计入 skipped 并上报原因。
+ *
+ * 自愈依据（已实测）：这些列在 SQLite 侧**没有强制外键**，悬空值可正常插入；
+ * 父实体后续到达时引用天然生效，无需重写，也不需要「回填队列」。
+ */
+function sanitizeForeignKeys(
+  entityType: SyncEntityType,
+  data: Record<string, unknown>,
+  diagnostics?: SyncReferenceDiagnostics,
+  pendingRefs: PendingRefInput[] = [],
+): Record<string, unknown> | null {
   const out = { ...data };
-  if (entityType === 'experience_note') {
-    const cid = String(out.capture_id ?? '');
-    if (!cid || !rowExists('captures', 'id', cid)) return null;
-    if (out.origin_attempt_id && !rowExists('attempts', 'id', String(out.origin_attempt_id))) {
-      out.origin_attempt_id = null;
+  for (const rule of referenceRulesOf(entityType)) {
+    const raw = out[rule.column];
+    // 空值无需处理：既不是"未到达"，也不是"被清空"。
+    if (raw === null || raw === undefined || raw === '') continue;
+    const value = String(raw);
+
+    /**
+     * `local-only` 必须**最先**判定，且**不做任何存在性查询**。
+     *
+     * 理由：这类父实体根本不在同步范围内，本地可能连表都不存在
+     * （例如 `plan_steps` 是 `plans` 内的 JSON 结构，并无独立表）。
+     * 旧实现若在此处查询会直接抛 `no such table`，把一次正常同步变成硬失败。
+     */
+    if (rule.kind === 'local-only') {
+      diagnostics?.localOnlyPreserved.push({ entityType, column: rule.column, value });
+      continue;
     }
-    if (out.context_capture_id && !rowExists('captures', 'id', String(out.context_capture_id))) {
-      out.context_capture_id = null;
-    }
-    out.origin_query_id = null;
-  } else if (entityType === 'topic') {
-    if (out.next_attempt_id && !rowExists('attempts', 'id', String(out.next_attempt_id))) {
-      out.next_attempt_id = null;
-    }
-  } else if (entityType === 'topic_member') {
-    const tid = String(out.topic_id ?? '');
-    const cid = String(out.capture_id ?? '');
-    if (!tid || !cid || !rowExists('topics', 'id', tid) || !rowExists('captures', 'id', cid)) {
+
+    if (rowExists(rule.targetTable, rule.targetColumn ?? 'id', value)) continue;
+
+    if (rule.kind === 'required') {
+      // 必填父缺失 → 整行跳过，绝不落孤儿行。
+      diagnostics?.skipped.push({ entityType, column: rule.column, value, reason: rule.note });
       return null;
     }
-  } else if (entityType === 'attempt') {
-    if (out.capture_id && !rowExists('captures', 'id', String(out.capture_id))) out.capture_id = null;
-    if (out.topic_id && !rowExists('topics', 'id', String(out.topic_id))) out.topic_id = null;
-    if (out.plan_id && !rowExists('plans', 'id', String(out.plan_id))) {
-      out.plan_id = null;
-      out.plan_step_id = null;
-      out.plan_revision = null;
-    }
-    if (out.source_attempt_id && !rowExists('attempts', 'id', String(out.source_attempt_id))) {
-      out.source_attempt_id = null;
-    }
-    if (out.schedule_id && !rowExists('schedule_blocks', 'id', String(out.schedule_id))) {
-      out.schedule_id = null;
-    }
-  } else if (entityType === 'schedule') {
-    if (out.attempt_id && !rowExists('attempts', 'id', String(out.attempt_id))) out.attempt_id = null;
-    if (out.topic_id && !rowExists('topics', 'id', String(out.topic_id))) out.topic_id = null;
-    if (out.plan_id && !rowExists('plans', 'id', String(out.plan_id))) {
-      out.plan_id = null;
-      out.plan_step_id = null;
-    }
-  } else if (entityType === 'diary') {
-    if (out.topic_id && !rowExists('topics', 'id', String(out.topic_id))) out.topic_id = null;
-    if (out.synced_capture_id && !rowExists('captures', 'id', String(out.synced_capture_id))) {
-      out.synced_capture_id = null;
-    }
-  } else if (entityType === 'memory') {
-    if (out.topic_id && !rowExists('topics', 'id', String(out.topic_id))) out.topic_id = null;
+    /**
+     * deferred：父尚未到达。
+     *
+     * 外键会立刻检查（已实测 `topics.next_attempt_id` / `attempts.plan_id` 都会失败），
+     * 因此本次写入必须给 NULL —— 但**同时把原值登记到 sync_pending_refs**，
+     * 第二遍（completePendingRefs）在全部实体落库之后统一回填。
+     *
+     * 这就是"实体落库与关系补全分离"：引用不会被永久清空，只是暂时让位给外键。
+     */
+    diagnostics?.deferred.push({ entityType, column: rule.column, value, reason: rule.note });
+    pendingRefs.push({
+      entityType,
+      entityId: String(out[TABLE_SPECS[entityType].pk] ?? ''),
+      column: rule.column,
+      targetTable: rule.targetTable,
+      targetColumn: rule.targetColumn ?? 'id',
+      targetValue: value,
+    });
+    out[rule.column] = null;
   }
+
+  // 经验来源提问记录：历史行为是强制置空（不含内容快照的跨端同步），
+  // 已由 referencePolicy 的 local-only 规则接管，这里不再单独处理。
   return out;
 }
 
-function upsertEntityRaw(entityType: SyncEntityType, data: Record<string, unknown>): boolean {
+function upsertEntityRaw(
+  entityType: SyncEntityType,
+  data: Record<string, unknown>,
+  pendingRefs: PendingRefInput[] = [],
+): boolean {
   const spec = TABLE_SPECS[entityType];
-  const safe = sanitizeForeignKeys(entityType, data);
+  const safe = sanitizeForeignKeys(entityType, data, undefined, pendingRefs);
   if (!safe) return false;
 
   const pkVal = safe[spec.pk];
   if (typeof pkVal !== 'string' || !pkVal.trim()) return false;
 
-  // 日记有 UNIQUE(scope_type, period_key, COALESCE(topic_id, '')) 约束：若同日期不同 id 先统一替换
-  if (entityType === 'diary' && typeof safe.period_key === 'string' && typeof safe.scope_type === 'string') {
-    const existingSameDay = sqlite
-      .prepare(
-        `SELECT id FROM growth_diaries
-          WHERE scope_type = ? AND period_key = ? AND COALESCE(topic_id, '') = COALESCE(?, '')
-          LIMIT 1`,
-      )
-      .get(safe.scope_type, safe.period_key, safe.topic_id ?? null) as { id: string } | undefined;
-    if (existingSameDay && existingSameDay.id !== pkVal) {
-      sqlite.prepare('DELETE FROM growth_diaries WHERE id = ?').run(existingSameDay.id);
-    }
+  /**
+   * 日记有 UNIQUE(scope_type, period_key, COALESCE(topic_id, '')) 约束。
+   *
+   * ARCH-001B B1：**旧实现在这里直接 DELETE 同日的另一条日记再插入**，
+   * 于是「两台设备各自为同一天写日记」时，先到的那条连同它的历史修订与来源
+   * 被静默删除，且不留任何冲突记录。
+   *
+   * 现在：同日不同 id 一律视为**自然业务键冲突**，绝不删除、绝不覆盖。
+   * 冲突的识别与保全由调用方（applyClientPush / pull 阶段）在事务内完成，
+   * 这里只负责「不要写进去」——返回 false 让上层按冲突处理。
+   */
+  if (entityType === 'diary') {
+    const sameDay = findSameDayDiary(safe);
+    if (sameDay !== null && sameDay.id !== pkVal) return false;
   }
 
   // topic_members 有 UNIQUE(topic_id, capture_id) 约束
@@ -453,6 +485,36 @@ function deleteEntityRaw(entityType: SyncEntityType, entityId: string): boolean 
   }
 
   const spec = TABLE_SPECS[entityType];
+
+  /**
+   * B1：编辑 vs 删除冲突。远端墓碑会删除本地日记；如果本地这条包含
+   * **用户已确认的正文或手写反思**，静默删除就等于用一次远端删除销毁用户的写作成果。
+   * 因此删除前先把内容保全为冲突副本，再执行墓碑删除（墓碑语义本身不变，S04 依赖它）。
+   */
+  if (entityType === 'diary') {
+    const row = sqlite
+      .prepare('SELECT id, status, origin, body_markdown, user_reflection, lock_version FROM growth_diaries WHERE id = ?')
+      .get(entityId) as
+      { id: string; status: string; origin: string; body_markdown: string; user_reflection: string; lock_version: number }
+      | undefined;
+    const userAuthored =
+      row !== undefined
+      && (String(row.user_reflection ?? '').trim().length > 0 || String(row.status ?? '') === 'user_confirmed')
+      && String(row.body_markdown ?? '').trim().length > 0;
+    if (row && userAuthored) {
+      saveConflictCopy({
+        entityType: 'diary',
+        entityId,
+        localData: row as unknown as Record<string, unknown>,
+        localRevision: row.lock_version,
+        remoteRevision: 0,
+        reason:
+          `远端删除了这条成长日记，但本机版本包含用户已确认的正文或手写反思，`
+          + `为避免「一次删除销毁写作成果」，已先另存为冲突副本。`,
+      });
+    }
+  }
+
   const r = sqlite.prepare(`DELETE FROM ${spec.table} WHERE ${spec.pk} = ?`).run(entityId);
   return r.changes > 0;
 }
@@ -521,12 +583,15 @@ function saveConflictCopy(params: {
     }
   } else if (params.entityType === 'diary') {
     const body = String(params.localData.body_markdown ?? '').trim();
+    // B1：个人反思是用户手写内容，必须与正文一起保全（旧实现只保存了正文）。
+    const reflection = String(params.localData.user_reflection ?? '').trim();
     const periodKey = String(params.localData.period_key ?? params.entityId);
-    if (body) {
+    if (body || reflection) {
       copyId = `cap-conflict-${now}-${Math.random().toString(36).slice(2, 7)}`;
       const copyBody =
         `# [同步冲突副本] 成长日记 ${periodKey}\n\n`
-        + `> 说明：日记 ${periodKey} 双端同时编辑（本地 v${params.localRevision} vs 云端 v${params.remoteRevision}），本地改动已完整保全于此。\n\n---\n\n${body}`;
+        + `> 说明：日记 ${periodKey} 双端同时编辑（本地 v${params.localRevision} vs 云端 v${params.remoteRevision}），本地改动已完整保全于此。\n\n---\n\n${body}`
+        + (reflection ? `\n\n## 本机个人反思\n\n${reflection}` : '');
       sqlite
         .prepare(
           `INSERT INTO captures (id, raw_text, kind, revision, archived_at, created_at, updated_at)
@@ -709,6 +774,11 @@ export function applyClientPush(
   let skipped = 0;
   const conflicts: SyncPushConflict[] = [];
 
+  /**
+   * 第一遍收集「父尚未到达」的引用，第二遍统一回填（实体落库与关系补全分离）。
+   */
+  const batchPendingRefs: PendingRefInput[] = [];
+
   const tx = sqlite.transaction(() => {
     for (const change of valid) {
       if (change.op === 'delete') {
@@ -752,10 +822,43 @@ export function applyClientPush(
         }
       }
 
-      const ok = upsertEntityRaw(change.entityType, change.data);
+      // B1：日记自然业务键冲突（同日 / 同范围 / 同主题，但 id 不同）。
+      // 绝不删除、绝不覆盖：本机那条原样保留，远端那条以冲突副本完整保全并登记冲突。
+      if (change.entityType === 'diary') {
+        const sameDay = findSameDayDiary(change.data);
+        if (sameDay !== null && sameDay.id !== change.entityId) {
+          const preserved = preserveDiaryBusinessKeyConflict(change.data, sameDay);
+          conflicts.push({
+            entityType: 'diary',
+            entityId: change.entityId,
+            localRevision: Number(change.data.lock_version ?? change.revision ?? 1) || 1,
+            remoteRevision: sameDay.lock_version,
+            remoteData: sameDay as unknown as Record<string, unknown>,
+            reason:
+              `同日（${String(change.data.period_key ?? '')}）已存在另一条日记（本机 ${sameDay.id}）。`
+              + `为避免丢失任何一方，本机版原样保留，远端版已另存为冲突副本 ${preserved.copyId}。`,
+            kind: 'business-key',
+          });
+          skipped += 1;
+          continue;
+        }
+      }
+
+      const ok = upsertEntityRaw(change.entityType, change.data, batchPendingRefs);
       if (ok) applied += 1;
       else skipped += 1;
     }
+
+    /**
+     * 第二遍：全部实体已落库，回填本批次里「父已到达」的引用。
+     *
+     * 这一步让「同一批次内 topic 早于 attempt」不再丢钉住关系（SC-03a），
+     * 也让跨批次到达的引用在后续 push 时自愈。
+     */
+    for (const pending of batchPendingRefs) {
+      recordPendingRef(pending);
+    }
+    completePendingRefs();
   });
   tx();
 
@@ -1066,7 +1169,10 @@ export async function runSyncNow(signal?: AbortSignal): Promise<SyncRunSummary> 
 async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary> {
   const startedAt = Date.now();
   const { serverUrl, token, allowLocal, row } = getReadyRemoteCredentials();
-  const guarded = createGuardedFetch({ allowLocal, capability: 'research' });
+  // B5：远端同步使用**独立能力**（remote-sync），不再借用联网研究的授权。
+  // 旧实现把同步挂在 research 上，于是「关掉联网研究」会连带把多端同步掐死，
+  // 而「打开研究」又会静默授予同步出网——两个语义完全不同的授权被绑在了一起。
+  const guarded = createGuardedFetch({ allowLocal, capability: 'remote-sync' });
   const makeSig = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000));
 
   ensureBaselineChangelog();
@@ -1112,6 +1218,14 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
         remoteRevision: number;
         reason: string;
       }> = [];
+      /**
+       * B1：拉取阶段的日记自然业务键冲突。必须在 guard 关闭后再写副本，
+       * 否则副本不会被 sync 触发器记入 changelog，也就永远同步不出去。
+       */
+      const deferredDiaryBusinessKey: Array<{
+        incoming: Record<string, unknown>;
+        existing: { id: string; lock_version: number; status: string; body_markdown: string; user_reflection: string };
+      }> = [];
 
       if (batch.changes.length > 0) {
         withSyncApplyGuard(() => {
@@ -1146,6 +1260,16 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
               }
             }
 
+            // B1：同日不同 id 的日记不得覆盖本地那条
+            if (item.entityType === 'diary') {
+              const sameDay = findSameDayDiary(item.data);
+              if (sameDay !== null && sameDay.id !== item.entityId) {
+                deferredDiaryBusinessKey.push({ incoming: item.data, existing: sameDay });
+                dirtyLocalKeys.delete(key);
+                continue;
+              }
+            }
+
             const ok = upsertEntityRaw(item.entityType, item.data);
             if (ok) totalPulled += 1;
           }
@@ -1154,6 +1278,10 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
         // 在 guard 关闭后写入冲突副本（使副本也会被计入下一阶段 Push 同步到云端）
         for (const c of deferredConflictCopies) {
           saveConflictCopy(c);
+          totalConflicts += 1;
+        }
+        for (const c of deferredDiaryBusinessKey) {
+          preserveDiaryBusinessKeyConflict(c.incoming, c.existing);
           totalConflicts += 1;
         }
       }
@@ -1260,6 +1388,21 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
         if (Array.isArray(pushResult.conflicts) && pushResult.conflicts.length > 0) {
           for (const conflict of pushResult.conflicts) {
             const localSnap = localSnapshots.get(`${conflict.entityType}:${conflict.entityId}`);
+
+            // B1：日记自然业务键冲突 —— 云端已经保全了「远端那条」，
+            // 本机这条**原样保留**（绝不能用 remoteData 覆盖它），只需登记一条冲突让用户看到。
+            if (conflict.kind === 'business-key') {
+              recordConflictOnly({
+                entityType: conflict.entityType,
+                entityId: conflict.entityId,
+                localRevision: conflict.localRevision,
+                remoteRevision: conflict.remoteRevision,
+                reason: conflict.reason,
+              });
+              totalConflicts += 1;
+              continue;
+            }
+
             withSyncApplyGuard(() => {
               upsertEntityRaw(conflict.entityType, conflict.remoteData);
             });

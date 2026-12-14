@@ -15,24 +15,16 @@
  */
 import { randomUUID } from 'node:crypto';
 import { sqlite } from '../db/db';
+import { deleteCapture } from './domains/captures/deleteCapture';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
-import { invalidateAskSourcesForDeletedAttempts, invalidateAskSourcesForDeletedCapture } from './askData';
-import { invalidateGenerationContextsForDeletedAttempts } from './aiExperience';
-import {
-  clearExperienceAttemptContexts,
-  invalidateExperienceSourcesForDeletedAttempts,
-  invalidateExperienceSourcesForDeletedCapture,
-} from './experienceService';
+
 import { commitDailyPlan } from './dailyPlannerService';
 import { buildEveningDiaryDraft, buildMorningBrief } from './dailyBriefService';
 import * as diaries from './diaryService';
 import { FTS_ENTITY_TYPES, runFullTextSearch, type FtsEntityType } from './ftsSearchService';
-import { invalidateStageReviewSourcesForDeletedAttempts, invalidateStageReviewSourcesForDeletedCapture } from './reviewData';
-import { deleteSchedulesForAttemptIds } from './scheduleService';
 import { getTodayOverview, type PlanPriority, type TimeBucket } from './todaySnapshotService';
 import {
   addTopicMembers,
-  cleanupTopicsForDeletedCapture,
   createTopic,
   listTopics,
   listTopicsForCapture,
@@ -539,36 +531,21 @@ export function agentDeleteNote(
     sqlite.prepare(`SELECT id FROM attempts WHERE capture_id = ?`).all(noteId) as Array<{ id: string }>
   ).map((r) => r.id);
 
-  const summaryTitle = deriveNoteTitle(existing.raw_text).slice(0, 40);
-  const tx = sqlite.transaction(() => {
-    invalidateGenerationContextsForDeletedAttempts(attemptIds);
-    invalidateStageReviewSourcesForDeletedAttempts(attemptIds);
-    invalidateAskSourcesForDeletedAttempts(attemptIds);
-    invalidateAskSourcesForDeletedCapture(noteId);
-    invalidateExperienceSourcesForDeletedAttempts(attemptIds);
-    invalidateExperienceSourcesForDeletedCapture(noteId);
-    if (existing.kind === 'experience') {
-      clearExperienceAttemptContexts(noteId);
-    }
-    cleanupTopicsForDeletedCapture(noteId);
-    sqlite
-      .prepare('DELETE FROM capture_links WHERE from_capture_id = ? OR to_capture_id = ?')
-      .run(noteId, noteId);
-    if (attemptIds.length > 0) {
-      deleteSchedulesForAttemptIds(attemptIds);
-      const placeholders = attemptIds.map(() => '?').join(',');
-      sqlite
-        .prepare(
-          `DELETE FROM attempt_references WHERE from_attempt_id IN (${placeholders}) OR to_attempt_id IN (${placeholders})`,
-        )
-        .run(...attemptIds, ...attemptIds);
-      sqlite.prepare(`DELETE FROM attempts WHERE capture_id = ?`).run(noteId);
-    }
-    sqlite.prepare(`DELETE FROM ai_generations WHERE capture_id = ?`).run(noteId);
-    invalidateStageReviewSourcesForDeletedCapture(noteId);
-    sqlite.prepare(`DELETE FROM captures WHERE id = ?`).run(noteId);
-  });
-  tx();
+  /**
+   * B3-9：删除审计**不得**留下被删正文片段。
+   * 旧实现把标题（`deriveNoteTitle(raw_text)`，最长 40 字）写进审计摘要，
+   * 于是「永久删除」之后正文仍以标题形式留在 agent_audit_logs 里——
+   * 用户以为删干净了，实际审计表里还有一段。
+   * 现在只记录可核对的元信息：类型、是否经验、联动清理了多少条实践。
+   */
+  const redactedKind = existing.kind === 'experience' ? '经验' : '笔记';
+  // ARCH-001D：级联删除已收敛到唯一领域用例 deleteCapture()。
+  // 本入口只保留「Agent 令牌认证 + delete 能力 + confirm 校验 + 审计」，业务不变量在领域层。
+  const outcome = deleteCapture({ captureId: noteId, kind: existing.kind });
+  if (outcome.ok === false) {
+    throw new AgentActionError(404, 'note_not_found', outcome.message);
+  }
+  const attemptCount = outcome.deletedAttempts;
 
   recordAgentAudit({
     token,
@@ -577,7 +554,7 @@ export function agentDeleteNote(
     targetRef: `capture:${noteId}`,
     scopeRequired: 'delete',
     status: 'ok',
-    summary: `永久删除笔记「${summaryTitle}」（联动清理 ${attemptIds.length} 条实践）`,
+    summary: `永久删除一条${redactedKind}（联动清理 ${attemptCount} 条实践；按删除审计规范隐去正文与标题）`,
   });
   notifySyncChange();
 

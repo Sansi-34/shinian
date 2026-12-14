@@ -63,11 +63,14 @@ const { rwToken, roToken } = dbMod.runWithTenant(dbMod.defaultTenant, () => {
 
   const rw = agentTokens.createAgentToken({
     name: 'Cloud Sync Full',
-    scopes: ['read', 'write', 'delete'],
+    // ARCH-001B B3：同步是独立的「设备复制」能力，必须显式授予 sync；
+    // 只给 read/write/delete 的令牌不再能当同步设备用（这正是本轮修复的权限边界）。
+    scopes: ['read', 'write', 'delete', 'sync'],
   });
   const ro = agentTokens.createAgentToken({
     name: 'Cloud Sync ReadOnly',
-    scopes: ['read'],
+    // 只读设备：可以拉取，永远推不上去（push 还需要 write）
+    scopes: ['read', 'sync'],
   });
   return { rwToken: rw.secretToken, roToken: ro.secretToken };
 });

@@ -16,6 +16,7 @@ import {
   deleteAgentTokenPermanently,
   listAgentAuditLogs,
   listAgentTokens,
+  pairSyncDevice,
   revokeAgentToken,
   updateAgentToken,
   type AuthenticatedAgentToken,
@@ -155,6 +156,34 @@ export function registerMcpServerRoutes(app: FastifyInstance): void {
     const revoked = revokeAgentToken(id);
     if (!revoked) return reply.code(404).send({ error: 'token_not_found', message: '未找到对应令牌。' });
     return { token: revoked };
+  });
+
+  /**
+   * 显式把令牌配对为「同步设备」（ARCH-001B B3）。
+   *
+   * 为什么需要单独一个动作：同步（设备复制）与 Agent 的读写是两种能力。
+   * 旧实现让任何 write 令牌都能当同步设备用；现在必须由**主人**显式确认，
+   * 且既有令牌不会被自动升级（禁止静默扩权）。
+   */
+  app.post('/api/settings/agent-tokens/:id/pair-sync', async (req, reply) => {
+    if (!requireHumanOwner(req, reply)) return;
+    const { id } = req.params as { id: string };
+    try {
+      const paired = pairSyncDevice(id);
+      if (!paired) return reply.code(404).send({ error: 'token_not_found', message: '未找到对应令牌。' });
+      return {
+        token: paired.token,
+        alreadyPaired: paired.alreadyPaired,
+        message: paired.alreadyPaired
+          ? '该令牌已具备设备复制能力，无需重复配对。'
+          : '已配对为同步设备。请到「设置 → 多端同步」用该令牌重新保存一次连接配置，同步即可恢复。',
+      };
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('吊销')) {
+        return reply.code(409).send({ error: 'token_revoked', message: err.message });
+      }
+      return handleAgentError(err, reply);
+    }
   });
 
   app.delete('/api/settings/agent-tokens/:id', async (req, reply) => {

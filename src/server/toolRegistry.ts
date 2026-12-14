@@ -34,7 +34,6 @@ import { getPlan } from './planService';
 import { searchResources } from './resourceService';
 import { fetchWebPageText, isWebAccessAllowedNow, searchWebNow } from './webAccessService';
 import { longTermMemoryEnabled } from './workspaceSettings';
-import type { ToolAuthorization } from './toolAuthorization';
 
 export type RiskLevel = 'L0' | 'L1' | 'L2' | 'L3';
 export type ToolSource = 'internal' | 'mcp';
@@ -64,8 +63,17 @@ export type ToolContext = {
    *  - `dataScope.topicId`：本轮绑定的主题（null = 整个账号自己的工作区）；
    *  - `memoryAccess`：本轮是否允许读长期记忆。
    * 参数里的 topicId / planId 只是「请求读哪个」，不是「允许读哪个」。
+   *
+   * ARCH-001D：这里刻意只声明**工具真正需要读的两个字段**（结构化子集），
+   * 而不是 import 完整的 ToolAuthorization 类型。这样：
+   *  1. 工具实现**在类型层面**就无法读取别的授权字段（更严，不是更松）；
+   *  2. 切断 toolRegistry → toolAuthorization 的类型边，工具链路的依赖变成单向：
+   *     executor → authorization → catalog → registry。
    */
-  authorization?: ToolAuthorization;
+  authorization?: {
+    readonly dataScope: { readonly topicId: string | null };
+    readonly memoryAccess: boolean;
+  };
 };
 
 export type ToolResult =

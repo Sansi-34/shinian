@@ -10,8 +10,25 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { sqlite } from '../db/db';
 
-export const AGENT_SCOPES = ['read', 'write', 'delete'] as const;
+/**
+ * Agent 能力域（ARCH-001B B3）。
+ *
+ * 关键区分：
+ *  - `read`   / `write` / `delete`：**内容**能力（看 / 改 / 永久删）；
+ *  - `sync`：**设备复制**能力（多端增量同步），与内容能力正交。
+ *
+ * 为什么必须单独开一个 `sync`：旧实现让同步端点复用 `write`，
+ * 于是「一个普通写作 Agent 令牌」天然等于「一台可复制整个工作空间的同步设备」——
+ * 这是权限边界的实质性混用。现在同步必须显式授予 `sync`，
+ * 且**绝不静默升级**任何既有令牌（旧令牌保持原能力，需主人显式重新配对）。
+ */
+export const AGENT_SCOPES = ['read', 'write', 'delete', 'sync'] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
+
+/** 内容能力（不含设备复制）。 */
+export const CONTENT_SCOPES: readonly AgentScope[] = ['read', 'write', 'delete'];
+/** 设备复制能力。 */
+export const SYNC_SCOPE: AgentScope = 'sync';
 
 export interface AgentTokenPublic {
   id: string;
@@ -211,6 +228,34 @@ export function updateAgentToken(
     )
     .get(id) as TokenRow;
   return toPublicToken(updated);
+}
+
+/**
+ * 把一个既有令牌**显式**升级为「同步设备」（ARCH-001B B3 的重新配对方案）。
+ *
+ * 设计约束：
+ *  - 只能由**人类工作区主人**调用（路由层 `requireHumanOwner` 强制）；
+ *  - 幂等：已具备 `sync` 时原样返回，不重复写入；
+ *  - **绝不静默**：只有走到这个显式动作才会新增 `sync`；
+ *    旧令牌在没有被显式配对前，同步端点一律 403 `sync_scope_required`。
+ */
+export function pairSyncDevice(id: string): { token: AgentTokenPublic; alreadyPaired: boolean } | null {
+  const existing = sqlite
+    .prepare(`SELECT id, name, token_prefix, token_hash, scopes_json, enabled, note,
+                     created_at, updated_at, last_used_at, revoked_at
+                FROM agent_api_tokens WHERE id = ?`)
+    .get(id) as TokenRow | undefined;
+  if (!existing) return null;
+  if (existing.revoked_at !== null) {
+    throw new Error('该令牌已被吊销，不能配对为同步设备；请新建一个令牌。');
+  }
+  const current = parseScopesJson(existing.scopes_json);
+  if (current.includes(SYNC_SCOPE)) {
+    return { token: toPublicToken(existing), alreadyPaired: true };
+  }
+  const updated = updateAgentToken(id, { scopes: [...current, SYNC_SCOPE] });
+  if (!updated) return null;
+  return { token: updated, alreadyPaired: false };
 }
 
 export function revokeAgentToken(id: string): AgentTokenPublic | null {

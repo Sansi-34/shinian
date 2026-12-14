@@ -26,7 +26,7 @@ import {
   type SendTimeAuth,
 } from './outboundGuard';
 import { resolvePolicy } from './contextPolicy';
-import { effectiveMemoryAllowed } from './workspaceSettings';
+import { effectiveMemoryAllowed, readLongTermMemoryState } from './workspaceSettings';
 import { getOfflineOnly, isLoopbackUrl } from '../core/runtimeState';
 
 export type { OutboundAttestation, OutboundGrant, OutboundLedger } from './outboundGuard';
@@ -310,9 +310,12 @@ export type ModelCallResult = {
  */
 function currentSendTimeAuth(): SendTimeAuth {
   try {
+    // B4：发送时复检必须如实区分「未配置（可信默认）」与「读取失败（不可信）」。
+    // 旧实现无条件 readable:true，于是库一坏，用户关闭的长期记忆在发送时被重新放行。
+    const state = readLongTermMemoryState();
     return {
       longTermMemoryEnabled: effectiveMemoryAllowed({ requestUseMemory: true, sceneAllowMemory: true }),
-      readable: true,
+      readable: state.kind === 'configured' || state.kind === 'unconfigured',
     };
   } catch {
     return { longTermMemoryEnabled: false, readable: false };

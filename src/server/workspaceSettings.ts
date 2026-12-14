@@ -31,6 +31,45 @@ function readRaw(key: string): string | null {
   }
 }
 
+/**
+ * 设置读取的**五态**结论（ARCH-001B B4）。
+ *
+ * 旧实现的致命缺陷：`readRaw` 把「键不存在」「数据库读取失败」「租户上下文缺失」三种情况
+ * 统统折叠成 `null`，而 `longTermMemoryEnabled()` 又把 `null` 当成「开启」——
+ * 于是**库一坏，用户关掉的长期记忆就被自动重新打开**（fail-open）。
+ *
+ * 现在把五种状态显式区分开，只有 `configured` / `unconfigured` 才是「可信的允许」：
+ *  - `configured`    已明确写入过：按写入值判定（允许 / 拒绝）
+ *  - `unconfigured`  从未配置：按产品默认值判定（记忆默认开启，属于设计选择，不是失败）
+ *  - `read-failed`   数据库读取失败：**按拒绝处理**（证明不了用户同意，就不发送）
+ *  - `no-tenant-context` 缺少租户上下文：**按拒绝处理**（无法确认是哪个工作空间的授权）
+ */
+export type SettingReadState =
+  | { readonly kind: 'configured'; readonly raw: string }
+  | { readonly kind: 'unconfigured' }
+  | { readonly kind: 'read-failed'; readonly reason: string }
+  | { readonly kind: 'no-tenant-context'; readonly reason: string };
+
+function readSettingState(key: string): SettingReadState {
+  try {
+    const row = sqlite.prepare('SELECT value FROM workspace_settings WHERE key = ?')
+      .get(key) as { value: string } | undefined;
+    if (!row) return { kind: 'unconfigured' };
+    return { kind: 'configured', raw: String(row.value) };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('租户数据库上下文')) {
+      return { kind: 'no-tenant-context', reason: 'tenant_context_missing' };
+    }
+    return { kind: 'read-failed', reason: message.slice(0, 160) };
+  }
+}
+
+/** 只有「已配置且可信」或「从未配置（走产品默认）」才算可读；失败一律不可读。 */
+function isTrustworthy(state: SettingReadState): boolean {
+  return state.kind === 'configured' || state.kind === 'unconfigured';
+}
+
 function writeRaw(key: string, value: string): void {
   sqlite.prepare(`INSERT INTO workspace_settings (key, value, updated_at) VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
@@ -41,14 +80,28 @@ function deleteRaw(key: string): void {
   sqlite.prepare('DELETE FROM workspace_settings WHERE key = ?').run(key);
 }
 
+/** 长期记忆设置的五态结论（供门禁、诊断与前端展示统一取值）。 */
+export function readLongTermMemoryState(): SettingReadState {
+  return readSettingState(LONG_TERM_MEMORY_KEY);
+}
+
 /**
- * 全局长期记忆授权。行缺失时返回 true——与迁移前行为一致，
- * 不因缺少配置而静默收紧或扩大。
+ * 全局长期记忆授权（**fail-closed**）。
+ *
+ * - 行缺失（从未配置）→ true：与迁移前行为一致，不因缺少配置而静默收紧或扩大；
+ * - 显式写入 → 按写入值；
+ * - **读取失败 / 租户上下文缺失 → false**：证明不了用户同意，就不能把记忆发出去。
  */
 export function longTermMemoryEnabled(): boolean {
-  const raw = readRaw(LONG_TERM_MEMORY_KEY);
-  if (raw === null) return true;
-  return raw !== '0' && raw !== 'false';
+  const state = readLongTermMemoryState();
+  if (state.kind === 'unconfigured') return true;
+  if (state.kind === 'configured') return state.raw !== '0' && state.raw !== 'false';
+  return false;
+}
+
+/** 当前长期记忆授权是否「可被信任地读取」（false 时调用方必须按最严拒绝处理）。 */
+export function isLongTermMemoryReadable(): boolean {
+  return isTrustworthy(readLongTermMemoryState());
 }
 
 export function setLongTermMemoryEnabled(enabled: boolean): boolean {
@@ -63,17 +116,28 @@ export function setLongTermMemoryEnabled(enabled: boolean): boolean {
  * - 用户在「设置 → 联网与 Agent 接入」关闭后持久化为 '0' 并立即收紧网络策略至 L2。
  */
 export function webAccessEnabled(): boolean {
-  const raw = readRaw(WEB_ACCESS_ENABLED_KEY);
-  if (raw === null) {
+  const state = readSettingState(WEB_ACCESS_ENABLED_KEY);
+  // 读取失败 / 缺租户上下文 → 按「未授权」处理（fail-closed），
+  // 否则库一坏就会把「用户已关闭联网」翻转成「允许联网」。
+  if (state.kind === 'read-failed' || state.kind === 'no-tenant-context') return false;
+  if (state.kind === 'unconfigured') {
     const policy = resolveNetworkPolicy();
     return !policy.offlineOnly;
   }
-  return raw === '1' || raw === 'true';
+  return state.raw === '1' || state.raw === 'true';
+}
+
+/** 联网开关的五态结论（前端与诊断统一取值，避免「显示开着、实际拒绝」的错位）。 */
+export function readWebAccessState(): SettingReadState {
+  return readSettingState(WEB_ACCESS_ENABLED_KEY);
 }
 
 export function syncNetworkGrantsFromSettings(): void {
   try {
-    setNetworkGrants({ allowResearch: webAccessEnabled() });
+    const enabled = webAccessEnabled();
+    // 联网研究（L3 外部检索）与网页访问（L3 正文读取/联网搜索）同源同开关；
+    // 远端同步（remote-sync）**不受**这个开关影响——它有自己的授权轴。
+    setNetworkGrants({ allowResearch: enabled, allowWebAccess: enabled });
   } catch {
     /* 尚未开库时保持默认策略 */
   }
@@ -81,7 +145,7 @@ export function syncNetworkGrantsFromSettings(): void {
 
 export function setWebAccessEnabled(enabled: boolean): boolean {
   writeRaw(WEB_ACCESS_ENABLED_KEY, enabled ? '1' : '0');
-  setNetworkGrants({ allowResearch: enabled });
+  setNetworkGrants({ allowResearch: enabled, allowWebAccess: enabled });
   return webAccessEnabled();
 }
 
@@ -139,6 +203,9 @@ export function networkSettingsView() {
     offlineOnly: policy.offlineOnly,
     runtimeMode: policy.runtimeMode ?? 'web',
     maxLevel: policy.maxLevel,
+    // B5：逐能力结论与「判定」同源，前端显示不再自己推断（避免显示与执行不一致）
+    capabilities: policy.capabilities,
+    grants: policy.grants,
     customSearchUrl: custom.url,
     hasCustomSearchKey: custom.hasApiKey,
     defaultEngine: custom.url ? 'custom' : 'builtin_public',

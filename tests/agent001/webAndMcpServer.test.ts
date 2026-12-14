@@ -208,12 +208,14 @@ test('A02 网页正文读取强制 SSRF 防护与 URL 提取', async () => {
   const urls = webAccess.extractUrlsFromText('请帮我总结 https://example.com/docs/mcp 和 http://127.0.0.1:9999/admin');
   assert.deepEqual(urls, ['https://example.com/docs/mcp', 'http://127.0.0.1:9999/admin']);
 
+  // ARCH-001B B5：联网开关读取已改为 fail-closed（读不到即拒绝），
+  // 因此直接调用需显式进入租户上下文，否则会先被「联网未开启」拦下、遮蔽真正的 SSRF 断言。
   await assert.rejects(
-    () => webAccess.fetchWebPageText('http://127.0.0.1:9999/secret'),
+    () => withDb(() => webAccess.fetchWebPageText('http://127.0.0.1:9999/secret')),
     /本机|内网|安全|拒绝|allowed|local/i,
   );
   await assert.rejects(
-    () => webAccess.fetchWebPageText('file:///etc/passwd'),
+    () => withDb(() => webAccess.fetchWebPageText('file:///etc/passwd')),
     /仅支持抓取 http/i,
   );
 });

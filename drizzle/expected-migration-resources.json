@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kind": "shinian.migration-resources",
-  "generatedAt": "2026-12-09T10:00:45.672Z",
+  "generatedAt": "2026-12-14T03:45:51.126Z",
   "generator": "scripts/ci/write-expected-migration-resources.mjs",
   "dirs": {
     "tenant": [
@@ -169,6 +169,16 @@
         "path": "0031_sync_engine.sql",
         "bytes": 11399,
         "sha256": "cb4564ed62980d326546e4bc8255253d414e568353084a0cf5402e633a296e2b"
+      },
+      {
+        "path": "0032_diary_derived_privacy_scrub.sql",
+        "bytes": 16352,
+        "sha256": "5e73b820675ac62fbcdd5a6e46034ebcd3300a8dbd7a4ca28eedaef74737e810"
+      },
+      {
+        "path": "0033_sync_pending_refs.sql",
+        "bytes": 1784,
+        "sha256": "61354f990ed6f39ea19e47f37be2e577f0d0f90d2cf4ec078183d0e291f00738"
       },
       {
         "path": "meta/0000_snapshot.json",
