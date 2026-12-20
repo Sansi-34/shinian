@@ -1,19 +1,9 @@
 {
-  "schemaVersion": 7,
+  "schemaVersion": 8,
   "purpose": "tests/arch001/pending/ 下每个用例都是**已确认但尚未修复**的缺陷复现用例，当前必须失败。本清单由 scripts/arch/runPendingRegression.mjs 严格比对：出现未登记的新失败 → 失败；登记过的用例开始通过 → 同样失败（强制在修复阶段移出 pending 并升级为正式回归）。",
-  "owner": "ARCH-001A / 001B / 001C / 001F",
+  "owner": "ARCH-001A / 001B / 001C / 001F / 001G",
   "note": "只有 expectedFailures 参与闸门比对；resolvedItems 仅作历史说明，不参与判定。",
-  "expectedFailures": [
-    {
-      "name": "SC-04b 尝试引用的计划不在同步白名单内时，plan_id 不得被静默清空",
-      "file": "tests/arch001/pending/scenarios/s04-sync-foreign-key-order.test.ts",
-      "defect": "attempts 上有复合外键 FOREIGN KEY (plan_id, plan_revision) REFERENCES plan_versions(plan_id, revision)，而 plan_versions 属本地专属数据、不参与跨端同步。跨设备到达的 attempt 无法在本地满足该外键：旧实现只能把 plan_id 置 NULL（静默切断跨页依赖），若改为保留则会 FOREIGN KEY constraint failed（已实测）。",
-      "rootCause": "设计矛盾：参与同步的表对本地专属表设了硬外键。",
-      "requiredFix": "重建 attempts 表去掉该复合外键（改为领域层校验）。但 attempts 被视图 workspace_node_topics 引用，DROP TABLE 会因 'error in view workspace_node_topics: no such table: main.attempts' 失败，必须先重建依赖视图，属独立的高风险 schema 手术。",
-      "fixPhase": "ARCH-001G（schema 手术）",
-      "severity": "P1"
-    }
-  ],
+  "expectedFailures": [],
   "resolvedItems": [
     {
       "name": "SC-01 同日不同 UUID 的日记同步被静默删除",
@@ -55,6 +45,12 @@
       "resolvedIn": "ARCH-001F",
       "note": "原 pending 用例读取了不存在的 `result.files` 字段（真实返回是 { filename, zip, ... }），因此无论产品是否正确都只能失败。产品侧的 17 列扩宽在 001F 已生效；用例已重写为解包真实 ZIP 后断言内容，并新增 SC-10b（有关联实践的日程同样保留标题）。",
       "nowCoveredBy": "tests/arch001/scenarios/s10-standalone-schedule-export.test.ts"
+    },
+    {
+      "name": "SC-04b 尝试引用的计划不在同步白名单内时，plan_id 不得被静默清空",
+      "resolvedIn": "ARCH-001G",
+      "nowCoveredBy": "tests/arch001/scenarios/s04-sync-foreign-key-order.test.ts",
+      "rootCause": "设计矛盾：参与同步的表对本地专属表设了硬外键。"
     }
   ]
 }

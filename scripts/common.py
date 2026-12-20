@@ -28,9 +28,11 @@ class Client:
     def __init__(self, base=BASE):
         self.base = base
         self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar)
-        )
+        handlers = [urllib.request.HTTPCookieProcessor(self.jar)]
+        # 环回测试请求始终直连。opener 创建后再追加空代理不会移除已有的系统代理。
+        if urllib.parse.urlsplit(base).hostname in ("127.0.0.1", "::1", "localhost"):
+            handlers.append(urllib.request.ProxyHandler({}))
+        self.opener = urllib.request.build_opener(*handlers)
 
     def request(self, method, path, data=None):
         url = self.base + urllib.parse.quote(path, safe="/?=&%")

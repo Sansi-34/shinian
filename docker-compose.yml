@@ -12,7 +12,7 @@ services:
       PORT: "3000"
       # 必填：Web 登录工作空间主人账号与密码（密码至少 12 位）
       SHINIAN_OWNER_USERNAME: "${SHINIAN_OWNER_USERNAME:-admin}"
-      SHINIAN_OWNER_PASSWORD: "${SHINIAN_OWNER_PASSWORD:-ChangeMe_Shinian_2026!}"
+      SHINIAN_OWNER_PASSWORD: "${SHINIAN_OWNER_PASSWORD:?请设置工作区密码，至少 12 个字符}"
       # 必填（公网/域名访问时）：允许访问的域名或服务器 IP，多个用英文逗号分隔
       # 例如：shinian.yourdomain.com,1.2.3.4
       SHINIAN_ALLOWED_HOSTS: "${SHINIAN_ALLOWED_HOSTS:-localhost,127.0.0.1}"

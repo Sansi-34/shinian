@@ -82,13 +82,22 @@ export interface CompletionReport {
   readonly failures: ReadonlyArray<{ id: string; column: string; error: string }>;
 }
 
+type ReferencePolicy = (type: SyncEntityType) => readonly {
+  kind: string; column: string; targetTable: string; targetColumn?: string;
+}[];
+
+function referenceColumn(column: string): string {
+  if (!/^[a-z_]+_id$/.test(column)) throw new Error('待补全列必须是引用 ID');
+  return column;
+}
+
 /**
  * 关系补全：把所有「目标已存在」的待补全引用回填到实体行上。
  *
  * 必须在同一事务内、且在**全部实体落库之后**调用。
  * 回填只做 `UPDATE`，不插入、不删除，因此不会制造新的墓碑或冲突。
  */
-export function completePendingRefs(): CompletionReport {
+export function completePendingRefs(rulesFor: ReferencePolicy): CompletionReport {
   const rows = sqlite
     .prepare(
       `SELECT id, entity_type, entity_id, column_name, target_table, target_column, target_value
@@ -124,11 +133,15 @@ export function completePendingRefs(): CompletionReport {
   const now = Date.now();
 
   for (const row of rows) {
-    const entityTable = tableOf[row.entity_type];
-    if (!entityTable) {
+    const entityTable = Object.hasOwn(tableOf, row.entity_type) ? tableOf[row.entity_type] : null;
+    const rule = entityTable && rulesFor(row.entity_type as SyncEntityType)
+      .find((entry) => entry.kind === 'deferred' && entry.column === row.column_name);
+    if (!entityTable || !rule || rule.targetTable !== row.target_table || (rule.targetColumn ?? 'id') !== row.target_column) {
+      failures.push({ id: row.id, column: row.column_name, error: '未登记的同步引用' });
       stillPending += 1;
       continue;
     }
+    const pk = row.entity_type === 'experience_note' ? 'capture_id' : 'id';
     // 父是否已到达？同时确认实体本身还在（可能已被同步删除）。
     const targetReady = sqlite
       .prepare(`SELECT 1 AS ok FROM ${row.target_table} WHERE ${row.target_column} = ? LIMIT 1`)
@@ -138,7 +151,7 @@ export function completePendingRefs(): CompletionReport {
       continue;
     }
     const entityReady = sqlite
-      .prepare(`SELECT 1 AS ok FROM ${entityTable} WHERE id = ? LIMIT 1`)
+      .prepare(`SELECT 1 AS ok FROM ${entityTable} WHERE ${pk} = ? LIMIT 1`)
       .get(row.entity_id);
     if (!entityReady) {
       // 实体已不存在：这条待补全引用永远无法成立，标记为已处理避免无限累积。
@@ -150,7 +163,7 @@ export function completePendingRefs(): CompletionReport {
 
     try {
       sqlite
-        .prepare(`UPDATE ${entityTable} SET ${row.column_name} = ? WHERE id = ?`)
+        .prepare(`UPDATE ${entityTable} SET ${referenceColumn(row.column_name)} = ? WHERE ${pk} = ? AND ${referenceColumn(row.column_name)} IS NULL`)
         .run(row.target_value, row.entity_id);
       sqlite.prepare('UPDATE sync_pending_refs SET resolved_at = ? WHERE id = ?').run(now, row.id);
       resolved += 1;

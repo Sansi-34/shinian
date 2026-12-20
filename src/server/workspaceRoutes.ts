@@ -115,7 +115,7 @@ const reference = z.object({
 const attempt = z.object({
   id: resourceId, captureId: resourceId.nullable(), topicId: resourceId.nullable(), planId: resourceId.nullable(),
   planStepId: resourceId.nullable(), planRevision: revision.nullable(), step: z.string(),
-  state: z.enum(['todo', 'in_progress', 'done', 'cancelled']), revision, ...dates,
+  state: practice.practiceCreate.shape.state.unwrap(), revision, ...dates,
   resultText: z.string().nullable(), outcome: z.string().nullable(), observedAt: timeMs.nullable(),
   actionDescription: z.string().nullable(), problems: z.string().nullable(),
   openQuestions: z.string().nullable(), followUp: z.string().nullable(),

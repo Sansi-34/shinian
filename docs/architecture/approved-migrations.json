@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "kind": "shinian.approved-migrations",
+  "baselineRef": "docs/architecture/baseline/migrations.json",
+  "policy": {
+    "historicalBaselineImmutable": true,
+    "newMigrationsEol": "lf",
+    "manualReviewRequired": true,
+    "note": "本文件由维护者人工审阅并登记基线之后的新增迁移，绝不接受自动脚本静默覆盖。新增未来迁移（如 0036+）时，请人工核对 SQL 语义、确认纯 LF 换行并手动追加条目，随后运行 node scripts/ci/write-expected-migration-resources.mjs 派生运行时清单。"
+  },
+  "dirs": {
+    "tenant": [
+      {
+        "name": "0034_attempt_plan_reference.sql",
+        "bytes": 10980,
+        "sha256": "1e6f0efcbfdcf2d7475f5ad953d2bfc237505f9afad8c1658c8f3891b8570332",
+        "eol": "lf",
+        "stage": "ARCH-001G",
+        "summary": "重建 attempts 表移除指向本地 plan_versions 的复合外键（SC-04b），保留全部数据、索引、触发器与视图"
+      },
+      {
+        "name": "0035_fts_projection.sql",
+        "bytes": 1343,
+        "sha256": "a81106391f03b2b4a379d85f45ec734000ea419dc0fa82385876b3ac0a1bd29f",
+        "eol": "lf",
+        "stage": "ARCH-001G",
+        "summary": "新增 search_fts_progress 与 search_fts_dirty 本地派生 FTS5 索引进度表与重试队列"
+      },
+      {
+        "name": "0036_sync_entity_baselines.sql",
+        "bytes": 818,
+        "sha256": "87091a46f01ac2e2b34fe4c9e906203da9cbffb668680f574ef75b6de8c91aa5",
+        "eol": "lf",
+        "stage": "ARCH-001I.1",
+        "summary": "新增 sync_entity_baselines 本机同步实体远端基线与在途推送摘要表（仅存版本与单向 SHA-256 哈希，不存正文）"
+      },
+      {
+        "name": "0037_sync_quarantine.sql",
+        "bytes": 1351,
+        "sha256": "152fad5aa4332ad89f9a5be7ce5fa75811e1a26f2d959ba3e8fa632f85dc6118",
+        "eol": "lf",
+        "stage": "ARCH-001I.2",
+        "summary": "新增 sync_quarantine_items 本机同步隔离与人工恢复队列元数据表（不参与跨端同步，绝不存已清洗 AI 草稿正文）"
+      }
+    ],
+    "control": []
+  },
+  "meta": {
+    "tenant": [
+      {
+        "path": "meta/0000_snapshot.json",
+        "bytes": 8322,
+        "sha256": "e8dc18d86f15d1f5c1417b68271bf8bc315279b10a572f5457e025db91bc33c6",
+        "frozen": true
+      },
+      {
+        "path": "meta/0001_snapshot.json",
+        "bytes": 9344,
+        "sha256": "b1c69254667338b0c7ce9bc5b0fca3ed2cf5bb92d1c87fc908dc3f1691577c0f",
+        "frozen": true
+      },
+      {
+        "path": "meta/0002_snapshot.json",
+        "bytes": 10188,
+        "sha256": "df5a50c4a5de63d78937799d8c1cbd8167fc843b3f61b0bb46c0a0c945ca66e8",
+        "frozen": true
+      },
+      {
+        "path": "meta/_journal.json",
+        "bytes": 1176,
+        "sha256": "c5d1831e499084d420123063106aa802cc48e144b11870643b8e85cf0ff27708",
+        "frozen": true
+      }
+    ],
+    "control": []
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "todo": ["todo", "in_progress", "done", "interrupted", "cancelled"],
+  "in_progress": ["in_progress", "todo", "done", "interrupted", "cancelled"],
+  "done": ["done", "todo"],
+  "interrupted": ["interrupted", "todo", "in_progress", "done", "cancelled"],
+  "cancelled": []
+}

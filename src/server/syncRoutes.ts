@@ -19,6 +19,7 @@ import { SYNC_SCOPE, hasAgentScope, recordAgentAudit, type AuthenticatedAgentTok
 import {
   SYNC_ENTITY_TYPES,
   applyClientPush,
+  executeSyncQuarantineAction,
   getLocalLatestSeq,
   getSyncRemoteConfigView,
   getSyncServerStatus,
@@ -113,6 +114,20 @@ const syncPatchBody = z.strictObject({
   resetCursors: z.boolean().optional(),
 });
 
+const quarantineActionBody = z.strictObject({
+  action: z.enum([
+    'preserve_copy',
+    'apply_via_two_step',
+    'adopt_remote',
+    'keep_local_preserve_remote',
+    'revalidate_retry',
+  ]),
+  expectedLocalRevision: z.number().int().nullable().optional(),
+  expectedRemoteRevision: z.number().int().nullable().optional(),
+  expectedLocalHash: z.string().max(128).nullable().optional(),
+  expectedRemoteHash: z.string().max(128).nullable().optional(),
+});
+
 const pushBodySchema = z.object({
   deviceId: z.string().trim().max(80).optional(),
   deviceName: z.string().trim().max(80).optional(),
@@ -122,6 +137,7 @@ const pushBodySchema = z.object({
       entityId: z.string().trim().min(1).max(240),
       op: z.enum(['upsert', 'delete']),
       baseRevision: z.number().int().nullable().optional(),
+      baseHash: z.string().max(128).nullable().optional(),
       revision: z.number().int().optional(),
       updatedAt: z.number().optional(),
       data: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -279,5 +295,34 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     const ok = resolveSyncConflict(id);
     if (!ok) return reply.code(404).send({ error: 'conflict_not_found', message: '未找到冲突记录。' });
     return { ok: true, status: getSyncRemoteConfigView() };
+  });
+
+  app.post('/api/settings/sync/quarantine/:id/action', async (req, reply) => {
+    if (!requireHumanOwner(req, reply)) return;
+    const { id } = req.params as { id: string };
+    const controller = new AbortController();
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    });
+    try {
+      const parsed = quarantineActionBody.parse(req.body ?? {});
+      const result = await executeSyncQuarantineAction(id, parsed, controller.signal);
+      return reply.code(result.statusCode).send(result);
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        return reply.code(400).send({
+          ok: false,
+          code: 'invalid_quarantine_action',
+          message: err.issues[0]?.message ?? '隔离处置参数不合法',
+          status: getSyncRemoteConfigView(),
+        });
+      }
+      return reply.code(500).send({
+        ok: false,
+        code: 'quarantine_action_failed',
+        message: err instanceof Error ? err.message : String(err),
+        status: getSyncRemoteConfigView(),
+      });
+    }
   });
 }

@@ -1,5 +1,5 @@
 import { handleLocalRequest, type LocalResponse } from '../standalone/handlers';
-import { ensureAccount, loadDb, mutate, replayOperation, rememberOperation, uid } from '../standalone/store';
+import { addLocalAttempt, ensureAccount, isAttemptState, loadDb, mutate, replayOperation, rememberOperation, uid } from '../standalone/store';
 import { localExport } from '../standalone';
 import { MEMORY_KIND_OPTIONS, type PersonalMemory, type PracticeAttempt, type WorkspaceAiReference } from '../types';
 import { EXPERIENCE_ID, MEMORY_ENABLED_KEY, MEMORY_KEY, readLocal, SAMPLE_TOPIC, seedMemories, TOPIC_ID } from './data';
@@ -91,14 +91,15 @@ function createPractice(body: Input): LocalResponse {
   const now = Date.now();
   const resultText = typeof body.resultText === 'string' ? body.resultText.trim() || null : null;
   const id = uid();
-  const state = body.state === 'done' || body.state === 'in_progress' || body.state === 'cancelled' ? body.state : 'todo';
+  const state = body.state === undefined ? 'todo' : body.state;
+  if (!isAttemptState(state)) return fail(400, 'invalid_attempt', '尝试状态无效');
   const outcome = body.outcome === 'success' || body.outcome === 'failure' || body.outcome === 'undetermined' ? body.outcome : null;
   return mutate((draft) => {
     if (!body.captureId) draft.captures.push({ id: captureId, rawText: step, kind: 'thought', revision: 1, createdAt: now, updatedAt: now, archivedAt: null });
     if (topicId && !draft.topicMembers.some((item) => item.topicId === topicId && item.captureId === captureId)) {
       draft.topicMembers.push({ topicId, captureId, addedAt: now });
     }
-    draft.attempts.push({
+    addLocalAttempt(draft, {
       id, captureId, step, state, resultText, outcome, observedAt: resultText ? now : null,
       sourceUrl: null, revision: 1, createdAt: now, updatedAt: now, origin: 'manual',
       actionDescription: null, estimatedMinutes: null, sourceExperienceId: null, sourceReviewId: null,

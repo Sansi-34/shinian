@@ -9,6 +9,7 @@
  *  2. `commitDailyPlan()`：由用户预览、勾选、微调后显式点击「确认写入」触发，
  *     在一个 SQLite 事务内幂等落盘为：结构化念头 + 按时段/优先级标记的实践待办 + 可选避冲突日程块。
  */
+import { insertAttempt } from '../db/attemptWrites';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
@@ -636,27 +637,16 @@ export function commitDailyPlan(
     const skippedSchedules: CommitDailyPlanResult['skippedSchedules'] = [];
     let scheduledCount = 0;
 
-    const insertAttempt = sqlite.prepare(
-      `INSERT INTO attempts (
-         id, capture_id, step, state, result_text, outcome, source_url, observed_at,
-         revision, created_at, updated_at, origin, action_description, estimated_minutes, topic_id
-       ) VALUES (?, ?, ?, 'todo', NULL, NULL, NULL, NULL, 1, ?, ?, 'ai_suggestion', ?, ?, ?)`,
-    );
-
     for (let idx = 0; idx < input.items.length; idx += 1) {
       const item = input.items[idx]!;
       const attemptId = randomUUID();
       const stepText = `${formatTodoPrefix(item.bucket, item.priority)} ${item.title}`.slice(0, 500);
-      insertAttempt.run(
-        attemptId,
-        captureId,
-        stepText,
-        now + idx,
-        now + idx,
-        item.why?.trim() ? item.why.trim().slice(0, 400) : null,
-        item.estimatedMinutes ?? null,
-        validTopicId,
-      );
+      insertAttempt({
+        id: attemptId, captureId, step: stepText, origin: 'ai_suggestion',
+        createdAt: now + idx, updatedAt: now + idx, topicId: validTopicId,
+        actionDescription: item.why?.trim().slice(0, 400) || null,
+        estimatedMinutes: item.estimatedMinutes ?? null,
+      });
 
       let scheduleId: string | null = null;
       let usedStart: string | null = null;

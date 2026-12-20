@@ -24,8 +24,43 @@ import {
   type PendingRefInput,
 } from './sync/apply/pendingRefs';
 import { assertSyncRow, toSyncRowRejection, type SyncRowRejection } from './sync/apply/assertSyncRow';
+import {
+  classifyPushUpsertAgainstMissingRemote,
+  hasDiaryWriting,
+  isGeneratedDiary,
+  isRealPushContentConflict,
+  isSameSyncRow,
+} from '../core/syncEchoPolicy';
+import type { SyncPushItemOutcome } from '../core/syncQuarantinePolicy';
+import {
+  clearBaselinesForServer,
+  persistPulledCursor,
+  persistSyncRunState,
+  readRemoteEntityChangelogStatus,
+  recordAckedBaseline,
+  saveConflictCopyRecord,
+} from '../db/syncBaselines';
+import { applyPullPageInGuard } from '../db/syncPullApply';
+import {
+  clearQuarantineForServer,
+  countOpenQuarantineItems,
+  listQuarantineRecords,
+  markQuarantineResolvedByKeyInTx,
+  toQuarantinePublicItem,
+  upsertQuarantineItemInTx,
+  type SyncQuarantinePublicItem,
+} from '../db/syncQuarantine';
+import { formatSyncSummary } from '../db/syncPushCommit';
+import { runSyncPushPages } from '../db/syncPushRunner';
+import { invalidateSyncBinding, withSyncBinding } from '../db/syncBinding';
+import {
+  runQuarantineRecoveryAction,
+  type SyncQuarantineActionInput,
+  type SyncQuarantineActionResponse,
+} from '../db/syncQuarantineRecovery';
 import os from 'node:os';
 import { defaultTenant, runWithTenant, sqlite } from '../db/db';
+import { InvalidAttemptTransitionError, upsertSyncedAttempt } from '../db/attemptWrites';
 import { createGuardedFetch, decryptSecret, encryptSecret } from './aiSettings';
 import { invalidateAskSourcesForDeletedAttempts, invalidateAskSourcesForDeletedCapture } from './askData';
 import { invalidateGenerationContextsForDeletedAttempts } from './aiExperience';
@@ -34,7 +69,7 @@ import {
   invalidateExperienceSourcesForDeletedAttempts,
   invalidateExperienceSourcesForDeletedCapture,
 } from './experienceService';
-import { rebuildFtsIndex } from './ftsSearchService';
+import { refreshChangedFtsDocuments } from './ftsSearchService';
 import {
   invalidateStageReviewSourcesForDeletedAttempts,
   invalidateStageReviewSourcesForDeletedCapture,
@@ -159,6 +194,7 @@ const TABLE_SPECS: Record<SyncEntityType, TableSpec> = {
 
 export interface SyncChangeItem {
   seq: number;
+  coveredSeq?: number;
   entityType: SyncEntityType;
   entityId: string;
   op: 'upsert' | 'delete';
@@ -172,15 +208,17 @@ export interface SyncPushConflict {
   entityId: string;
   localRevision: number;
   remoteRevision: number;
-  remoteData: Record<string, unknown>;
+  remoteData: Record<string, unknown> | null;
   reason: string;
   /**
    * 冲突类型（B1）：
    *  - content（缺省）：同一实体 id 的并发文本修改 —— 保留云端版 + 本地另存副本；
    *  - usiness-key：日记「同日同范围同主题但 id 不同」—— **双方都不覆盖**，
    *    云端已保全远端版，推送方只需知道「这条没能写进去」并登记冲突。
+   *  - remote-deleted：服务端有确凿删除墓碑，拒绝复活原 id 并保全本地未推内容；
+   *  - remote-missing：服务端缺失且无删除历史（证据不足），拒绝静默复活并保留本地版本。
    */
-  kind?: 'content' | 'business-key';
+  kind?: 'content' | 'business-key' | 'remote-deleted' | 'remote-missing';
 }
 
 export interface SyncConflictRecord {
@@ -214,6 +252,8 @@ export interface SyncRemoteConfigView {
   lastPullCount: number;
   lastPushCount: number;
   unresolvedConflicts: SyncConflictRecord[];
+  quarantinedCount: number;
+  quarantinedItems: SyncQuarantinePublicItem[];
 }
 
 export interface SyncRunSummary {
@@ -221,6 +261,7 @@ export interface SyncRunSummary {
   pulled: number;
   pushed: number;
   conflicts: number;
+  quarantined?: number;
   lastPulledSeq: number;
   lastPushedSeq: number;
   elapsedMs: number;
@@ -256,16 +297,25 @@ export function notifySyncChange(latestSeq?: number): void {
  *  底层数据库助手：防循环锁、基线补录、按表读写与安全删除
  * ========================================================================== */
 
-function withSyncApplyGuard<T>(fn: () => T): T {
+/** 单 SQLite 写事务双段原子执行：guard=1 仅包远端业务表应用，guard=0 后同事务落盘副本、冲突、隔离、基线、游标与 FTS。 */
+export function runAtomicSyncTransaction<TGuarded, TResult>(
+  inGuard: () => TGuarded,
+  afterGuard: (guarded: TGuarded) => TResult,
+): TResult {
   const tx = sqlite.transaction(() => {
     sqlite.prepare('INSERT OR REPLACE INTO sync_apply_guard (id, active) VALUES (1, 1)').run();
-    try {
-      return fn();
-    } finally {
-      sqlite.prepare('INSERT OR REPLACE INTO sync_apply_guard (id, active) VALUES (1, 0)').run();
-    }
+    const guarded = inGuard();
+    completePendingRefs(referenceRulesOf);
+    sqlite.prepare('UPDATE sync_apply_guard SET active=0 WHERE id=1').run();
+    const result = afterGuard(guarded);
+    refreshChangedFtsDocuments();
+    return result; // 任一阶段异常时 SQLite 整批回滚（原文完好、无孤立副本、无误确认、guard=0）。
   });
   return tx();
+}
+
+export function getSyncTableColumns(entityType: SyncEntityType): readonly string[] {
+  return TABLE_SPECS[entityType].columns;
 }
 
 export function getLocalLatestSeq(): number {
@@ -284,6 +334,8 @@ function readEntityRow(entityType: SyncEntityType, entityId: string): Record<str
   const row = sqlite
     .prepare(`SELECT ${colsSql} FROM ${spec.table} WHERE ${spec.pk} = ? LIMIT 1`)
     .get(entityId) as Record<string, unknown> | undefined;
+  // 对外的拉取结果、客户端推送快照、摘要及冲突回包共享同一投影。只修改当前查询结果。
+  if (row && entityType === 'diary' && isGeneratedDiary(row)) row.body_markdown = '';
   return row ?? null;
 }
 
@@ -324,20 +376,8 @@ export function ensureBaselineChangelog(): number {
 }
 
 /**
- * ARCH-001F：外键处理改为**按引用策略表**执行（见 `sync/entities/referencePolicy`）。
- *
- * 旧实现对每一列都做「父不存在 → 置 NULL」，把三类语义完全不同的引用混为一谈：
- *
- *  | 引用 | 旧行为 | 后果 | 现在 |
- *  | --- | --- | --- | --- |
- *  | `attempt.capture_id`（必填父） | 置 NULL 后照样落库 | **孤儿尝试**：界面看不到归属、导出多一条、永不级联清理 | 整行跳过 + 计入 skipped |
- *  | `topic.next_attempt_id`（软引用） | 置 NULL | 同批次里 topic(2) 早于 attempt(5)，**钉住关系永久丢失** | 原样保留，父到达后自愈 |
- *  | `attempt.plan_id`（本地专属） | 置 NULL | `plans` 不在同步白名单，**每次同步都切断一次跨页依赖** | 永不改动 |
- *
- * 返回 `null` 一律表示「整行跳过」，调用方必须计入 skipped 并上报原因。
- *
- * 自愈依据（已实测）：这些列在 SQLite 侧**没有强制外键**，悬空值可正常插入；
- * 父实体后续到达时引用天然生效，无需重写，也不需要「回填队列」。
+ * 必填父缺失跳过该行，deferred 引用在写成功后登记等待补全。
+ * 0034 起本地专属计划只有来源标识，不能清空或查询对端计划。
  */
 function sanitizeForeignKeys(
   entityType: SyncEntityType,
@@ -371,15 +411,7 @@ function sanitizeForeignKeys(
       diagnostics?.skipped.push({ entityType, column: rule.column, value, reason: rule.note });
       return null;
     }
-    /**
-     * deferred：父尚未到达。
-     *
-     * 外键会立刻检查（已实测 `topics.next_attempt_id` / `attempts.plan_id` 都会失败），
-     * 因此本次写入必须给 NULL —— 但**同时把原值登记到 sync_pending_refs**，
-     * 第二遍（completePendingRefs）在全部实体落库之后统一回填。
-     *
-     * 这就是"实体落库与关系补全分离"：引用不会被永久清空，只是暂时让位给外键。
-     */
+    // 延迟引用短暂置空，保留原值以便父到达后回填。
     diagnostics?.deferred.push({ entityType, column: rule.column, value, reason: rule.note });
     pendingRefs.push({
       entityType,
@@ -397,30 +429,33 @@ function sanitizeForeignKeys(
   return out;
 }
 
+function nonAttemptTable(table: string): string {
+  if (table === 'attempts' || !/^[a-z_]+$/.test(table)) throw new Error('非法同步写入表');
+  return table;
+}
+
 function upsertEntityRaw(
   entityType: SyncEntityType,
   data: Record<string, unknown>,
-  pendingRefs: PendingRefInput[] = [],
+  entityId: string,
 ): boolean {
   const spec = TABLE_SPECS[entityType];
+  if (data[spec.pk] !== entityId) throw new Error('同步记录与实体主键不一致');
+  const pendingRefs: PendingRefInput[] = [];
   const safe = sanitizeForeignKeys(entityType, data, undefined, pendingRefs);
   if (!safe) return false;
 
   const pkVal = safe[spec.pk];
   if (typeof pkVal !== 'string' || !pkVal.trim()) return false;
 
-  /**
-   * 日记有 UNIQUE(scope_type, period_key, COALESCE(topic_id, '')) 约束。
-   *
-   * ARCH-001B B1：**旧实现在这里直接 DELETE 同日的另一条日记再插入**，
-   * 于是「两台设备各自为同一天写日记」时，先到的那条连同它的历史修订与来源
-   * 被静默删除，且不留任何冲突记录。
-   *
-   * 现在：同日不同 id 一律视为**自然业务键冲突**，绝不删除、绝不覆盖。
-   * 冲突的识别与保全由调用方（applyClientPush / pull 阶段）在事务内完成，
-   * 这里只负责「不要写进去」——返回 false 让上层按冲突处理。
-   */
+  if (entityType === 'attempt') {
+    upsertSyncedAttempt(safe, spec.columns);
+    for (const ref of pendingRefs) recordPendingRef(ref);
+    return true;
+  }
+  // 业务键冲突由调用方保全，不能覆盖本地日记。
   if (entityType === 'diary') {
+    if (isGeneratedDiary(safe)) safe.body_markdown = '';
     const sameDay = findSameDayDiary(safe);
     if (sameDay !== null && sameDay.id !== pkVal) return false;
   }
@@ -445,15 +480,16 @@ function upsertEntityRaw(
 
   sqlite
     .prepare(
-      `INSERT INTO ${spec.table} (${cols.join(', ')})
+      `INSERT INTO ${nonAttemptTable(spec.table)} (${cols.join(', ')})
        VALUES (${placeholders})
        ON CONFLICT(${spec.pk}) DO UPDATE SET ${updateAssignments}`,
     )
     .run(...values);
+  for (const ref of pendingRefs) recordPendingRef(ref);
   return true;
 }
 
-function deleteEntityRaw(entityType: SyncEntityType, entityId: string): boolean {
+function deleteEntityRaw(entityType: SyncEntityType, entityId: string, preserveDiaryCopy = true): boolean {
   if (entityType === 'capture') {
     const existing = sqlite
       .prepare('SELECT id, kind FROM captures WHERE id = ? LIMIT 1')
@@ -492,22 +528,14 @@ function deleteEntityRaw(entityType: SyncEntityType, entityId: string): boolean 
    * **用户已确认的正文或手写反思**，静默删除就等于用一次远端删除销毁用户的写作成果。
    * 因此删除前先把内容保全为冲突副本，再执行墓碑删除（墓碑语义本身不变，S04 依赖它）。
    */
-  if (entityType === 'diary') {
-    const row = sqlite
-      .prepare('SELECT id, status, origin, body_markdown, user_reflection, lock_version FROM growth_diaries WHERE id = ?')
-      .get(entityId) as
-      { id: string; status: string; origin: string; body_markdown: string; user_reflection: string; lock_version: number }
-      | undefined;
-    const userAuthored =
-      row !== undefined
-      && (String(row.user_reflection ?? '').trim().length > 0 || String(row.status ?? '') === 'user_confirmed')
-      && String(row.body_markdown ?? '').trim().length > 0;
-    if (row && userAuthored) {
-      saveConflictCopy({
+  if (entityType === 'diary' && preserveDiaryCopy) {
+    const row = readEntityRow('diary', entityId);
+    if (row && hasDiaryWriting(row)) {
+      saveConflictCopyRecord({
         entityType: 'diary',
         entityId,
-        localData: row as unknown as Record<string, unknown>,
-        localRevision: row.lock_version,
+        localData: row,
+        localRevision: getRowRevision('diary', row),
         remoteRevision: 0,
         reason:
           `远端删除了这条成长日记，但本机版本包含用户已确认的正文或手写反思，`
@@ -520,107 +548,26 @@ function deleteEntityRaw(entityType: SyncEntityType, entityId: string): boolean 
   return r.changes > 0;
 }
 
+export function readSyncEntityRow(entityType: SyncEntityType, entityId: string): Record<string, unknown> | null {
+  return readEntityRow(entityType, entityId);
+}
+
+export function upsertSyncEntityRow(
+  entityType: SyncEntityType,
+  data: Record<string, unknown>,
+  entityId: string,
+): boolean {
+  return upsertEntityRaw(entityType, data, entityId);
+}
+
+export function getSyncRowRevision(entityType: SyncEntityType, row: Record<string, unknown>): number {
+  return getRowRevision(entityType, row);
+}
+
 function getRowRevision(entityType: SyncEntityType, row: Record<string, unknown>): number {
   const revCol = TABLE_SPECS[entityType].revCol;
   if (!revCol) return 1;
   return Number(row[revCol]) || 1;
-}
-
-/** 判别两个版本是否产生实质文本冲突（仅对用户长文编辑实体：capture / diary）。 */
-function isRealContentConflict(
-  entityType: SyncEntityType,
-  remoteRow: Record<string, unknown>,
-  incomingRow: Record<string, unknown>,
-  incomingBaseRevision: number | null,
-): boolean {
-  if (entityType === 'capture') {
-    const remoteRev = Number(remoteRow.revision) || 1;
-    const remoteText = String(remoteRow.raw_text ?? '');
-    const incomingText = String(incomingRow.raw_text ?? '');
-    if (remoteText === incomingText) return false;
-    if (incomingBaseRevision !== null && incomingBaseRevision < remoteRev) return true;
-    return false;
-  }
-  if (entityType === 'diary') {
-    const remoteRev = Number(remoteRow.lock_version) || 1;
-    const remoteBody = String(remoteRow.body_markdown ?? '');
-    const incomingBody = String(incomingRow.body_markdown ?? '');
-    if (remoteBody === incomingBody) return false;
-    if (incomingBaseRevision !== null && incomingBaseRevision < remoteRev) return true;
-    return false;
-  }
-  return false;
-}
-
-/** 创建不丢失文字的冲突副本文章并登记 sync_conflicts（在 guard=0 下写入，便于副本随后也同步到云端）。 */
-function saveConflictCopy(params: {
-  entityType: SyncEntityType;
-  entityId: string;
-  localData: Record<string, unknown>;
-  localRevision: number;
-  remoteRevision: number;
-  reason: string;
-}): string | null {
-  const now = Date.now();
-  let copyId: string | null = null;
-  let summary = params.reason;
-
-  if (params.entityType === 'capture') {
-    const rawText = String(params.localData.raw_text ?? '').trim();
-    if (rawText) {
-      copyId = `cap-conflict-${now}-${Math.random().toString(36).slice(2, 7)}`;
-      const titleLine = rawText.split(/\r?\n/)[0]?.replace(/^#+\s*/, '').slice(0, 48) || params.entityId;
-      const copyBody =
-        `# [同步冲突副本] ${titleLine}\n\n`
-        + `> 说明：本机在离线或并发状态下修改了笔记 \`${params.entityId}\`（本地 v${params.localRevision} vs 云端 v${params.remoteRevision}）。`
-        + `系统已保留云端最新版，并将你的本地版本完整另存于此，避免丢失任何文字。\n\n---\n\n${rawText}`;
-      sqlite
-        .prepare(
-          `INSERT INTO captures (id, raw_text, kind, revision, archived_at, created_at, updated_at)
-           VALUES (?, ?, 'thought', 1, NULL, ?, ?)`,
-        )
-        .run(copyId, copyBody, now, now);
-      summary = `笔记「${titleLine}」双端同时修改，已将本地改动保全为独立副本 ${copyId}`;
-    }
-  } else if (params.entityType === 'diary') {
-    const body = String(params.localData.body_markdown ?? '').trim();
-    // B1：个人反思是用户手写内容，必须与正文一起保全（旧实现只保存了正文）。
-    const reflection = String(params.localData.user_reflection ?? '').trim();
-    const periodKey = String(params.localData.period_key ?? params.entityId);
-    if (body || reflection) {
-      copyId = `cap-conflict-${now}-${Math.random().toString(36).slice(2, 7)}`;
-      const copyBody =
-        `# [同步冲突副本] 成长日记 ${periodKey}\n\n`
-        + `> 说明：日记 ${periodKey} 双端同时编辑（本地 v${params.localRevision} vs 云端 v${params.remoteRevision}），本地改动已完整保全于此。\n\n---\n\n${body}`
-        + (reflection ? `\n\n## 本机个人反思\n\n${reflection}` : '');
-      sqlite
-        .prepare(
-          `INSERT INTO captures (id, raw_text, kind, revision, archived_at, created_at, updated_at)
-           VALUES (?, ?, 'thought', 1, NULL, ?, ?)`,
-        )
-        .run(copyId, copyBody, now, now);
-      summary = `成长日记 ${periodKey} 双端同时修改，本地版本已另存为副本 ${copyId}`;
-    }
-  }
-
-  sqlite
-    .prepare(
-      `INSERT INTO sync_conflicts
-         (id, entity_type, entity_id, conflict_copy_id, local_revision, remote_revision, summary, resolved, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    )
-    .run(
-      `cnf_${randomUUID().replace(/-/g, '').slice(0, 18)}`,
-      params.entityType,
-      params.entityId,
-      copyId,
-      params.localRevision,
-      params.remoteRevision,
-      summary.slice(0, 300),
-      now,
-    );
-
-  return copyId;
 }
 
 /* ============================================================================
@@ -653,66 +600,67 @@ export function pullSyncChanges(cursor: number, limit = 200): {
   ensureBaselineChangelog();
   const safeCursor = Math.max(0, Math.floor(Number.isFinite(cursor) ? cursor : 0));
   const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 200)));
-  const latestSeq = getLocalLatestSeq();
 
-  const rawRows = sqlite
-    .prepare(
-      `SELECT seq, entity_type, entity_id, op, entity_revision, updated_at
+  return sqlite.transaction(() => {
+    const latestSeq = getLocalLatestSeq();
+    const rawRows = sqlite
+      .prepare(
+        `SELECT seq, entity_type, entity_id, op, entity_revision, updated_at
+           FROM sync_changelog
+          WHERE seq > ?
+          ORDER BY seq ASC
+          LIMIT ?`,
+      )
+      .all(safeCursor, safeLimit) as Array<{
+      seq: number;
+      entity_type: string;
+      entity_id: string;
+      op: 'upsert' | 'delete';
+      entity_revision: number;
+      updated_at: number;
+    }>;
+
+    if (rawRows.length === 0) {
+      return { changes: [], nextCursor: safeCursor, latestSeq, hasMore: false };
+    }
+
+    const nextCursor = rawRows[rawRows.length - 1]!.seq;
+    const latestByKey = new Map<string, (typeof rawRows)[number]>();
+    for (const row of rawRows) {
+      if (!(SYNC_ENTITY_TYPES as readonly string[]).includes(row.entity_type)) continue;
+      latestByKey.set(`${row.entity_type}:${row.entity_id}`, row);
+    }
+
+    const latestEntityLogStmt = sqlite.prepare(
+      `SELECT seq, op, entity_revision
          FROM sync_changelog
-        WHERE seq > ?
-        ORDER BY seq ASC
-        LIMIT ?`,
-    )
-    .all(safeCursor, safeLimit) as Array<{
-    seq: number;
-    entity_type: string;
-    entity_id: string;
-    op: 'upsert' | 'delete';
-    entity_revision: number;
-    updated_at: number;
-  }>;
-
-  if (rawRows.length === 0) {
-    return { changes: [], nextCursor: safeCursor, latestSeq, hasMore: false };
-  }
-
-  const nextCursor = rawRows[rawRows.length - 1]!.seq;
-  // 按 (entity_type, entity_id) 折叠为本批次最新态，避免反复传输中间版本
-  const latestByKey = new Map<string, (typeof rawRows)[number]>();
-  for (const row of rawRows) {
-    if (!(SYNC_ENTITY_TYPES as readonly string[]).includes(row.entity_type)) continue;
-    latestByKey.set(`${row.entity_type}:${row.entity_id}`, row);
-  }
-
-  const changes: SyncChangeItem[] = [];
-  for (const row of latestByKey.values()) {
-    const entityType = row.entity_type as SyncEntityType;
-    if (row.op === 'delete') {
-      changes.push({
-        seq: row.seq,
-        entityType,
-        entityId: row.entity_id,
-        op: 'delete',
-        revision: row.entity_revision,
-        updatedAt: row.updated_at,
-        data: null,
-      });
-    } else {
-      const live = readEntityRow(entityType, row.entity_id);
-      if (!live) {
-        // 行已被后续删除，直接按 delete 墓碑返回
+        WHERE entity_type = ? AND entity_id = ?
+        ORDER BY seq DESC
+        LIMIT 1`,
+    );
+    const changes: SyncChangeItem[] = [];
+    for (const row of latestByKey.values()) {
+      const entityType = row.entity_type as SyncEntityType;
+      const latestLog = latestEntityLogStmt.get(entityType, row.entity_id) as
+        | { seq: number; op: 'upsert' | 'delete'; entity_revision: number }
+        | undefined;
+      const coveredSeq = Math.max(row.seq, latestLog?.seq ?? row.seq);
+      const live = row.op === 'delete' ? null : readEntityRow(entityType, row.entity_id);
+      if (row.op === 'delete' || !live) {
         changes.push({
           seq: row.seq,
+          coveredSeq,
           entityType,
           entityId: row.entity_id,
           op: 'delete',
-          revision: row.entity_revision,
+          revision: latestLog?.entity_revision ?? row.entity_revision,
           updatedAt: row.updated_at,
           data: null,
         });
       } else {
         changes.push({
           seq: row.seq,
+          coveredSeq,
           entityType,
           entityId: row.entity_id,
           op: 'upsert',
@@ -722,22 +670,16 @@ export function pullSyncChanges(cursor: number, limit = 200): {
         });
       }
     }
-  }
 
-  // Upsert 按依赖父→子排序，Delete 按子→父排序
-  changes.sort((a, b) => {
-    if (a.op !== b.op) return a.op === 'upsert' ? -1 : 1;
-    return a.op === 'upsert'
-      ? UPSERT_ORDER[a.entityType] - UPSERT_ORDER[b.entityType]
-      : UPSERT_ORDER[b.entityType] - UPSERT_ORDER[a.entityType];
-  });
+    changes.sort((a, b) => {
+      if (a.op !== b.op) return a.op === 'upsert' ? -1 : 1;
+      return a.op === 'upsert'
+        ? UPSERT_ORDER[a.entityType] - UPSERT_ORDER[b.entityType]
+        : UPSERT_ORDER[b.entityType] - UPSERT_ORDER[a.entityType];
+    });
 
-  return {
-    changes,
-    nextCursor,
-    latestSeq,
-    hasMore: nextCursor < latestSeq,
-  };
+    return { changes, nextCursor, latestSeq, hasMore: nextCursor < latestSeq };
+  })();
 }
 
 export interface IncomingPushChange {
@@ -745,6 +687,7 @@ export interface IncomingPushChange {
   entityId: string;
   op: 'upsert' | 'delete';
   baseRevision?: number | null;
+  baseHash?: string | null;
   revision?: number;
   updatedAt?: number;
   data?: Record<string, unknown> | null;
@@ -757,6 +700,8 @@ export function applyClientPush(
   latestSeq: number;
   /** P0-05：被行校验拒绝并跳过的行明细（**新增**字段，上面 4 个既有字段含义不变）。 */
   rejected?: SyncRowRejection[];
+  /** ARCH-001I.2：逐项结果明细（向后兼容新增字段，供客户端逐项核对确认证据）。 */
+  itemResults?: SyncPushItemOutcome[];
 } {
   ensureBaselineChangelog();
   const valid = incomingChanges
@@ -773,57 +718,127 @@ export function applyClientPush(
 
   let applied = 0; let skipped = 0;
   const conflicts: SyncPushConflict[] = []; const rejected: SyncRowRejection[] = [];
-
-  // 第一遍收集「父尚未到达」的引用，第二遍统一回填（实体落库与关系补全分离）。
-  const batchPendingRefs: PendingRefInput[] = [];
+  const itemResults: SyncPushItemOutcome[] = [];
 
   const tx = sqlite.transaction(() => {
     for (const change of valid) {
+      const spec = TABLE_SPECS[change.entityType];
+      const baseRev = change.baseRevision === undefined || change.baseRevision === null ? null : Number(change.baseRevision);
+      const baseHash = typeof change.baseHash === 'string' && change.baseHash.trim() ? change.baseHash.trim() : null;
+
       if (change.op === 'delete') {
+        const remoteExisting = readEntityRow(change.entityType, change.entityId);
+        if (remoteExisting) {
+          const delCheck = isRealPushContentConflict({
+            entityType: change.entityType,
+            columns: spec.columns,
+            revCol: spec.revCol,
+            remoteRow: remoteExisting,
+            incomingOp: 'delete',
+            incomingRow: null,
+            incomingBaseRevision: baseRev,
+            incomingBaseHash: baseHash,
+          });
+          if (delCheck.conflict) {
+            conflicts.push({
+              entityType: change.entityType,
+              entityId: change.entityId,
+              localRevision: Number(change.revision ?? 1) || 1,
+              remoteRevision: getRowRevision(change.entityType, remoteExisting),
+              remoteData: remoteExisting,
+              reason: delCheck.reason ?? '云端记录已被其他设备更新，已保留远端新版。',
+            });
+            itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'conflict' });
+            continue;
+          }
+        }
         const deleted = deleteEntityRaw(change.entityType, change.entityId);
         if (deleted) {
           applied += 1;
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'applied' });
         } else {
-          // 即使云端已不存在，也补写一条墓碑让其它设备知晓（若尚未记过 delete）
           skipped += 1;
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'skipped_deleted' });
         }
         continue;
       }
 
-      if (!change.data || typeof change.data !== 'object') { skipped += 1; continue; }
+      if (!change.data || typeof change.data !== 'object') {
+        skipped += 1;
+        itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'rejected', code: 'sync_row_not_object' });
+        continue;
+      }
 
-      // P0-05：落库前的行级不变量校验；规则与出处全部在 `sync/apply/assertSyncRow.ts`。
-      // 必须在 upsertEntityRaw 之前，且失败只跳过本行——绝不能靠撞 NOT NULL/CHECK 异常，那会整批回滚。
       const rowCheck = assertSyncRow(change.entityType, change.data);
       if (!rowCheck.ok) {
         rejected.push(toSyncRowRejection(change.entityType, change.entityId, rowCheck)); skipped += 1;
+        itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'rejected', code: rowCheck.code, reason: rowCheck.message });
+        continue;
+      }
+      const pk = spec.pk;
+      if (change.data[pk] !== change.entityId) {
+        rejected.push(toSyncRowRejection(change.entityType, change.entityId, {
+          code: 'sync_row_invalid_primary_key', field: pk, message: '同步记录与实体主键不一致',
+        }));
+        itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'rejected', code: 'sync_row_invalid_primary_key' });
+        skipped += 1;
         continue;
       }
 
       const remoteExisting = readEntityRow(change.entityType, change.entityId);
       if (remoteExisting) {
-        const baseRev = change.baseRevision === undefined || change.baseRevision === null ? null : Number(change.baseRevision);
-        if (isRealContentConflict(change.entityType, remoteExisting, change.data, baseRev)) {
+        if (isSameSyncRow(spec.columns, remoteExisting, change.data)) {
+          skipped += 1;
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'skipped_identical' });
+          continue;
+        }
+        const pushCheck = isRealPushContentConflict({
+          entityType: change.entityType,
+          columns: spec.columns,
+          revCol: spec.revCol,
+          remoteRow: remoteExisting,
+          incomingOp: 'upsert',
+          incomingRow: change.data,
+          incomingBaseRevision: baseRev,
+          incomingBaseHash: baseHash,
+        });
+        if (pushCheck.conflict) {
           conflicts.push({
             entityType: change.entityType,
             entityId: change.entityId,
             localRevision: Number(change.revision ?? getRowRevision(change.entityType, change.data)) || 1,
             remoteRevision: getRowRevision(change.entityType, remoteExisting),
             remoteData: remoteExisting,
-            reason: '云端记录已被其他设备更新，为防覆盖已返回云端最新版并请本机保留冲突副本。',
+            reason: pushCheck.reason ?? '云端记录已被其他设备更新，为防覆盖已返回云端最新版并请本机保留冲突副本。',
           });
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'conflict' });
           continue;
         }
-
-        // 若本地与远端完全一致，跳过无意义重写避免多余 seq 递增
-        if (JSON.stringify(remoteExisting) === JSON.stringify(change.data)) {
-          skipped += 1;
+      } else {
+        const { latestLog, changelogCompacted } = readRemoteEntityChangelogStatus(change.entityType, change.entityId);
+        const incomingRev = change.revision !== undefined ? Number(change.revision) : null;
+        const missingDecision = classifyPushUpsertAgainstMissingRemote({
+          latestLog,
+          changelogCompacted,
+          incomingBaseRevision: baseRev,
+          incomingBaseHash: baseHash,
+          incomingRevision: Number.isFinite(incomingRev) ? incomingRev : null,
+        });
+        if (missingDecision.kind !== 'allow-create') {
+          conflicts.push({
+            entityType: change.entityType,
+            entityId: change.entityId,
+            localRevision: Number(change.revision ?? getRowRevision(change.entityType, change.data)) || 1,
+            remoteRevision: missingDecision.remoteRevision,
+            remoteData: null,
+            reason: missingDecision.reason,
+            kind: missingDecision.kind === 'conflict-remote-deleted' ? 'remote-deleted' : 'remote-missing',
+          });
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'conflict' });
           continue;
         }
       }
 
-      // B1：日记自然业务键冲突（同日 / 同范围 / 同主题，但 id 不同）。
-      // 绝不删除、绝不覆盖：本机那条原样保留，远端那条以冲突副本完整保全并登记冲突。
       if (change.entityType === 'diary') {
         const sameDay = findSameDayDiary(change.data);
         if (sameDay !== null && sameDay.id !== change.entityId) {
@@ -836,42 +851,52 @@ export function applyClientPush(
             remoteData: sameDay as unknown as Record<string, unknown>,
             reason:
               `同日（${String(change.data.period_key ?? '')}）已存在另一条日记（本机 ${sameDay.id}）。`
-              + `为避免丢失任何一方，本机版原样保留，远端版已另存为冲突副本 ${preserved.copyId}。`,
+              + (preserved.copyId ? `本机版原样保留，远端版已另存为冲突副本 ${preserved.copyId}。` : '已保留本机版，未复制未确认的 AI 草稿。'),
             kind: 'business-key',
           });
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'conflict' });
           skipped += 1;
           continue;
         }
       }
 
-      const ok = upsertEntityRaw(change.entityType, change.data, batchPendingRefs);
-      if (ok) applied += 1;
-      else skipped += 1;
+      try {
+        if (upsertEntityRaw(change.entityType, change.data, change.entityId)) {
+          applied += 1;
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'applied' });
+        } else {
+          skipped += 1;
+          itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'skipped_dependency', reason: '必填父依赖未满足' });
+        }
+      } catch (error) {
+        if (!(error instanceof InvalidAttemptTransitionError)) throw error;
+        const remoteRev = remoteExisting ? getRowRevision(change.entityType, remoteExisting) : undefined;
+        rejected.push(toSyncRowRejection(change.entityType, change.entityId, {
+          code: 'sync_row_invalid_transition', field: 'state', message: error.message,
+        }, { transitionCode: error.code, remoteState: error.fromState, remoteRevision: remoteRev }));
+        itemResults.push({
+          entityType: change.entityType,
+          entityId: change.entityId,
+          status: 'rejected',
+          code: 'sync_row_invalid_transition',
+          reason: error.message,
+          remoteState: error.fromState,
+          remoteRevision: remoteRev,
+        });
+        skipped += 1;
+      }
     }
 
-    /**
-     * 第二遍：全部实体已落库，回填本批次里「父已到达」的引用。
-     *
-     * 这一步让「同一批次内 topic 早于 attempt」不再丢钉住关系（SC-03a），
-     * 也让跨批次到达的引用在后续 push 时自愈。
-     */
-    for (const pending of batchPendingRefs) {
-      recordPendingRef(pending);
-    }
-    completePendingRefs();
+    completePendingRefs(referenceRulesOf);
+    refreshChangedFtsDocuments();
   });
   tx();
 
   const latestSeq = getLocalLatestSeq();
   if (applied > 0) {
-    try {
-      rebuildFtsIndex();
-    } catch {
-      /* 索引刷新失败不阻断同步 */
-    }
     notifySyncChange(latestSeq);
   }
-  return { applied, skipped, conflicts, latestSeq, rejected };
+  return { applied, skipped, conflicts, latestSeq, rejected, itemResults };
 }
 
 /* ============================================================================
@@ -980,12 +1005,24 @@ export function resolveSyncConflict(id: string): boolean {
   return res.changes > 0;
 }
 
+function readQuarantineEntityTitle(entityType: SyncEntityType, entityId: string, remoteSnapshot: Record<string, unknown> | null): string {
+  const local = readEntityRow(entityType, entityId);
+  const src = local ?? remoteSnapshot;
+  if (!src) return entityId;
+  const candidate = src.step ?? src.title ?? src.raw_text ?? src.period_key ?? src.content;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim().split(/\r?\n/)[0]!.slice(0, 60) : entityId;
+}
+
 export function getSyncRemoteConfigView(): SyncRemoteConfigView {
   const row = ensureRemoteStateRow();
   const localLatestSeq = getLocalLatestSeq();
   const pendingRow = sqlite
     .prepare("SELECT COUNT(DISTINCT entity_type || ':' || entity_id) AS c FROM sync_changelog WHERE seq > ?")
     .get(row.last_pushed_seq) as { c: number } | undefined;
+  const quarantineRecords = listQuarantineRecords(row.server_url, false);
+  const quarantinedItems = quarantineRecords.map((item) =>
+    toQuarantinePublicItem(item, readQuarantineEntityTitle(item.entityType, item.entityId, item.remoteSnapshot)),
+  );
 
   return {
     enabled: row.enabled === 1,
@@ -1005,6 +1042,8 @@ export function getSyncRemoteConfigView(): SyncRemoteConfigView {
     lastPullCount: row.last_pull_count,
     lastPushCount: row.last_push_count,
     unresolvedConflicts: listSyncConflicts(false),
+    quarantinedCount: countOpenQuarantineItems(row.server_url),
+    quarantinedItems,
   };
 }
 
@@ -1061,26 +1100,28 @@ export function updateSyncRemoteConfig(patch: {
   const shouldReset = patch.resetCursors === true || serverChanged;
   const nextPulled = shouldReset ? 0 : cur.last_pulled_seq;
   const nextPushed = shouldReset ? 0 : cur.last_pushed_seq;
-
-  sqlite
-    .prepare(
+  sqlite.transaction(() => {
+    if (shouldReset) {
+      for (const url of new Set([cur.server_url, nextServerUrl])) {
+        if (!url) continue;
+        clearBaselinesForServer(url);
+        clearQuarantineForServer(url);
+      }
+    }
+    sqlite.prepare(
       `UPDATE sync_remote_state
           SET enabled = ?, server_url = ?, token_cipher = ?, allow_local = ?,
               device_name = ?, auto_sync_interval_sec = ?,
               last_pulled_seq = ?, last_pushed_seq = ?, updated_at = ?
         WHERE id = 'default'`,
-    )
-    .run(
-      nextEnabled,
-      nextServerUrl,
-      nextTokenCipher,
-      nextAllowLocal,
-      nextDeviceName,
-      nextInterval,
-      nextPulled,
-      nextPushed,
-      Date.now(),
+    ).run(
+      nextEnabled, nextServerUrl, nextTokenCipher, nextAllowLocal, nextDeviceName, nextInterval,
+      nextPulled, nextPushed, Date.now(),
     );
+  })();
+  if (shouldReset || nextTokenCipher !== cur.token_cipher || nextAllowLocal !== cur.allow_local || nextEnabled !== cur.enabled) {
+    invalidateSyncBinding();
+  }
 
   return getSyncRemoteConfigView();
 }
@@ -1150,7 +1191,7 @@ export async function testSyncRemoteConnection(signal?: AbortSignal): Promise<{
   }
 }
 
-let syncInFlight: Promise<SyncRunSummary> | null = null;
+const syncInFlight = new WeakMap<AbortSignal, Promise<SyncRunSummary>>();
 
 /**
  * 立即执行一次完整双向增量同步（单飞防并发重入）：
@@ -1159,21 +1200,24 @@ let syncInFlight: Promise<SyncRunSummary> | null = null;
  *  3) 刷新本地 FTS5 索引与同步状态统计。
  */
 export async function runSyncNow(signal?: AbortSignal): Promise<SyncRunSummary> {
-  if (syncInFlight) return syncInFlight;
-  syncInFlight = runSyncNowInternal(signal).finally(() => {
-    syncInFlight = null;
+  return withSyncBinding((binding) => {
+    const existing = syncInFlight.get(binding);
+    if (existing) return existing;
+    const run = runSyncNowInternal(binding, signal).finally(() => syncInFlight.delete(binding));
+    syncInFlight.set(binding, run);
+    return run;
   });
-  return syncInFlight;
 }
 
-async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary> {
+async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): Promise<SyncRunSummary> {
   const startedAt = Date.now();
   const { serverUrl, token, allowLocal, row } = getReadyRemoteCredentials();
   // B5：远端同步使用**独立能力**（remote-sync），不再借用联网研究的授权。
   // 旧实现把同步挂在 research 上，于是「关掉联网研究」会连带把多端同步掐死，
   // 而「打开研究」又会静默授予同步出网——两个语义完全不同的授权被绑在了一起。
   const guarded = createGuardedFetch({ allowLocal, capability: 'remote-sync' });
-  const makeSig = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000));
+  const stop = signal ? AbortSignal.any([binding, signal]) : binding;
+  const makeSig = () => AbortSignal.any([stop, AbortSignal.timeout(25_000)]);
 
   ensureBaselineChangelog();
 
@@ -1182,15 +1226,8 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
   let totalPulled = 0;
   let totalPushed = 0;
   let totalConflicts = 0;
-
-  // 在 Pull 之前记录当前本机所有尚未推送的待同步 (entityType:entityId) 集合，用于准确识别双端并发修改冲突
-  const dirtyLocalKeys = new Set<string>();
-  const dirtyRows = sqlite
-    .prepare('SELECT DISTINCT entity_type, entity_id FROM sync_changelog WHERE seq > ?')
-    .all(lastPushedSeq) as Array<{ entity_type: string; entity_id: string }>;
-  for (const d of dirtyRows) {
-    dirtyLocalKeys.add(`${d.entity_type}:${d.entity_id}`);
-  }
+  let totalQuarantined = 0;
+  const pulledResolvedSeq = new Map<string, number>();
 
   try {
     // ---- 阶段一：循环 Pull 远端增量 ----
@@ -1210,263 +1247,165 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
         hasMore: boolean;
       };
 
-      const deferredConflictCopies: Array<{
-        entityType: SyncEntityType;
-        entityId: string;
-        localData: Record<string, unknown>;
-        localRevision: number;
-        remoteRevision: number;
-        reason: string;
-      }> = [];
-      /**
-       * B1：拉取阶段的日记自然业务键冲突。必须在 guard 关闭后再写副本，
-       * 否则副本不会被 sync 触发器记入 changelog，也就永远同步不出去。
-       */
-      const deferredDiaryBusinessKey: Array<{
-        incoming: Record<string, unknown>;
-        existing: { id: string; lock_version: number; status: string; body_markdown: string; user_reflection: string };
-      }> = [];
-
+      binding.throwIfAborted();
+      const nextCursor = Math.max(cursor, batch.nextCursor);
       if (batch.changes.length > 0) {
-        withSyncApplyGuard(() => {
-          for (const item of batch.changes) {
-            const key = `${item.entityType}:${item.entityId}`;
-            if (item.op === 'delete') {
-              const deleted = deleteEntityRaw(item.entityType, item.entityId);
-              if (deleted) totalPulled += 1;
-              dirtyLocalKeys.delete(key);
-              continue;
+        const pageOutcome = runAtomicSyncTransaction(
+          () =>
+            applyPullPageInGuard({
+              serverUrl,
+              lastPushedSeq,
+              changes: batch.changes,
+              columnsOf: (t) => TABLE_SPECS[t].columns,
+              getRevision: getRowRevision,
+              readRow: readEntityRow,
+              validateRow: (t, data, id) => {
+                const check = assertSyncRow(t, data);
+                if (!check.ok) return { ok: false, code: check.code, message: check.message };
+                if (data[TABLE_SPECS[t].pk] !== id) {
+                  return { ok: false, code: 'sync_row_invalid_primary_key', message: '同步记录与实体主键不一致' };
+                }
+                return { ok: true };
+              },
+              upsertRow: upsertEntityRaw,
+              deleteRow: (t, id) => deleteEntityRaw(t, id, false),
+              findSameDayDiary,
+            }),
+          (outcome) => {
+            let pageConflicts = 0;
+            for (const c of outcome.deferredCopies) {
+              saveConflictCopyRecord(c);
+              pageConflicts += 1;
             }
-            if (!item.data) continue;
-
-            // 检查是否与本地未推修改形成实质文本冲突
-            if (dirtyLocalKeys.has(key)) {
-              const localRow = readEntityRow(item.entityType, item.entityId);
-              if (
-                localRow
-                && (item.entityType === 'capture' || item.entityType === 'diary')
-                && ((item.entityType === 'capture' && String(localRow.raw_text ?? '') !== String(item.data.raw_text ?? ''))
-                  || (item.entityType === 'diary' && String(localRow.body_markdown ?? '') !== String(item.data.body_markdown ?? '')))
-              ) {
-                deferredConflictCopies.push({
-                  entityType: item.entityType,
-                  entityId: item.entityId,
-                  localData: localRow,
-                  localRevision: getRowRevision(item.entityType, localRow),
-                  remoteRevision: item.revision,
-                  reason: '拉取云端更新时发现本机有未推送的并发修改，已保留云端版并保全本机副本。',
-                });
-                dirtyLocalKeys.delete(key);
-              }
+            for (const c of outcome.deferredConflictOnly) {
+              recordConflictOnly(c);
+              pageConflicts += 1;
             }
-
-            // B1：同日不同 id 的日记不得覆盖本地那条
-            if (item.entityType === 'diary') {
-              const sameDay = findSameDayDiary(item.data);
-              if (sameDay !== null && sameDay.id !== item.entityId) {
-                deferredDiaryBusinessKey.push({ incoming: item.data, existing: sameDay });
-                dirtyLocalKeys.delete(key);
-                continue;
-              }
+            for (const c of outcome.deferredDiaryBusinessKey) {
+              preserveDiaryBusinessKeyConflict(c.incoming, c.existing);
+              pageConflicts += 1;
             }
-
-            const ok = upsertEntityRaw(item.entityType, item.data);
-            if (ok) totalPulled += 1;
-          }
-        });
-
-        // 在 guard 关闭后写入冲突副本（使副本也会被计入下一阶段 Push 同步到云端）
-        for (const c of deferredConflictCopies) {
-          saveConflictCopy(c);
-          totalConflicts += 1;
-        }
-        for (const c of deferredDiaryBusinessKey) {
-          preserveDiaryBusinessKeyConflict(c.incoming, c.existing);
-          totalConflicts += 1;
-        }
+            for (const q of outcome.deferredQuarantines) {
+              upsertQuarantineItemInTx(q);
+            }
+            for (const rq of outcome.deferredResolvedQuarantines) {
+              markQuarantineResolvedByKeyInTx(rq);
+            }
+            for (const b of outcome.deferredBaselines) {
+              recordAckedBaseline(b);
+            }
+            if (nextCursor > cursor) persistPulledCursor(nextCursor);
+            return {
+              pulled: outcome.pulled,
+              conflicts: pageConflicts,
+              quarantined: outcome.deferredQuarantines.length,
+              resolvedSeqEntries: outcome.resolvedSeqEntries,
+            };
+          },
+        );
+        totalPulled += pageOutcome.pulled;
+        totalConflicts += pageOutcome.conflicts;
+        totalQuarantined += pageOutcome.quarantined;
+        for (const [k, seq] of pageOutcome.resolvedSeqEntries) pulledResolvedSeq.set(k, seq);
+        cursor = nextCursor;
+      } else if (nextCursor > cursor) {
+        cursor = nextCursor;
+        persistPulledCursor(cursor);
       }
-
-      cursor = Math.max(cursor, batch.nextCursor);
       if (!batch.hasMore) break;
     }
 
-    // ---- 阶段二：收集本地待推送变更并 Push 到云端 ----
-    const localPendingRows = sqlite
-      .prepare(
-        `SELECT seq, entity_type, entity_id, op, entity_revision, updated_at
-           FROM sync_changelog
-          WHERE seq > ?
-          ORDER BY seq ASC
-          LIMIT 500`,
-      )
-      .all(lastPushedSeq) as Array<{
-      seq: number;
-      entity_type: string;
-      entity_id: string;
-      op: 'upsert' | 'delete';
-      entity_revision: number;
-      updated_at: number;
-    }>;
+    // ---- 阶段二：按初始水位分页收集本地待推送变更并逐批 Push（严格 LIMIT 500，绝不跨 HTTP 持事务） ----
+    const pushOutcome = await runSyncPushPages({
+      binding,
+      serverUrl,
+      token,
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      cursor,
+      initialLastPushedSeq: lastPushedSeq,
+      pushTargetSeq: getLocalLatestSeq(),
+      initialTotalPulled: totalPulled,
+      initialTotalConflicts: totalConflicts,
+      pulledResolvedSeq,
+      upsertOrder: UPSERT_ORDER,
+      columnsOf: (t) => TABLE_SPECS[t].columns,
+      updatedColOf: (t) => TABLE_SPECS[t].updatedCol,
+      getRevision: getRowRevision,
+      readRow: readEntityRow,
+      upsertRow: upsertEntityRaw,
+      deleteRow: (t, id) => deleteEntityRaw(t, id, false),
+      recordConflictOnly,
+      refreshFts: () => {
+        refreshChangedFtsDocuments();
+      },
+      runAtomicTx: runAtomicSyncTransaction,
+      guardedFetch: guarded,
+      makeSignal: makeSig,
+    });
 
-    if (localPendingRows.length > 0) {
-      const nextPushedSeq = localPendingRows[localPendingRows.length - 1]!.seq;
-      const collapsed = new Map<string, (typeof localPendingRows)[number]>();
-      for (const r of localPendingRows) {
-        if (!(SYNC_ENTITY_TYPES as readonly string[]).includes(r.entity_type)) continue;
-        collapsed.set(`${r.entity_type}:${r.entity_id}`, r);
-      }
+    binding.throwIfAborted();
+    lastPushedSeq = pushOutcome.lastPushedSeq;
+    totalPushed = pushOutcome.totalPushed;
+    totalConflicts = pushOutcome.totalConflicts;
+    totalQuarantined += pushOutcome.totalQuarantined;
+    let finalMessage = pushOutcome.finalMessage;
 
-      const pushChanges: IncomingPushChange[] = [];
-      const localSnapshots = new Map<string, Record<string, unknown>>();
-      for (const r of collapsed.values()) {
-        const entityType = r.entity_type as SyncEntityType;
-        if (r.op === 'delete') {
-          pushChanges.push({
-            entityType,
-            entityId: r.entity_id,
-            op: 'delete',
-            revision: r.entity_revision,
-            updatedAt: r.updated_at,
-            data: null,
-          });
-        } else {
-          const live = readEntityRow(entityType, r.entity_id);
-          if (!live) {
-            pushChanges.push({
-              entityType,
-              entityId: r.entity_id,
-              op: 'delete',
-              revision: r.entity_revision,
-              updatedAt: r.updated_at,
-              data: null,
-            });
-          } else {
-            const rev = getRowRevision(entityType, live);
-            localSnapshots.set(`${entityType}:${r.entity_id}`, live);
-            pushChanges.push({
-              entityType,
-              entityId: r.entity_id,
-              op: 'upsert',
-              // 刚修改过时，本地当前 revision 通常是修改前版本 + 1；若远端大于它即触发冲突保护
-              baseRevision: rev,
-              revision: rev,
-              updatedAt: Number(live[TABLE_SPECS[entityType].updatedCol]) || r.updated_at,
-              data: live,
-            });
-          }
-        }
-      }
+    if (pushOutcome.blockingFailureMessage !== null) {
+      return {
+        ok: false,
+        pulled: totalPulled,
+        pushed: totalPushed,
+        conflicts: totalConflicts,
+        quarantined: totalQuarantined,
+        lastPulledSeq: cursor,
+        lastPushedSeq,
+        elapsedMs: Date.now() - startedAt,
+        message: pushOutcome.blockingFailureMessage,
+      };
+    }
 
-      if (pushChanges.length > 0) {
-        const pushRes = await guarded(`${serverUrl}/api/agent/v1/sync/push`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({
-            deviceId: row.device_id,
-            deviceName: row.device_name,
-            changes: pushChanges,
-          }),
-          signal: makeSig(),
+    if (!pushOutcome.pushedAnyWindow) {
+      sqlite.transaction(() => {
+        const openQ = countOpenQuarantineItems(serverUrl);
+        const summary = formatSyncSummary(totalPulled, totalPushed, totalConflicts, openQ);
+        persistSyncRunState({
+          lastPulledSeq: cursor,
+          lastPushedSeq,
+          status: summary.status,
+          message: summary.message,
+          pullCount: totalPulled,
+          pushCount: totalPushed,
         });
-        if (!pushRes.ok) {
-          const text = await pushRes.text().catch(() => '');
-          throw new Error(`推送本地变更失败（HTTP ${pushRes.status}）：${text.slice(0, 180)}`);
-        }
-        const pushResult = (await pushRes.json()) as {
-          applied: number;
-          skipped: number;
-          conflicts: SyncPushConflict[];
-          latestSeq: number;
-        };
-        totalPushed += pushResult.applied;
-
-        // 若云端回报并发冲突：应用云端最新版，并在 guard 外保全本地冲突副本
-        if (Array.isArray(pushResult.conflicts) && pushResult.conflicts.length > 0) {
-          for (const conflict of pushResult.conflicts) {
-            const localSnap = localSnapshots.get(`${conflict.entityType}:${conflict.entityId}`);
-
-            // B1：日记自然业务键冲突 —— 云端已经保全了「远端那条」，
-            // 本机这条**原样保留**（绝不能用 remoteData 覆盖它），只需登记一条冲突让用户看到。
-            if (conflict.kind === 'business-key') {
-              recordConflictOnly({
-                entityType: conflict.entityType,
-                entityId: conflict.entityId,
-                localRevision: conflict.localRevision,
-                remoteRevision: conflict.remoteRevision,
-                reason: conflict.reason,
-              });
-              totalConflicts += 1;
-              continue;
-            }
-
-            withSyncApplyGuard(() => {
-              upsertEntityRaw(conflict.entityType, conflict.remoteData);
-            });
-            if (localSnap) {
-              saveConflictCopy({
-                entityType: conflict.entityType,
-                entityId: conflict.entityId,
-                localData: localSnap,
-                localRevision: conflict.localRevision,
-                remoteRevision: conflict.remoteRevision,
-                reason: conflict.reason,
-              });
-            }
-            totalConflicts += 1;
-          }
-        }
-      }
-
-      lastPushedSeq = nextPushedSeq;
+        finalMessage = summary.message;
+        refreshChangedFtsDocuments();
+      })();
     }
-
-    if (totalPulled > 0 || totalConflicts > 0) {
-      try {
-        rebuildFtsIndex();
-      } catch {
-        /* FTS 重建异常不阻断同步 */
-      }
-    }
-
-    const status = totalConflicts > 0 ? 'conflict' : 'ok';
-    const message =
-      totalConflicts > 0
-        ? `同步完成（拉取 ${totalPulled} 条，推送 ${totalPushed} 条），检测到 ${totalConflicts} 处并发编辑并已自动另存冲突副本。`
-        : `同步成功：拉取 ${totalPulled} 条，推送 ${totalPushed} 条。`;
-
-    sqlite
-      .prepare(
-        `UPDATE sync_remote_state
-            SET last_pulled_seq = ?, last_pushed_seq = ?, last_sync_at = ?,
-                last_sync_status = ?, last_sync_message = ?,
-                last_pull_count = ?, last_push_count = ?, updated_at = ?
-          WHERE id = 'default'`,
-      )
-      .run(cursor, lastPushedSeq, Date.now(), status, message, totalPulled, totalPushed, Date.now());
 
     return {
       ok: true,
       pulled: totalPulled,
       pushed: totalPushed,
       conflicts: totalConflicts,
+      quarantined: totalQuarantined,
       lastPulledSeq: cursor,
       lastPushedSeq,
       elapsedMs: Date.now() - startedAt,
-      message,
+      message: finalMessage,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    sqlite
-      .prepare(
-        `UPDATE sync_remote_state
-            SET last_sync_at = ?, last_sync_status = 'error', last_sync_message = ?, updated_at = ?
-          WHERE id = 'default'`,
-      )
-      .run(Date.now(), msg.slice(0, 300), Date.now());
+    const msg = binding.aborted ? binding.reason.message : err instanceof Error ? err.message : String(err);
+    try {
+      if (!binding.aborted) sqlite
+        .prepare(
+          `UPDATE sync_remote_state
+              SET last_sync_at = ?, last_sync_status = 'error', last_sync_message = ?, updated_at = ?
+            WHERE id = 'default'`,
+        )
+        .run(Date.now(), msg.slice(0, 300), Date.now());
+    } catch {
+      /* 游标状态表不可写时仍保留原始错误并如实返回 ok:false */
+    }
     return {
       ok: false,
       pulled: totalPulled,
@@ -1478,6 +1417,39 @@ async function runSyncNowInternal(signal?: AbortSignal): Promise<SyncRunSummary>
       message: msg,
     };
   }
+}
+
+export async function executeSyncQuarantineAction(
+  id: string,
+  input: SyncQuarantineActionInput,
+  signal?: AbortSignal,
+): Promise<SyncQuarantineActionResponse<SyncRemoteConfigView>> {
+  return withSyncBinding((binding) => runQuarantineRecoveryAction(
+    id,
+    input,
+    {
+      binding,
+      getReadyCredentials: () => {
+        const creds = getReadyRemoteCredentials();
+        return {
+          serverUrl: creds.serverUrl,
+          token: creds.token,
+          allowLocal: creds.allowLocal,
+          deviceId: creds.row.device_id,
+          deviceName: creds.row.device_name,
+        };
+      },
+      createGuardedFetch: (allowLocal) => createGuardedFetch({ allowLocal, capability: 'remote-sync' }),
+      columnsOf: (t) => TABLE_SPECS[t].columns,
+      getRevision: getRowRevision,
+      readRow: readEntityRow,
+      upsertRow: upsertEntityRaw,
+      runAtomicTx: runAtomicSyncTransaction,
+      runSyncNow,
+      getStatusView: getSyncRemoteConfigView,
+    },
+    signal ? AbortSignal.any([binding, signal]) : binding,
+  ));
 }
 
 /* ============================================================================

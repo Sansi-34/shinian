@@ -308,6 +308,14 @@ export function minutesOfTime(value: string): number {
   return (hour || 0) * 60 + (minute || 0);
 }
 
+/** 按表单的本地日期和时间计算结束时间，包括正好结束在午夜的安排。 */
+export function scheduleEndFromDuration(date: string, startTime: string, duration: number) {
+  const total = minutesOfTime(startTime) + duration;
+  const dayOffset = Math.floor(total / 1440);
+  const endTime = `${pad2(Math.floor(total / 60) % 24)}:${pad2(total % 60)}`;
+  return { endDate: addDaysToDateKey(date, dayOffset), endTime };
+}
+
 export type ScheduleTimeLike = {
   startsAt: number;
   endsAt: number;

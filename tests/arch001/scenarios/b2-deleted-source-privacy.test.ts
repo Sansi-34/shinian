@@ -12,14 +12,22 @@
  * 本用例全程**不调用任何日记读取函数**。
  */
 
-import { after, test } from 'node:test';
+import { NOW, captureRow, closeHarness, count, diaryRow, exec, insertDirect, rows, runInTenant, tenant, testRoot } from '../_harness.ts';
+import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captureRow, closeHarness, count, diaryRow, exec, insertDirect, rows, runInTenant, tenant } from '../_harness.ts';
+import path from 'node:path';
 
+const { closeAllDatabases, initDatabase } = await import('../../../src/db/db.ts');
 const sync = await import('../../../src/server/syncEngineService.ts');
 const fts = await import('../../../src/server/ftsSearchService.ts');
 const exportMod = await import('../../../src/server/workspaceExport.ts');
 
+// 每项都用独占的空库。前一个用例中途失败也不能将仍存在的来源带入导出断言。
+let sequence = 0;
+beforeEach(() => {
+  closeAllDatabases();
+  initDatabase({ tenantDbPath: path.join(testRoot, `deleted-source-${++sequence}.sqlite`) });
+});
 after(closeHarness);
 
 const SECRET = '这段是已删除念头里的私密摘录';
@@ -87,6 +95,13 @@ function seedDiaryWithDerivedCopies(diaryId: string, captureId: string, periodKe
 test('B2-01 删除来源后不读日记：修订摘录、AI 草稿文本、未确认草稿正文都必须被即时清洗', () => {
   seedDiaryWithDerivedCopies('diary-b2-1', 'cap-b2-1', '2026-12-01');
   runInTenant(() => fts.rebuildFtsIndex());
+  assert.equal(count('search_fts_index', "doc_key = 'diary:diary-b2-1'"), 0,
+    '新建索引不得收录未经用户确认的 AI 草稿');
+  // 模拟历史版本遗留的索引行，仍须验证删除时在同一事务内清除，而不能靠新版本不建索引通过。
+  exec(`INSERT INTO search_fts_index(doc_key, entity_type, entity_id, title_tokens, body_tokens)
+        VALUES ('diary:diary-b2-1', 'diary', 'diary-b2-1', 'legacy', ?)`, SECRET);
+  exec(`INSERT INTO search_fts_docs(doc_key, entity_type, entity_id, source_updated_at, source_revision, indexed_at)
+        VALUES ('diary:diary-b2-1', 'diary', 'diary-b2-1', ?, 1, ?)`, NOW, NOW);
   const ftsBefore = count('search_fts_index', "doc_key = 'diary:diary-b2-1'");
   assert.equal(ftsBefore, 1, '前置条件：索引里应有这条日记');
 
@@ -113,6 +128,7 @@ test('B2-01 删除来源后不读日记：修订摘录、AI 草稿文本、未�
   assert.equal(diary.has_stale_sources, 1, '必须标记来源已失效');
 
   const ftsAfter = count('search_fts_index', "doc_key = 'diary:diary-b2-1'");
+  assert.equal(count('search_fts_docs', "doc_key = 'diary:diary-b2-1'"), 0, '删除必须清除索引元数据');
   assert.equal(ftsAfter, 0, '正文被清空后，FTS 索引行必须同步摘除（否则已删内容仍可被搜出来）');
 });
 
@@ -221,4 +237,86 @@ test('B2-05 同步不得重新引入：删除后再推同一条来源摘录，�
     "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND (name LIKE 'scrub_diary_sources_%' OR name LIKE 'derived_scrub_revisions_%')",
   ).get() as { n: number });
   assert.ok(triggerCount.n >= 16, `清洗触发器数量应 ≥16（8 个来源行 + 8 个派生副本），实际 ${triggerCount.n}`);
+});
+
+test('B2-06 导出不包含旧版未确认 AI 正文，用户反思和确认后的内容仍可导出', () => {
+  for (const [key, reflection] of [['06', ''], ['07', '保留手写感受']]) {
+    insertDirect('growth_diaries', diaryRow('legacy-' + key, {
+      period_key: '2026-12-' + key, status: 'draft_generated', origin: 'ai_draft',
+      body_markdown: SECRET, user_reflection: reflection, confirmed_at: null,
+    }));
+  }
+  insertDirect('growth_diaries', diaryRow('confirmed', {
+    period_key: '2026-12-08', origin: 'ai_assisted_edited', body_markdown: '我确认保存的正文',
+  }));
+  const exported = runInTenant(() => exportMod.getWorkspaceExportRows());
+  const payload = JSON.stringify(exported);
+  assert.equal(payload.includes(SECRET), false, '旧版未确认 AI 正文不能出现在导出文件');
+  assert.ok(payload.includes('保留手写感受'));
+  assert.ok(payload.includes('我确认保存的正文'));
+  assert.equal(count('growth_diaries', 'body_markdown = ?', SECRET), 2, '导出只作投影，不修改数据库');
+});
+
+test('B2-07 首次同步或旧端直接推送都不能传出未确认 AI 正文，同时保留独立的反思', () => {
+  const draft = (id: string, day: string) => diaryRow(id, {
+    period_key: '2026-12-' + day, origin: 'ai_draft', status: 'draft_generated',
+    body_markdown: SECRET, user_reflection: '这段是我自己写的', confirmed_at: null,
+  });
+  insertDirect('growth_diaries', draft('local-draft', '09'));
+  const pull = runInTenant(() => sync.pullSyncChanges(0));
+  const row = pull.changes.find((item) => item.entityId === 'local-draft')?.data;
+  assert.equal(row?.body_markdown, '');
+  assert.equal(row?.user_reflection, '这段是我自己写的');
+  assert.equal(JSON.stringify(pull).includes(SECRET), false);
+  assert.equal(count('growth_diaries', 'body_markdown = ?', SECRET), 1, '拉取不能改写原库');
+  const pushed = runInTenant(() => sync.applyClientPush([{
+    entityType: 'diary', entityId: 'incoming-draft', op: 'upsert', data: draft('incoming-draft', '10'),
+  }]));
+  assert.equal(pushed.applied, 1);
+  assert.deepEqual(rows('SELECT body_markdown, user_reflection FROM growth_diaries WHERE id=?', 'incoming-draft'),
+    [{ body_markdown: '', user_reflection: '这段是我自己写的' }]);
+});
+
+test('B2-08 同日不同 ID 时，回包与冲突副本都不能复活未确认的草稿文字', () => {
+  const incoming = diaryRow('incoming', {
+    origin: 'ai_draft', status: 'draft_generated', body_markdown: SECRET, user_reflection: '远端手写',
+  });
+  insertDirect('growth_diaries', { ...incoming, id: 'existing', user_reflection: '本地手写' });
+  const pushed = runInTenant(() => sync.applyClientPush([{
+    entityType: 'diary', entityId: 'incoming', op: 'upsert', data: incoming,
+  }]));
+  assert.equal(pushed.conflicts.length, 1);
+  assert.equal(JSON.stringify(pushed).includes(SECRET), false);
+  const copies = rows('SELECT raw_text FROM captures');
+  assert.equal(JSON.stringify(copies).includes(SECRET), false);
+  assert.ok(JSON.stringify(copies).includes('远端手写'));
+  assert.equal(count('growth_diaries', 'user_reflection = ?', '本地手写'), 1);
+});
+
+test('B2-09 远端删除只有手写反思的日记，仍须保全反思，不能携带未确认 AI 正文', () => {
+  for (const [id, body] of [['reflection-only', ''], ['mixed-draft', SECRET]]) {
+    insertDirect('growth_diaries', diaryRow(id, {
+      origin: 'ai_draft', status: 'draft_generated', body_markdown: body, user_reflection: '应保留的反思-' + id,
+    }));
+    runInTenant(() => sync.applyClientPush([{ entityType: 'diary', entityId: id, op: 'delete', data: null }]));
+    assert.equal(count('growth_diaries'), 0);
+    const copies = rows('SELECT raw_text FROM captures');
+    assert.ok(JSON.stringify(copies).includes('应保留的反思-' + id));
+    assert.equal(JSON.stringify(copies).includes(SECRET), false);
+  }
+});
+
+test('B2-10 同日冲突的纯 AI 草稿只登记冲突，不落入可搜索的念头副本', () => {
+  insertDirect('growth_diaries', diaryRow('local-writing'));
+  const data = diaryRow('old-device', {
+    status: 'draft_generated', origin: 'ai_draft', body_markdown: SECRET, confirmed_at: null,
+  });
+  const push = () => runInTenant(() => sync.applyClientPush([{
+    entityType: 'diary', entityId: 'old-device', op: 'upsert', data,
+  }]));
+  assert.equal(push().conflicts.length, 1);
+  assert.equal(push().conflicts.length, 1);
+  assert.equal(count('sync_conflicts', 'conflict_copy_id IS NULL'), 1);
+  assert.equal(count('captures'), 0);
+  assert.equal(count('growth_diaries', 'id = ?', 'local-writing'), 1);
 });

@@ -1,22 +1,15 @@
-// 拾念 V2 · 尝试详情（记结果、整理成经验、查看采用经验版本、手动引用旧结果与排日程）
+// 拾念 V2 · 行动详情（记结果、整理成经验、查看采用经验版本、手动引用旧结果与排日程）
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../api';
+import transitions from '../../contracts/attemptTransitions.json';
 import type {
-  Attempt,
-  AttemptDeletePreview,
-  Capture,
-  ExperienceAttemptRef,
-  ExperienceDraft,
-  ExperiencePublic,
-  ReferenceFrom,
-  ReferenceTo,
-  ScheduleBlock,
-  SearchAttemptHit,
+  Attempt, AttemptDeletePreview, Capture, ExperienceAttemptRef, ExperienceDraft, ExperiencePublic,
+  ReferenceFrom, ReferenceTo, ScheduleBlock, SearchAttemptHit,
 } from '../types';
 import { readTopicNav, safeTopicReturnTo, topicAwareHref } from '../components/topicNav';
 import ExperienceEditor from '../components/ExperienceEditor';
-import { formatScheduleTimeRange, sortSchedules, timeInTimezone, todayDateKey, useDisplayTimezone } from '../scheduleTime';
+import { addDaysToDateKey, isValidTimeString, scheduleEndFromDuration, formatScheduleTimeRange, sortSchedules, timeInTimezone, todayDateKey, useDisplayTimezone } from '../scheduleTime';
 import { dayTimeLabel, fromLocalInputValue, toLocalInputValue } from './format';
 import V2Shell from './V2Shell';
 import Module from './ui/Module';
@@ -35,7 +28,8 @@ import './shared.css';
 
 function errText(e: unknown, fallback: string) {
   const anyErr = e as { status?: number; body?: { error?: string; message?: string }; message?: string };
-  if (anyErr?.status === 409 && anyErr?.body?.error === 'future_schedules') return '这个尝试还有未来安排，需要先决定保留还是取消。';
+  if (anyErr?.status === 409 && anyErr?.body?.error === 'future_schedules') return '这条行动还有未来安排，需要先决定保留还是取消。';
+  if (anyErr?.body?.error?.startsWith('attempt_')) return anyErr.body.message || fallback;
   if (anyErr?.status === 409) return '内容已被改动（版本冲突），已为你载入最新版本，请再保存一次。';
   if (anyErr?.body?.message) return anyErr.body.message;
   if (anyErr?.status === 401) return '登录状态已失效，请重新登录。';
@@ -43,12 +37,14 @@ function errText(e: unknown, fallback: string) {
   return fallback;
 }
 
-const STATES: Array<{ value: Attempt['state']; label: string }> = [
-  { value: 'todo', label: '未开始' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'done', label: '已完成' },
-  { value: 'cancelled', label: '已取消' },
-];
+const STATES: Record<Attempt['state'], string> = {
+  todo: '待办', in_progress: '进行中', done: '已完成', interrupted: '已中断', cancelled: '已放弃',
+};
+function stateOptions(from: Attempt['state']) {
+  const allowed: readonly string[] = Object.hasOwn(transitions, from) ? transitions[from] : [];
+  return (Object.keys(STATES) as Attempt['state'][]).filter((s) => s === from || allowed.includes(s))
+    .map((value) => ({ value, label: STATES[value] }));
+}
 
 const OUTCOMES: Array<{ value: 'success' | 'failure' | 'undetermined'; label: string }> = [
   { value: 'success', label: '达成' },
@@ -63,9 +59,7 @@ function statusOf(a: Attempt): { kind: StatusKind; label: string } {
     if (a.outcome === 'failure') return { kind: 'fail', label: '未达成' };
     return { kind: 'partial', label: '结果待判断' };
   }
-  if (a.state === 'in_progress') return { kind: 'active', label: '进行中' };
-  if (a.state === 'cancelled') return { kind: 'idle', label: '已取消' };
-  return { kind: 'idle', label: '未开始' };
+  return { kind: a.state === 'in_progress' ? 'active' : 'idle', label: STATES[a.state] ?? '未知状态' };
 }
 
 /** 会随「保存」一起提交的四个字段，用来做脏检查 */
@@ -120,13 +114,9 @@ export default function AttemptV2Page() {
   const [scheduleModal, setScheduleModal] = useState(false);
   const [schedStart, setSchedStart] = useState('');
   const [schedEnd, setSchedEnd] = useState('09:30');
-  /** hh:mm 加分钟，用于默认结束时间与自动纠正 */
-  function plusMinutes(hhmm: string, minutes: number): string {
-    const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
-    if (!m) return hhmm;
-    const total = Math.min(23 * 60 + 59, Number(m[1]) * 60 + Number(m[2]) + minutes);
-    return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
-  }
+  const schedStartTime = schedStart.slice(11, 16);
+  const schedNextDay = Boolean(schedStart && isValidTimeString(schedEnd) && schedEnd < schedStartTime);
+  const schedInvalid = !schedStart || !isValidTimeString(schedEnd) || schedStartTime === schedEnd;
   const [schedNote, setSchedNote] = useState('');
   const [schedOverlap, setSchedOverlap] = useState<{ token: string; ids: string[] } | null>(null);
   const [deleteModal, setDeleteModal] = useState(false);
@@ -135,7 +125,7 @@ export default function AttemptV2Page() {
   const [expDraftLoading, setExpDraftLoading] = useState(false);
   const [expDraft, setExpDraft] = useState<ExperienceDraft | null>(null);
   const [createdExperience, setCreatedExperience] = useState<ExperiencePublic | null>(null);
-  // 手动引用旧尝试结果
+  // 手动引用旧行动结果
   const [refModal, setRefModal] = useState(false);
   const [refQuery, setRefQuery] = useState('');
   const [refNote, setRefNote] = useState('');
@@ -174,7 +164,7 @@ export default function AttemptV2Page() {
       setFromRefs(refs.fromRefs ?? []);
       setToRefs(refs.toRefs ?? []);
     } catch (e) {
-      setError(errText(e, '尝试加载失败，请重试。'));
+      setError(errText(e, '行动加载失败，请重试。'));
     } finally {
       setLoading(false);
     }
@@ -200,7 +190,7 @@ export default function AttemptV2Page() {
     void load();
   }, [load]);
 
-  // 锚点跳转（例如从下一步行动页点「去记录结果」跳到 #result-section）
+  // 锚点跳转（例如从行动页点「去记录结果」跳到 #result-section）
   useEffect(() => {
     if (!loading && location.hash === '#result-section') {
       document.getElementById('result-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -289,7 +279,7 @@ export default function AttemptV2Page() {
     setActionError(null);
     try {
       const patch: Parameters<typeof api.updateAttempt>[1] = {
-        state,
+        state: state === attempt.state ? undefined : state,
         resultText: result.trim() || null,
         outcome: state === 'done' ? outcome : null,
         observedAt: fromLocalInputValue(observedAt, timezone),
@@ -316,7 +306,7 @@ export default function AttemptV2Page() {
         // 服务端要求先决定：保留还是取消未来安排。不重载页面，保住用户已输入的结果。
         setScheduleConflict(anyErr.body.futureSchedules ?? []);
         setActionError(null);
-      } else if (anyErr?.status === 409) {
+      } else if (anyErr?.status === 409 && !anyErr.body?.error?.startsWith('attempt_')) {
         // 版本冲突时绝不覆盖用户草稿：保留输入并提示手动载入最新版
         setVersionConflict(true);
         setActionError('内容已在其他地方被修改，你刚刚输入的内容仍保留在输入框中。请先复制或点「载入最新版本」后再保存。');
@@ -334,7 +324,7 @@ export default function AttemptV2Page() {
       setModalError('先选日期和开始时间。');
       return;
     }
-    if (!/^\d{2}:\d{2}$/.test(schedEnd)) {
+    if (!isValidTimeString(schedEnd)) {
       setModalError('结束时间要写成 HH:mm，例如 09:30。');
       return;
     }
@@ -343,7 +333,8 @@ export default function AttemptV2Page() {
     try {
       await api.createSchedule(attempt.id, {
         date: schedStart.slice(0, 10),
-        startTime: schedStart.slice(11, 16),
+        endDate: addDaysToDateKey(schedStart.slice(0, 10), schedNextDay ? 1 : 0),
+        startTime: schedStartTime,
         endTime: schedEnd,
         timezone,
         note: schedNote.trim() || null,
@@ -524,7 +515,7 @@ export default function AttemptV2Page() {
               </div>
             ))}
             <div className="v2-groupItem">
-              被后续尝试引用
+              被后续行动引用
               <span>{toRefs.length}</span>
             </div>
             {toRefs.map((ref) => (
@@ -588,7 +579,7 @@ export default function AttemptV2Page() {
                   const now = Date.now();
                   const start = schedStart || `${todayDateKey(timezone, now)}T${timeInTimezone(now, timezone)}`;
                   if (!schedStart) setSchedStart(start);
-                  setSchedEnd(plusMinutes(start.slice(11, 16), 30));
+                  setSchedEnd(scheduleEndFromDuration(start.slice(0, 10), start.slice(11, 16), 30).endTime);
                 }}
               >
                 <span>+ 排日程</span>
@@ -598,16 +589,6 @@ export default function AttemptV2Page() {
         </>
       }
       statusLeft={attempt ? `${st.label} · 版本 ${attempt.revision}` : '加载中'}
-      statusRight={
-        <span
-          style={{
-            fontSize: 'var(--fs-meta)',
-            color: isDirty ? 'var(--ink)' : 'var(--ink-3)',
-          }}
-        >
-          {saveLabel}
-        </span>
-      }
     >
       {loading && <p className="v2-state"><Spinner /></p>}
       {!loading && error && (
@@ -627,15 +608,12 @@ export default function AttemptV2Page() {
             <p className="v2-captureText">{attempt.step}</p>
             <div className="v2-captureActions">
               <Pill kind={st.kind}>{st.label}</Pill>
-              {attempt.resultText?.trim() && (
-                <Button
-                  variant="primary"
-                  onClick={() => void openExperienceDraft()}
-                  disabled={expDraftLoading || busy}
-                  data-testid="attempt-to-experience"
-                >
+              {attempt.resultText?.trim() ? (
+                <Button variant="primary" onClick={() => void openExperienceDraft()} disabled={expDraftLoading || busy} data-testid="attempt-to-experience">
                   {expDraftLoading ? '准备中…' : '整理成经验'}
                 </Button>
+              ) : (
+                <span className="v2-hint" role="note">记一句结果并保存后即可<button type="button" className="v2-linkBtn" style={{ marginLeft: 2, padding: 0, minHeight: 'auto' }} onClick={() => { document.getElementById('result-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); document.querySelector<HTMLTextAreaElement>('#result-section textarea')?.focus({ preventScroll: true }); }}>整理成经验</button></span>
               )}
               {attempt.resultText && <CopyButton text={attempt.resultText} label="复制结果" />}
               {attempt.actionDescription && <span className="v2-hint">{attempt.actionDescription}</span>}
@@ -644,7 +622,7 @@ export default function AttemptV2Page() {
               <Button
                 onClick={() => void openDeleteModal()}
                 disabled={busy}
-                title="删除这个尝试（不可恢复）"
+                title="删除这条行动（不可恢复）"
                 style={{
                   marginLeft: 'auto',
                   color: 'var(--st-fail)',
@@ -708,11 +686,11 @@ export default function AttemptV2Page() {
           <div id="result-section">
           <Module title="记录结果" count={attempt.resultText ? 1 : 0}>
             <div className="v2-form">
-              <label className="v2-field">
+              <div className="v2-field">
                 <span className="v2-fieldLabel">状态</span>
                 <Segment
-                  ariaLabel="尝试状态"
-                  items={STATES}
+                  ariaLabel="行动状态"
+                  items={stateOptions(attempt.state)}
                   value={state}
                   onChange={(next) => {
                     setState(next);
@@ -722,7 +700,9 @@ export default function AttemptV2Page() {
                     }
                   }}
                 />
-              </label>
+                {attempt.state === 'done' && <small>要重新开始，请先选择“待办”并保存。</small>}
+                {attempt.state === 'cancelled' && <small>已放弃的行动仍可补记结果。</small>}
+              </div>
 
               <label className="v2-field">
                 <span className="v2-fieldLabel">结果（只由你填写）</span>
@@ -761,7 +741,7 @@ export default function AttemptV2Page() {
               {scheduleConflict && (
                 <div className="v2-conflict" role="alert" data-testid="attempt-future-schedules">
                   <p className="v2-conflictTitle">
-                    这个尝试还有 {scheduleConflict.length} 条未来安排，要先决定它们的去留才能标记完成：
+                    这条行动还有 {scheduleConflict.length} 条未来安排，要先决定它们的去留才能标记完成：
                   </p>
                   <ul className="v2-conflictList">
                     {scheduleConflict.map((s) => (
@@ -795,6 +775,9 @@ export default function AttemptV2Page() {
                   <Button onClick={revertDraft} disabled={busy || !isDirty}>
                     还原
                   </Button>
+                  <span role="status" className="v2-hint" data-testid="attempt-save-status">
+                    {isDirty || savedAt ? saveLabel : ''}
+                  </span>
                 </div>
                 <p className="v2-hint" style={{ margin: 0 }}>
                   保存后用于阶段回顾统计，不会被自动改写
@@ -812,7 +795,7 @@ export default function AttemptV2Page() {
                   index={i}
                   time={ref.source?.updatedSinceSnapshot ? '已更新' : '引用'}
                   to={ref.source ? topicAwareHref('/attempt/' + ref.source.id, topicNav) : '#'}
-                  title={ref.source?.step ?? '（原尝试已删除）'}
+                  title={ref.source?.step ?? '（原行动已删除）'}
                   sub={
                     [
                       ref.snapshotResultText ? `引用时结果：${ref.snapshotResultText.slice(0, 70)}` : null,
@@ -827,8 +810,8 @@ export default function AttemptV2Page() {
             </Module>
           )}
 
-          {/* 这个模块里只有「它属于哪个念头」这一条链接，不列其它尝试：
-              标题不能写成「其他尝试 N」，也不给 count（硬编码 0 会让人以为一条都没有） */}
+          {/* 这个模块里只有「它属于哪个念头」这一条链接，不列其它行动：
+              标题不能写成「其他行动 N」，也不给 count（硬编码 0 会让人以为一条都没有） */}
           {capture && (
             <Module title="来源念头" defaultOpen={false}>
               <Row
@@ -836,7 +819,7 @@ export default function AttemptV2Page() {
                 time="念头"
                 to={topicAwareHref('/capture/' + capture.id, topicNav)}
                 title={capture.rawText}
-                sub="打开念头详情，看这个念头下的全部尝试"
+                sub="打开念头详情，看这个念头下的全部行动"
                 side={
                   <span className="v2-hint" aria-hidden="true">
                     →
@@ -850,20 +833,20 @@ export default function AttemptV2Page() {
 
       <Modal
         open={scheduleModal}
-        title="给这个尝试排一段时间"
+        title="给这条行动排一段时间"
         onClose={() => setScheduleModal(false)}
         footer={
           <>
             <Button onClick={() => setScheduleModal(false)}>取消</Button>
             {schedOverlap ? (
-              <Button variant="primary" onClick={() => void addSchedule(true)} disabled={busy || (!!schedStart && schedEnd <= schedStart.slice(11, 16))}>
+              <Button variant="primary" onClick={() => void addSchedule(true)} disabled={busy || schedInvalid}>
                 仍然保存
               </Button>
             ) : (
               <Button
                 variant="primary"
                 onClick={() => void addSchedule(false)}
-                disabled={busy || (!!schedStart && schedEnd <= schedStart.slice(11, 16))}
+                disabled={busy || schedInvalid}
               >
                 {busy ? '保存中…' : '保存'}
               </Button>
@@ -879,8 +862,9 @@ export default function AttemptV2Page() {
               setSchedStart(next);
               setSchedOverlap(null);
               setModalError(null);
-              // 结束早于开始就顺手往后推半小时，不让人先撞一次 400
-              if (next && schedEnd <= next.slice(11, 16)) setSchedEnd(plusMinutes(next.slice(11, 16), 30));
+              if (next && (schedNextDay || schedEnd <= next.slice(11, 16))) {
+                setSchedEnd(scheduleEndFromDuration(next.slice(0, 10), next.slice(11, 16), 30).endTime);
+              }
             }}
             timezone={timezone}
             label="开始时间"
@@ -916,9 +900,12 @@ export default function AttemptV2Page() {
             maxLength={300}
           />
         </div>
-        {!!schedStart && schedEnd <= schedStart.slice(11, 16) && (
+        {schedNextDay && (
+          <p className="v2-groupNote" role="status">次日 {addDaysToDateKey(schedStart.slice(0, 10), 1)} {schedEnd} 结束</p>
+        )}
+        {!!schedStart && schedEnd === schedStartTime && (
           <p className="v2-groupNote" style={{ color: 'var(--st-fail)' }}>
-            结束时间要晚于开始时间（现在填的是 {schedStart.slice(11, 16)} → {schedEnd}）。
+            开始和结束时间不能相同。
           </p>
         )}
         {modalError && (
@@ -935,7 +922,7 @@ export default function AttemptV2Page() {
 
       <Modal
         open={deleteModal}
-        title="删除这个尝试？"
+        title="删除这条行动？"
         onClose={() => setDeleteModal(false)}
         footer={
           <>
@@ -963,7 +950,7 @@ export default function AttemptV2Page() {
 
       <Modal
         open={refModal}
-        title="引用一条旧尝试的结果"
+        title="引用一条旧行动的结果"
         onClose={() => setRefModal(false)}
         width={560}
       >
@@ -972,7 +959,7 @@ export default function AttemptV2Page() {
           style={{ maxWidth: 'none', width: '100%' }}
           value={refQuery}
           onChange={(e) => void searchRefCandidates(e.target.value)}
-          placeholder="输入关键词搜之前有结果的尝试（如：快门、调光）"
+          placeholder="输入关键词搜之前有结果的行动（如：快门、调光）"
           aria-label="搜索旧结果"
         />
         <input
@@ -991,7 +978,7 @@ export default function AttemptV2Page() {
         )}
         {refSearching && <Spinner label="搜索中…" />}
         {!refSearching && refQuery.trim() && refCandidates.length === 0 && (
-          <p className="v2-groupNote">没有找到带结果的匹配尝试，换个关键词试试。</p>
+          <p className="v2-groupNote">没有找到带结果的匹配行动，换个关键词试试。</p>
         )}
         {refCandidates.map((cand) => {
           const already = fromRefs.some((r) => r.toAttemptId === cand.id);

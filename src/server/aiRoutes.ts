@@ -1,3 +1,4 @@
+import { insertAttempt } from '../db/attemptWrites';
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { and, desc, eq, isNull } from 'drizzle-orm';
@@ -1456,23 +1457,19 @@ export function registerAiRoutes(fastify: FastifyInstance): void {
             sources: publicExperienceOf(generation).sources,
           });
         }
-        const [inserted] = db
-          .insert(attempts)
-          .values({
-            id: attemptId,
-            captureId: String(gen.capture_id),
-            step,
-            state: 'todo',
-            resultText: null,
-            outcome: null,
-            sourceUrl: null,
-            observedAt: null,
-            revision: 1,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          })
-          .returning()
-          .all();
+        const inserted = insertAttempt({
+          id: attemptId,
+          captureId: String(gen.capture_id),
+          step,
+          state: 'todo',
+          resultText: null,
+          outcome: null,
+          sourceUrl: null,
+          observedAt: null,
+          revision: 1,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
         if (context) {
           for (const suggestionRef of suggestionRefs) {
             const source = context.sources.find(

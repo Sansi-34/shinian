@@ -52,6 +52,7 @@
  */
 
 import type { SyncEntityType } from '../protocol/entityTypes';
+import { ATTEMPT_STATES, type AttemptTransitionRejectionCode } from '../../../core/attemptState';
 
 /* ==========================================================================
  * 类型
@@ -59,6 +60,7 @@ import type { SyncEntityType } from '../protocol/entityTypes';
 
 export type SyncRowIssueCode =
   | 'sync_row_invalid_entity'
+  | 'sync_row_invalid_transition'
   | 'sync_row_not_object'
   | 'sync_row_missing_primary_key'
   | 'sync_row_invalid_primary_key'
@@ -85,6 +87,9 @@ export type SyncRowValidation = { readonly ok: true } | ({ readonly ok: false } 
 export interface SyncRowRejection extends SyncRowIssue {
   readonly entityType: SyncEntityType;
   readonly entityId: string;
+  readonly transitionCode?: AttemptTransitionRejectionCode;
+  readonly remoteState?: string;
+  readonly remoteRevision?: number;
 }
 
 /* ==========================================================================
@@ -142,14 +147,6 @@ interface EntityRowRules {
   readonly timeRange?: TimeRangeRule;
 }
 
-/**
- * attempts 状态集合：取 `src/server/app.ts:87` 的 5 值（API 层 400 校验用的就是它）。
- *
- * SQLite 无 CHECK；`domains/attempts/stateMachine.ts:19` 另列了 4 值（少了 `interrupted`，
- * 用于状态机转移判定）。这里取**并集**：转移规则更严是状态机的职责，
- * 行校验只负责「这个值是不是合法状态」，宁可宽一点也不能误杀一条合法行。
- */
-const ATTEMPT_STATES = ['todo', 'in_progress', 'done', 'interrupted', 'cancelled'] as const;
 /** attempts 结论集合：`src/server/app.ts:88`（同上）。 */
 const ATTEMPT_OUTCOMES = ['success', 'failure', 'partial', 'undetermined'] as const;
 
@@ -480,8 +477,18 @@ export function toSyncRowRejection(
   entityType: SyncEntityType,
   entityId: string,
   issue: SyncRowIssue,
+  extra?: Pick<SyncRowRejection, 'transitionCode' | 'remoteState' | 'remoteRevision'>,
 ): SyncRowRejection {
-  return { entityType, entityId, code: issue.code, field: issue.field, message: issue.message };
+  return {
+    entityType,
+    entityId,
+    code: issue.code,
+    field: issue.field,
+    message: issue.message,
+    ...(extra?.transitionCode !== undefined ? { transitionCode: extra.transitionCode } : {}),
+    ...(extra?.remoteState !== undefined ? { remoteState: extra.remoteState } : {}),
+    ...(extra?.remoteRevision !== undefined ? { remoteRevision: extra.remoteRevision } : {}),
+  };
 }
 
 /** 诊断 / 文档 / 测试用：取出某实体的行规则（只读）。 */

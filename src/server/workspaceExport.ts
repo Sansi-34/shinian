@@ -1,4 +1,5 @@
 import { sqlite } from '../db/db';
+import { VISIBLE_DIARY_BODY } from '../db/diaryProjection';
 
 export function getWorkspaceExportRows() {
   const plans = sqlite.prepare(`SELECT id, topic_id AS topicId, status, revision, created_at AS createdAt,
@@ -30,7 +31,7 @@ export function getWorkspaceExportRows() {
   );
   const growthDiaries = hasDiaryTable
     ? sqlite.prepare(`SELECT id, scope_type AS scopeType, period_key AS dateKey, timezone, topic_id AS topicId,
-        status, origin, body_markdown AS bodyMarkdown, user_reflection AS userReflection,
+        status, origin, ${VISIBLE_DIARY_BODY} AS bodyMarkdown, user_reflection AS userReflection,
         synced_capture_id AS syncedCaptureId, has_stale_sources AS hasStaleSources,
         revision, confirmed_at AS confirmedAt, created_at AS createdAt, updated_at AS updatedAt
         FROM growth_diaries

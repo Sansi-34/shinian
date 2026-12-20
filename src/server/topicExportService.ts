@@ -2,7 +2,7 @@
 // 不调用模型、不访问外部网络、不写业务数据、不修改 Obsidian 仓库。
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { sqlite } from '../db/db';
+import { prepareRead, sqlite } from '../db/db';
 import { assertSafeZipPath, createZip } from './zip';
 
 export const TOPIC_EXPORT_FORMAT_VERSION = 1;
@@ -415,11 +415,11 @@ function placeholders(count: number): string {
 }
 
 function rows<T>(sql: string, params: Array<string | number | null> = []): T[] {
-  return sqlite.prepare(sql).all(...params) as T[];
+  return prepareRead(sql).all(...params) as T[];
 }
 
 function row<T>(sql: string, params: Array<string | number | null> = []): T | undefined {
-  return sqlite.prepare(sql).get(...params) as T | undefined;
+  return prepareRead(sql).get(...params) as T | undefined;
 }
 
 function parseOptions(raw: unknown, requireHash: boolean): TopicExportRequest {

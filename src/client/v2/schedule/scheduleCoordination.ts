@@ -4,6 +4,7 @@
 import type { PracticeAttempt, ScheduleBlock, WorkspacePlan } from '../../types';
 import {
   addDaysToDateKey,
+  dateKeyDiffDays,
   dateKeyInTimezone,
   formatDateKeyLabel,
   formatMonthDay,
@@ -198,29 +199,22 @@ export function computeFreeSlotCandidates(options: {
 
 /** 检测某预览时间段与当前已有真实日程的重叠列表 */
 export function findLocalOverlaps(
-  slot: { date: string; startTime: string; endTime: string },
+  slot: { date: string; startTime: string; endTime: string; endDate?: string },
   schedules: ScheduleBlock[],
   timezone: string,
   ignoreScheduleId?: string
 ): ScheduleBlock[] {
+  // 以表单所在时区的起始日为基准，午夜是下一天的第 0 分钟。首尾相接不算重叠。
   const sMin = minutesOfTime(slot.startTime);
-  const eMin = minutesOfTime(slot.endTime);
+  const endDate = slot.endDate ?? addDaysToDateKey(slot.date, slot.endTime < slot.startTime ? 1 : 0);
+  const eMin = dateKeyDiffDays(slot.date, endDate) * 1440 + minutesOfTime(slot.endTime);
   if (eMin <= sMin) return [];
-  return schedules.filter((item) => {
-    if (item.status !== 'active' || item.id === ignoreScheduleId) return false;
-    const covered = scheduleCoveredDates(item, timezone);
-    if (!covered.includes(slot.date)) return false;
-    const startKey = dateKeyInTimezone(item.startsAt, timezone);
-    const endKey = dateKeyInTimezone(Math.max(item.startsAt, item.endsAt - 1), timezone);
-    const bStart = slot.date === startKey ? minutesOfTime(timeInTimezone(item.startsAt, timezone)) : 0;
-    const bEnd =
-      slot.date === endKey
-        ? timeInTimezone(item.endsAt, timezone) === '00:00' && item.endsAt > item.startsAt
-          ? 24 * 60
-          : minutesOfTime(timeInTimezone(item.endsAt, timezone))
-        : 24 * 60;
-    return bStart < eMin && bEnd > sMin;
-  });
+  const offset = (t: number) => dateKeyDiffDays(slot.date, dateKeyInTimezone(t, timezone)) * 1440
+    + minutesOfTime(timeInTimezone(t, timezone));
+  return schedules.filter((item) =>
+    item.status === 'active' && item.id !== ignoreScheduleId
+    && offset(item.startsAt) < eMin && offset(item.endsAt) > sMin
+  );
 }
 
 /** 生成发往 POST /api/ai/respond 的真实日程与计划摘要上下文（严格基于服务端真实数据） */

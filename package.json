@@ -15,8 +15,8 @@
   "desktopDependenciesNote": "当前桌面运行时已锁定 electron@45.5.0（内置 Node-API >= 10，兼容 better-sqlite3@13.1.1）与 electron-builder@26.18.1；升级 Electron 主版本前须通过 npm run rebuild:native 复核原生 ABI 并运行 test:boot003d 与真包冒烟。",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "build:site": "vite build --mode standalone",
+    "build": "node scripts/buildClient.mjs",
+    "build:site": "node scripts/buildClient.mjs --mode standalone",
     "typecheck": "tsc --noEmit",
     "serve": "tsx src/server/index.ts",
     "start": "npm run build && npm run serve",
@@ -86,6 +86,7 @@
     "test:arch001": "node --import tsx --test tests/arch001/*.test.ts tests/arch001/scenarios/*.test.ts",
     "test:arch001:pending": "node --import tsx scripts/arch/runPendingRegression.mjs",
     "check:architecture": "node scripts/arch/checkArchitecture.mjs",
+    "check:migrations": "node scripts/ci/check-migration-fidelity.mjs",
     "arch:map": "node scripts/arch/checkArchitecture.mjs --write",
     "arch:check": "node scripts/arch/checkArchitecture.mjs",
     "arch:migrations": "node scripts/arch/migrationsBaseline.mjs",

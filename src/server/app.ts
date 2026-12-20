@@ -15,6 +15,7 @@
  */
 
 import Fastify, { type FastifyInstance } from 'fastify';
+import { insertAttempt, updateAttempt, InvalidAttemptTransitionError } from '../db/attemptWrites';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import { createHash, randomUUID } from 'node:crypto';
@@ -50,7 +51,7 @@ import {
 } from '../core/runtimeState';
 import { recordRoute } from './apiCatalog';
 import { MAX_CAPTURE_CHARS } from './aiSettings';
-import { practiceView } from './practiceService';
+import { practiceView, prepareScheduledPractice } from './practiceService';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
 import { registerExperienceDraftRoutes } from './experienceDraftService';
 import { getWorkspaceExportRows } from './workspaceExport';
@@ -60,6 +61,7 @@ import {
 } from './markdownVaultExport';
 import {
   FTS_ENTITY_TYPES,
+  checkFtsConsistency,
   getFtsIndexStats,
   rebuildFtsIndex,
   runFullTextSearch,
@@ -170,6 +172,7 @@ import { registerLinkRoutes } from './linkRoutes';
 import { getCaptureResearchCount, getResearchExportRows } from './researchService';
 import {
   SESSION_COOKIE,
+  allowLocalWebAccess,
   assertTenantIsolationReady,
   createSession,
   ensureDesktopLocalAccount,
@@ -177,8 +180,8 @@ import {
   getWorkspaceOwner,
   matchesDesktopToken,
   matchesOwnerPassword,
-  provisionWorkspaceOwner,
   validPassword,
+  provisionWorkspaceOwner,
   isAllowedHost,
   isAllowedOrigin,
   resolveSession,
@@ -261,8 +264,7 @@ function desktopOriginAllowed(origin: string | undefined, hostHeader: string | u
  * 刻意不重新缩进函数体，以保证 diff 可逐行复核、路由注册顺序零变化。
  */
 async function buildServer(config: RuntimeConfig): Promise<FastifyInstance> {
-// 账号初始化：Web 模式沿用环境变量（SHINIAN_OWNER_USERNAME / PASSWORD / RESET）；
-// 桌面模式不读、也不要求任何环境变量密码（改由 ensureDesktopLocalAccount 自动建单用户）。
+// Web 仅在直接连接本机回环地址时允许免密，桌面仍独立验证令牌。
 if (config.runtimeMode === 'web') {
   provisionWorkspaceOwner();
 }
@@ -461,13 +463,14 @@ fastify.addHook('onRequest', async (request, reply) => {
   ) {
     return reply.code(403).send({ error: 'origin rejected' });
   }
-  const token = request.cookies?.[SESSION_COOKIE];
-  request.session.accountId = resolveSession(token);
-  // 已认证请求绑定到租户库；P1 只有一个租户库，P2 起按账号解析。
+  const directLocal = allowLocalWebAccess(config.host ?? '127.0.0.1', request.raw.socket.remoteAddress, request.headers);
+  request.session.accountId = directLocal
+    ? ensureDesktopLocalAccount().id
+    : resolveSession(request.cookies?.[SESSION_COOKIE]);
   if (request.session.accountId) enterTenant(defaultTenant);
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     reply.header('Cache-Control', 'no-store');
-    if (pathname !== '/api/session/create' && !request.session.accountId) {
+    if (!request.session.accountId && pathname !== '/api/session/create') {
       return reply.code(401).send({ error: 'unauthenticated' });
     }
   }
@@ -542,6 +545,11 @@ let loginWindowEndsAt = 0;
 let failedLogins = 0;
 
 fastify.post('/api/session/create', async (req, reply) => {
+  // 本机直入与桌面令牌不换发可在受保护监听器上使用的会话。
+  if (config.runtimeMode === 'desktop' || allowLocalWebAccess(config.host ?? '127.0.0.1', req.raw.socket.remoteAddress, req.headers)) {
+    const account = ensureDesktopLocalAccount();
+    return { ok: true, accountId: account.id, username: account.username };
+  }
   const { username, password } = (req.body ?? {}) as { username?: unknown; password?: unknown };
   const owner = getWorkspaceOwner();
   if (!owner) {
@@ -845,23 +853,19 @@ fastify.post('/api/captures/:captureId/attempts', { preHandler: requireAuth }, a
   const result = (() => {
     try {
       return sqlite.transaction(() => {
-        const [row] = db
-          .insert(attempts)
-          .values({
-            id,
-            captureId,
-            step,
-            state: bodyState ?? 'todo',
-            resultText: bodyResultText,
-            outcome: bodyOutcome,
-            sourceUrl: bodySourceUrl,
-            observedAt,
-            revision: 1,
-            createdAt: t,
-            updatedAt: t,
-          })
-          .returning()
-          .all();
+        const row = insertAttempt({
+          id,
+          captureId,
+          step,
+          state: bodyState ?? 'todo',
+          resultText: bodyResultText,
+          outcome: bodyOutcome,
+          sourceUrl: bodySourceUrl,
+          observedAt,
+          revision: 1,
+          createdAt: t,
+          updatedAt: t,
+        });
         db.insert(mutationReceipts)
           .values({
             operationKey: body.operationId!,
@@ -1119,24 +1123,13 @@ fastify.patch('/api/attempts/:id', { preHandler: requireAuth }, async (req, repl
             : null;
 
       const t = now();
-      const result = sqlite
-        .prepare(
-          `UPDATE attempts
-              SET step = ?, state = ?, result_text = ?, outcome = ?, source_url = ?,
-                  observed_at = ?, revision = revision + 1, updated_at = ?
-            WHERE id = ? AND revision = ?`
-        )
-        .run(
-          typeof body.step === 'string' ? body.step.trim() : existing.step,
-          nextState,
-          body.resultText !== undefined ? body.resultText : existing.result_text,
-          body.outcome !== undefined ? body.outcome : existing.outcome,
-          body.sourceUrl !== undefined ? body.sourceUrl : existing.source_url,
-          observedAt,
-          t,
-          id,
-          body.revision
-        );
+      const result = updateAttempt(id, existing.revision, body.state ?? undefined, t, {
+        step: typeof body.step === 'string' ? body.step.trim() : existing.step,
+        resultText: body.resultText == null ? body.resultText : String(body.resultText),
+        outcome: body.outcome == null ? body.outcome : String(body.outcome),
+        sourceUrl: body.sourceUrl == null ? body.sourceUrl : String(body.sourceUrl),
+        observedAt: observedAt == null ? observedAt : Number(observedAt),
+      });
       if (result.changes !== 1) {
         const raced = sqlite
           .prepare('SELECT * FROM attempts WHERE id = ?')
@@ -1161,6 +1154,9 @@ fastify.patch('/api/attempts/:id', { preHandler: requireAuth }, async (req, repl
 
     return outcome;
   } catch (error) {
+    if (error instanceof InvalidAttemptTransitionError) {
+      return reply.code(409).send({ error: error.code, message: error.message });
+    }
     if (error instanceof ScheduleHttpError) {
       return reply.code(error.status).send(error.body);
     }
@@ -1385,8 +1381,12 @@ fastify.get('/api/search', { preHandler: requireAuth }, async (req, reply) => {
   return runFullTextSearch(term, { types, limitPerType });
 });
 
-fastify.get('/api/search/stats', { preHandler: requireAuth }, async () => {
-  return getFtsIndexStats();
+fastify.get('/api/search/stats', { preHandler: requireAuth }, async (req) => {
+  const stats = getFtsIndexStats();
+  if (stats.ready && (req.query as { check?: string }).check === '1') {
+    return { ...stats, consistency: checkFtsConsistency() };
+  }
+  return stats;
 });
 
 fastify.post('/api/search/rebuild', { preHandler: requireAuth }, async () => {
@@ -1553,7 +1553,7 @@ runWithTenant(defaultTenant, () => {
   registerReviewAiRoutes(fastify);
 
   // 日程安排
-  registerScheduleRoutes(fastify);
+  registerScheduleRoutes(fastify, prepareScheduledPractice);
 
   // 回顾后的下一步行动
   registerNextActionRoutes(fastify);

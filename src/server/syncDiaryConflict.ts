@@ -7,12 +7,14 @@
  *  - 放在 syncEngineService（已 1,300+ 行）里会让上帝文件继续膨胀，
  *    违反 ARCH-001A 的棘轮约束（AC-05a 会真实拦住）。
  *
- * 依赖边界：只依赖 `sqlite` 与 `node:crypto`，不反向依赖同步引擎，
+ * 依赖边界：使用数据库、日记投影与同步策略，不反向依赖同步引擎，
  * 因此不引入任何循环依赖。
  */
 
 import { createHash } from 'node:crypto';
 import { sqlite } from '../db/db';
+import { VISIBLE_DIARY_BODY } from '../db/diaryProjection';
+import { isGeneratedDiary } from '../core/syncEchoPolicy';
 
 /** 同日同范围同主题、但 id 不同的那条日记（自然业务键冲突的对手方）。 */
 export type SameDayDiary = {
@@ -30,7 +32,7 @@ export function findSameDayDiary(data: Record<string, unknown>): SameDayDiary | 
   const topic = data.topic_id === null || data.topic_id === undefined ? null : String(data.topic_id);
   const row = sqlite
     .prepare(
-      `SELECT id, lock_version, status, body_markdown, user_reflection
+      `SELECT id, lock_version, status, ${VISIBLE_DIARY_BODY} AS body_markdown, user_reflection
          FROM growth_diaries
         WHERE scope_type = ? AND period_key = ? AND COALESCE(topic_id, '') = COALESCE(?, '')
         LIMIT 1`,
@@ -48,7 +50,7 @@ export function findSameDayDiary(data: Record<string, unknown>): SameDayDiary | 
 export function preserveDiaryBusinessKeyConflict(
   incoming: Record<string, unknown>,
   existing: SameDayDiary,
-): { conflictId: string; copyId: string; created: boolean } {
+): { conflictId: string; copyId: string | null; created: boolean } {
   const seed = createHash('sha256')
     .update([
       String(incoming.id ?? ''),
@@ -60,7 +62,9 @@ export function preserveDiaryBusinessKeyConflict(
     ].join('|'))
     .digest('hex');
   const conflictId = `cnf_${seed.slice(0, 18)}`;
-  const copyId = `cap-diary-conflict-${seed.slice(0, 16)}`;
+  const generated = isGeneratedDiary(incoming);
+  const incomingReflection = String(incoming.user_reflection ?? '').trim();
+  const copyId = generated && !incomingReflection ? null : `cap-diary-conflict-${seed.slice(0, 16)}`;
 
   const already = sqlite.prepare('SELECT id FROM sync_conflicts WHERE id = ?').get(conflictId) as
     { id: string } | undefined;
@@ -68,8 +72,7 @@ export function preserveDiaryBusinessKeyConflict(
 
   const now = Date.now();
   const periodKey = String(incoming.period_key ?? '');
-  const incomingBody = String(incoming.body_markdown ?? '').trim();
-  const incomingReflection = String(incoming.user_reflection ?? '').trim();
+  const incomingBody = generated ? '' : String(incoming.body_markdown ?? '').trim();
   const incomingStatus = String(incoming.status ?? '');
   const incomingOrigin = String(incoming.origin ?? '');
   const incomingRevision = Number(incoming.lock_version ?? incoming.revision ?? 1) || 1;
@@ -85,7 +88,7 @@ export function preserveDiaryBusinessKeyConflict(
     + (incomingBody || '（远端日记正文为空）')
     + (incomingReflection ? `\n\n## 远端个人反思\n\n${incomingReflection}` : '');
 
-  sqlite
+  if (copyId) sqlite
     .prepare(
       `INSERT INTO captures (id, raw_text, kind, revision, archived_at, created_at, updated_at)
        VALUES (?, ?, 'thought', 1, NULL, ?, ?)`,
@@ -105,7 +108,7 @@ export function preserveDiaryBusinessKeyConflict(
       existing.lock_version,
       incomingRevision,
       `成长日记 ${periodKey}：两台设备同日独立创建（本机 ${existing.id} / 远端 ${String(incoming.id ?? '')}），`
-        + `双方均完整保留，远端版已另存为 ${copyId}`.slice(0, 300),
+        + (copyId ? `双方均完整保留，远端版已另存为 ${copyId}` : '本机版保留，未复制未确认的 AI 草稿'),
       now,
     );
 

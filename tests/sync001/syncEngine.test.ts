@@ -239,6 +239,16 @@ test('S01 云端历史笔记 + MCP Agent 写入 → 桌面端配置同步、测�
   assert.ok(syncData.summary.pulled >= 2);
   assert.equal(syncData.summary.conflicts, 0);
 
+  // 在搜索读路径有机会自动修复之前核对真实索引。深检只能读取，不能推进游标。
+  const audit = await fetch(`${desktopBaseUrl}/api/search/stats?check=1`, { headers: desktopHeaders() });
+  assert.equal(audit.status, 200);
+  const verified = await audit.json() as {
+    maintenance: { status: string }; consistency: { ok: boolean }; counts: { capture: number };
+  };
+  assert.equal(verified.maintenance.status, 'ok');
+  assert.ok(verified.counts.capture >= 2);
+  assert.equal(verified.consistency.ok, true);
+
   // 5) 验证桌面端本地已拿到云端旧笔记 + Agent 新笔记，且本地 FTS5 立即可搜
   const deskNoteRes = await fetch(`${desktopBaseUrl}/api/captures/${sharedNoteId}`, {
     headers: { 'X-Shinian-Desktop-Token': DESKTOP_TOKEN },
@@ -480,4 +490,60 @@ test('S05 权限安全红线（只读 Token 禁止 push、零敏感表同步）�
   const htmlSource = fs.readFileSync(indexHtmlPath, 'utf8');
   assert.match(htmlSource, /manifest\.webmanifest/);
   assert.match(htmlSource, /apple-mobile-web-app-capable/);
+});
+
+test('S06 远端计划引用和拉取即搜，拒绝复活时本页正文、索引、游标与 guard 均回滚', async () => {
+  const db = dbMod.defaultTenant;
+  const id = 'remote-attempt';
+  const seq = () => db.prepare('SELECT last_pulled_seq, last_pushed_seq FROM sync_remote_state').get();
+  const capture = (key: string) => ({ entityType: 'capture', entityId: key, op: 'upsert',
+    data: { id: key, kind: 'thought', raw_text: key, created_at: 1, updated_at: 1, revision: 1 } });
+  const attempt = (state: string, revision: number) => ({ entityType: 'attempt', entityId: id, op: 'upsert', data: {
+    id, capture_id: 'plan-parent', step: 'remotesearchneedle', state, origin: 'manual', revision, created_at: 1,
+    updated_at: revision, plan_id: 'cloud-plan', plan_revision: 12, plan_step_id: 'cloud-step',
+  } });
+  const sendCloud = async (...changes: unknown[]) => {
+    const response = await fetch(`${cloudBaseUrl}/api/agent/v1/sync/push`, {
+      method: 'POST', headers: bearerHeaders(cloudRwToken), body: JSON.stringify({ changes }),
+    });
+    const result = await response.json() as { applied: number; rejected?: unknown[] };
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.applied, changes.length, JSON.stringify(result));
+    assert.deepEqual(result.rejected, []);
+  };
+  const sync = async () => {
+    const res = await desktopCore.app.inject({
+      method: 'POST', url: '/api/settings/sync/now', headers: desktopHeaders(), payload: {},
+    });
+    return res.json().summary as { ok: boolean; pulled: number; message: string };
+  };
+  await sendCloud(capture('plan-parent'), attempt('interrupted', 1));
+  const first = await sync();
+  assert.equal(first.ok, true, first.message);
+  assert.deepEqual(db.prepare('SELECT state,plan_id,plan_revision,plan_step_id FROM attempts WHERE id=?').get(id),
+    { state: 'interrupted', plan_id: 'cloud-plan', plan_revision: 12, plan_step_id: 'cloud-step' });
+  assert.equal(db.prepare("SELECT 1 FROM plans WHERE id='cloud-plan'").get(), undefined);
+  assert.deepEqual(db.pragma('foreign_key_check'), []);
+  assert.deepEqual(db.prepare("SELECT doc_key FROM search_fts_index WHERE search_fts_index MATCH 'remotesearchneedle'").all(),
+    [{ doc_key: 'attempt:' + id }]);
+  const local = await desktopCore.app.inject({ method: 'PATCH', url: '/api/attempts/' + id,
+    headers: desktopHeaders(), payload: { state: 'cancelled', revision: 1 } });
+  assert.equal(local.statusCode, 200, local.body);
+  const before = seq();
+  const dirty = () => db.prepare('SELECT * FROM search_fts_dirty ORDER BY entity_type,entity_id').all();
+  const prevDirty = dirty();
+  await sendCloud(capture('rollback-sibling'), attempt('done', 2));
+  const rejected = await sync();
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.pulled, 0, '被回滚的行不能算作已经拉取');
+  assert.deepEqual(seq(), before);
+  assert.deepEqual(db.prepare('SELECT state, revision FROM attempts WHERE id=?').get(id), { state: 'cancelled', revision: 2 });
+  assert.equal(db.prepare("SELECT 1 FROM captures WHERE id='rollback-sibling'").get(), undefined);
+  assert.equal(db.prepare("SELECT 1 FROM search_fts_index WHERE entity_id='rollback-sibling'").get(), undefined);
+  assert.deepEqual(dirty(), prevDirty);
+  assert.deepEqual(db.prepare('SELECT active FROM sync_apply_guard WHERE id=1').get(), { active: 0 });
+  await sendCloud(attempt('todo', 3), attempt('cancelled', 4));
+  const recovered = await sync();
+  assert.equal(recovered.ok, true, recovered.message);
+  assert.ok(db.prepare("SELECT 1 FROM search_fts_index WHERE entity_id='rollback-sibling'").get());
 });

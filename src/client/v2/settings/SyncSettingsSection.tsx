@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api, { ApiError } from '../../api';
-import type { SyncRemoteConfigView, SyncRunSummary, SyncTestResult } from '../../types';
+import type {
+  SyncQuarantineAction,
+  SyncQuarantineItem,
+  SyncRemoteConfigView,
+  SyncRunSummary,
+  SyncTestResult,
+} from '../../types';
 import Button from '../ui/Button';
 import Pill from '../ui/Pill';
 import styles from './AgentMcpSection.module.css';
@@ -27,6 +33,52 @@ function errMsg(err: unknown, fallback: string): string {
   return fallback;
 }
 
+const STATE_LABELS: Record<string, string> = {
+  todo: '待办 (todo)',
+  in_progress: '进行中 (in_progress)',
+  done: '已完成 (done)',
+  interrupted: '已中断 (interrupted)',
+  cancelled: '已取消 (cancelled)',
+};
+
+const REASON_STATE_LABELS: Record<string, string> = {
+  todo: '待办',
+  in_progress: '进行中',
+  done: '已完成',
+  interrupted: '已中断',
+  cancelled: '已取消',
+};
+
+function formatQuarantineText(text: string): string {
+  return text.replace(
+    /「(todo|in_progress|done|interrupted|cancelled)」/g,
+    (_, code: string) => `「${REASON_STATE_LABELS[code] ?? code}」`,
+  );
+}
+
+function fmtState(state: string | null): string {
+  if (!state) return '未知/已删';
+  return STATE_LABELS[state] ?? state;
+}
+
+function actionLabel(action: SyncQuarantineAction, direction: 'push' | 'pull'): string {
+  if (action === 'preserve_copy') return '保全原文副本';
+  if (action === 'apply_via_two_step') {
+    return direction === 'push' ? '人工两步合法推送本地版' : '人工两步合法应用远端版';
+  }
+  if (action === 'adopt_remote') return '保全本地并采用远端版';
+  if (action === 'keep_local_preserve_remote') return '保全远端并保留本机版';
+  return '重新校验并重试';
+}
+
+function statusLabel(status: string): string {
+  if (status === 'ok') return '已同步 (ok)';
+  if (status === 'attention') return '待人工处理 (attention)';
+  if (status === 'conflict') return '存在冲突 (conflict)';
+  if (status === 'error') return '失败未推进 (error)';
+  return status;
+}
+
 export default function SyncSettingsSection() {
   const [view, setView] = useState<SyncRemoteConfigView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,6 +94,8 @@ export default function SyncSettingsSection() {
   const [err, setErr] = useState<string | null>(null);
   const [testRes, setTestRes] = useState<SyncTestResult | null>(null);
   const [runRes, setRunRes] = useState<SyncRunSummary | null>(null);
+  const [actingId, setActingId] = useState<string | null>(null);
+  const [quarantineNotice, setQuarantineNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -150,11 +204,42 @@ export default function SyncSettingsSection() {
     }
   };
 
+  const handleQuarantineAction = async (item: SyncQuarantineItem, action: SyncQuarantineAction) => {
+    setActingId(`${item.id}:${action}`);
+    setQuarantineNotice(null);
+    setErr(null);
+    try {
+      const payload =
+        action === 'revalidate_retry'
+          ? { action }
+          : {
+              action,
+              expectedLocalRevision: item.localRevision,
+              expectedRemoteRevision: item.remoteRevision,
+              expectedLocalHash: item.localHash,
+              expectedRemoteHash: item.remoteHash,
+            };
+      const res = await api.actOnSyncQuarantine(item.id, payload);
+      setView(res.status);
+      setQuarantineNotice({ ok: res.ok, text: res.message });
+    } catch (e) {
+      const text = errMsg(e, '执行隔离恢复动作失败。');
+      setQuarantineNotice({ ok: false, text });
+      if (e instanceof ApiError && e.body?.status && typeof e.body.status === 'object') {
+        setView(e.body.status as SyncRemoteConfigView);
+      } else {
+        await load();
+      }
+    } finally {
+      setActingId(null);
+    }
+  };
+
   const statusPillKind = !view
     ? 'idle'
     : view.lastSyncStatus === 'ok'
       ? 'done'
-      : view.lastSyncStatus === 'conflict'
+      : view.lastSyncStatus === 'conflict' || view.lastSyncStatus === 'attention'
         ? 'partial'
         : view.lastSyncStatus === 'error'
           ? 'fail'
@@ -187,20 +272,18 @@ export default function SyncSettingsSection() {
             <input
               id="sync-server-url"
               className={styles.input}
-              placeholder="如 https://shinian.yourdomain.com 或 http://192.168.1.10:3000"
+              placeholder="https://shinian.yourdomain.com 或局域网地址"
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
             />
           </div>
           <div className={styles.field}>
-            <label htmlFor="sync-token">
-              云端签发的 Agent Token（需含 read + write，AES-256-GCM 加密存库{view?.hasToken ? ' · 已配置' : ''}）
-            </label>
+            <label htmlFor="sync-token">Agent Token{view?.hasToken ? '（已配置）' : ''}</label>
             <input
               id="sync-token"
               className={styles.input}
               type="password"
-              placeholder={view?.hasToken ? '已保存，留空保持不变；输入新 shn_... 则替换' : '粘贴云端拾念「联网与 Agent 接入」生成的 shn_...'}
+              placeholder={view?.hasToken ? '已保存，留空不变；输入新 shn_... 替换' : '粘贴云端生成的 shn_...'}
               value={token}
               onChange={(e) => setToken(e.target.value)}
             />
@@ -228,13 +311,17 @@ export default function SyncSettingsSection() {
           </div>
         </div>
 
+        <p className={styles.fieldHint}>
+          Agent Token 需含 read + write 权限，本地以 AES-256-GCM 加密存库。
+        </p>
+
         <label className={styles.scopeCheck}>
           <input type="checkbox" checked={allowLocal} onChange={(e) => setAllowLocal(e.target.checked)} />
-          <span>允许连接本机 / 局域网 / NAS 内网地址（如 `http://127.0.0.1:3000`、`http://192.168.x.x:3000`）</span>
+          <span>允许连接本机 / 局域网 / NAS 内网地址（如 http://127.0.0.1:3000、http://192.168.x.x:3000）</span>
         </label>
 
         <div className={styles.actions}>
-          <Button variant="primary" disabled={saving || syncing} onClick={() => void handleSave()}>
+          <Button variant="ghost" disabled={saving || syncing} onClick={() => void handleSave()}>
             {saving ? '保存中…' : '保存配置'}
           </Button>
           <Button variant="ghost" disabled={testing || saving} onClick={() => void handleTest()} data-testid="sync-test-btn">
@@ -285,7 +372,7 @@ export default function SyncSettingsSection() {
       <div className={styles.card}>
         <div className={styles.cardHead}>
           <h2>2. 同步游标与运行状态</h2>
-          {view && <Pill kind={statusPillKind}>{view.lastSyncStatus}</Pill>}
+          {view && <Pill kind={statusPillKind}>{statusLabel(view.lastSyncStatus)}</Pill>}
         </div>
 
         {view ? (
@@ -298,7 +385,7 @@ export default function SyncSettingsSection() {
               <span className={styles.endpointLabel}>拉取 / 推送游标</span>
               <span className={styles.monoSmall}>
                 已拉取远端 #{view.lastPulledSeq} · 已推送本机 #{view.lastPushedSeq} / 本机最新 #{view.localLatestSeq} ·
-                待推送实体约 {view.pendingPushCount} 项
+                待推送实体约 {view.pendingPushCount} 项 · 隔离待处理 {view.quarantinedCount ?? 0} 项
               </span>
             </div>
             <div className={styles.endpointRow}>
@@ -319,6 +406,7 @@ export default function SyncSettingsSection() {
           </Button>
           <Button
             variant="ghost"
+            className={styles.warnBtn}
             disabled={saving}
             onClick={() => {
               if (window.confirm('重置同步游标后，下一次同步将重新对齐本地与云端的完整增量基线（不会删除任何笔记）。确认继续？')) {
@@ -331,10 +419,73 @@ export default function SyncSettingsSection() {
         </div>
       </div>
 
-      {/* 卡片 3：并发冲突副本保护 */}
+      {/* 卡片 3：同步隔离队列与人工恢复（离线多步状态变更等） */}
+      <div className={styles.card} data-testid="sync-quarantine-card">
+        <div className={styles.cardHead}>
+          <h2>3. 待人工处理的同步隔离记录</h2>
+          <Pill kind={(view?.quarantinedCount ?? 0) > 0 ? 'partial' : 'done'}>
+            {view?.quarantinedCount ?? 0} 项待处理
+          </Pill>
+        </div>
+        {quarantineNotice && (
+          <p className={quarantineNotice.ok ? styles.noticeOk : styles.noticeErr}>{quarantineNotice.text}</p>
+        )}
+        {(view?.quarantinedItems?.length ?? 0) === 0 ? (
+          <p className={styles.note}>
+            当前无被隔离的同步记录。当实践在离线期间经历多步状态变更（如已完成 → 待办 → 进行中）而缺少连续中间状态历史时，
+            系统会安全保全并隔离该条等待人工核对，避免阻塞其他记录同步或擅自猜测中间状态。
+          </p>
+        ) : (
+          <div className={styles.tokenList}>
+            {view!.quarantinedItems.map((item) => (
+              <div key={item.id} className={styles.tokenRow} data-testid={`quarantine-item-${item.entityId}`}>
+                <div className={styles.tokenMeta}>
+                  <div className={styles.tokenTitle}>
+                    <span>{item.title}</span>
+                    <Pill kind="partial">{item.direction === 'push' ? '推送隔离' : '拉取隔离'}</Pill>
+                    <Pill kind="idle">{item.entityType}</Pill>
+                  </div>
+                  <div className={`${styles.monoSmall} ${styles.metaRow}`}>
+                    <span className={styles.metaChunk}>对象 {item.entityId} ·</span>
+                    <span className={styles.metaChunk}>原因码 {item.reasonCode} ·</span>
+                    <span className={styles.metaChunk}>本机 {fmtState(item.localState)} v{item.localRevision ?? '?'} vs</span>
+                    <span className={styles.metaChunk}>云端 {fmtState(item.remoteState)} v{item.remoteRevision ?? '?'} ·</span>
+                    <span className={styles.metaChunk}>更新于 {fmtTime(item.updatedAt)}</span>
+                  </div>
+                  <p className={styles.note}>{formatQuarantineText(item.reason)}</p>
+                  {item.lastResult && (
+                    <div className={styles.monoSmall}>
+                      上次处理（{item.lastAction ?? '检查'}）：{formatQuarantineText(item.lastResult)}
+                    </div>
+                  )}
+                </div>
+                <div className={styles.actions}>
+                  {item.preservedCopyId && (
+                    <Link to={`/captures/${encodeURIComponent(item.preservedCopyId)}`}>
+                      <Button variant="ghost">查看保全副本 →</Button>
+                    </Link>
+                  )}
+                  {item.availableActions.map((act) => (
+                    <Button
+                      key={act}
+                      variant={act === 'apply_via_two_step' ? 'primary' : 'ghost'}
+                      disabled={actingId !== null || syncing}
+                      onClick={() => void handleQuarantineAction(item, act)}
+                    >
+                      {actingId === `${item.id}:${act}` ? '处理中…' : actionLabel(act, item.direction)}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 卡片 4：并发冲突副本保护 */}
       <div className={styles.card}>
         <div className={styles.cardHead}>
-          <h2>3. 并发冲突保护（零丢失副本）</h2>
+          <h2>4. 并发冲突保护（零丢失副本）</h2>
           <Pill kind={(view?.unresolvedConflicts.length ?? 0) > 0 ? 'partial' : 'done'}>
             {view?.unresolvedConflicts.length ?? 0} 条待处理
           </Pill>
@@ -370,10 +521,10 @@ export default function SyncSettingsSection() {
         )}
       </div>
 
-      {/* 卡片 4：手机 PWA 与小程序多端接入指引 */}
+      {/* 卡片 5：手机 PWA 与小程序多端接入指引 */}
       <div className={styles.card}>
         <div className={styles.cardHead}>
-          <h2>4. iPhone / Android / 微信小程序全端接入说明</h2>
+          <h2>5. iPhone / Android / 微信小程序全端接入说明</h2>
           <Pill kind="active">PWA 就绪</Pill>
         </div>
         <p className={styles.note}>

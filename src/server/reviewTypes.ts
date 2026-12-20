@@ -4,7 +4,7 @@ export type ReviewStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'i
 export type ReviewPreset = '7d' | '30d' | 'custom';
 export type ReviewRecordType = 'capture' | 'attempt' | 'reference';
 export type ReviewOutcome = 'success' | 'failure' | 'undetermined';
-export type ReviewAttemptState = 'todo' | 'in_progress' | 'done' | 'cancelled';
+export type ReviewAttemptState = import('../core/attemptState').AttemptState;
 
 export type ReviewReason =
   | 'capture_created'

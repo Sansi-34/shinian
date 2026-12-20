@@ -7,6 +7,8 @@
 // - 创建/更新回执写 mutation_receipts（target_type='next_action' / 'next_action_update'）。
 // 所有写路径由 sqlite.transaction 包裹；先完成校验再写入，失败整体回滚。
 
+import { insertAttempt } from '../db/attemptWrites';
+import { isAttemptState, type AttemptState } from '../core/attemptState';
 import { createHash } from 'node:crypto';
 import { sqlite } from '../db/db';
 import type { StageReview } from '../db/schema';
@@ -25,7 +27,7 @@ const MAX_TITLE_LENGTH = 120;
 const MAX_DESCRIPTION_LENGTH = 2000;
 const MAX_ESTIMATED_MINUTES = 1440;
 
-export type NextActionState = 'todo' | 'in_progress' | 'done' | 'cancelled';
+export type NextActionState = AttemptState;
 export type NextActionOutcome = 'success' | 'failure' | 'undetermined';
 
 export type NextActionSourcePublic = {
@@ -251,7 +253,7 @@ function normalizeOutcome(value: string | null): NextActionOutcome | null {
 }
 
 function normalizeState(value: string): NextActionState {
-  return value === 'in_progress' || value === 'done' || value === 'cancelled' ? value : 'todo';
+  return isAttemptState(value) ? value : 'todo';
 }
 
 function localDateString(ms: number, timezone: string): string {
@@ -1129,28 +1131,12 @@ export function createNextAction(
     const primaryAttempt = readAttemptById(primary.attemptId);
     if (!primaryAttempt) throw new Error('next action primary source vanished');
 
-    sqlite
-      .prepare(
-        `INSERT INTO attempts
-           (id, capture_id, step, state, result_text, outcome, source_url, observed_at,
-            revision, created_at, updated_at, origin, action_description, estimated_minutes,
-            source_review_id, source_experience_index, source_attempt_id, source_attempt_revision)
-         VALUES (?, ?, ?, 'todo', NULL, NULL, NULL, NULL, 1, ?, ?, 'review_next_action',
-                 ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        capture.id,
-        input.title,
-        t,
-        t,
-        input.description,
-        input.estimatedMinutes,
-        reviewId,
-        input.experienceIndex,
-        primary.attemptId,
-        primaryAttempt.revision
-      );
+    insertAttempt({
+      id, captureId: capture.id, step: input.title, createdAt: t, updatedAt: t, origin: 'review_next_action',
+      actionDescription: input.description, estimatedMinutes: input.estimatedMinutes,
+      sourceReviewId: reviewId, sourceExperienceIndex: input.experienceIndex,
+      sourceAttemptId: primary.attemptId, sourceAttemptRevision: primaryAttempt.revision,
+    });
 
     const insertReference = sqlite.prepare(
       `INSERT INTO attempt_references

@@ -1,19 +1,13 @@
 ﻿/**
- * 场景 4b（仍未修复）：跨页依赖（计划）被静默切断。
- *
- * 两类实体在「父不存在」时的处理**必须一致**，否则同步结果取决于推送顺序：
- *   - `experience_note` / `topic_member`：父缺失 → `sanitizeForeignKeys` 返回 null → 整条跳过（安全）
- *   - `attempt`：父缺失 → `capture_id` 被**置为 NULL** → 照样落库（产生孤儿数据）
- *   - `attempt.plan_id`：`plans` **根本不在同步白名单**里 → 每次跨设备同步都会被置 NULL
- *
- * 本用例锁死这三条事实：孤儿尝试不得静默落库，跨页依赖（计划）不得被静默切断。
+ * SC-04b 升级为正式回归。计划是本地能力，同步仍须保留三列来源信息。
+ * 必填父念头的缺失由 s04a-attempt-orphan 单独覆盖。
  */
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeHarness, attemptRow, captureRow, insertDirect, rows, runInTenant } from '../../_harness.ts';
+import { closeHarness, attemptRow, captureRow, insertDirect, rows, runInTenant } from '../_harness.ts';
 
-const { applyClientPush } = await import('../../../../src/server/syncEngineService.ts');
+const { applyClientPush } = await import('../../../src/server/syncEngineService.ts');
 
 const push = (changes: Parameters<typeof applyClientPush>[0]) => runInTenant(() => applyClientPush(changes));
 
@@ -42,4 +36,7 @@ test('SC-04b 尝试引用的计划不在同步白名单内时，plan_id 不得�
       + '要么把 plans 纳入同步，要么在切断前记录冲突/待补齐队列，不能无声丢失跨页依赖。',
   );
   assert.equal(stored.plan_step_id, 'step-1', '计划步骤同样不得被清空');
+  assert.equal(stored.plan_revision, 3);
+  assert.deepEqual(rows('PRAGMA foreign_key_check'), []);
+  assert.deepEqual(rows('SELECT id FROM plans WHERE id=?', planId), []);
 });

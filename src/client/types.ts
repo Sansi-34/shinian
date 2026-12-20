@@ -11,7 +11,7 @@ export type Capture = {
   kind?: 'thought' | 'experience';
 };
 
-export type AttemptState = 'todo' | 'in_progress' | 'done' | 'cancelled';
+export type AttemptState = keyof typeof import('../contracts/attemptTransitions.json');
 export type AttemptOutcome = 'success' | 'failure' | 'partial' | 'undetermined';
 export type AttemptOrigin =
   | 'manual'
@@ -95,15 +95,8 @@ export type ReferenceTo = AttemptReference & {
   } | null;
 };
 
-export type FtsEntityType =
-  | 'capture'
-  | 'attempt'
-  | 'experience'
-  | 'diary'
-  | 'topic'
-  | 'resource'
-  | 'memory'
-  | 'conversation';
+export type FtsEntityType = 'capture' | 'attempt' | 'experience' | 'diary'
+  | 'topic' | 'resource' | 'memory' | 'conversation';
 
 export type SearchExperienceHit = ExperienceListItem & {
   matchReason: string;
@@ -224,6 +217,11 @@ export type SearchResponse = {
 };
 
 export type FtsIndexStats = {
+  maintenance?: {
+    status: 'ok' | 'pending' | 'failed'; throughSeq: number; latestSeq: number;
+    failedAt: number | null; errorCode: string | null; rebuildRequired: boolean;
+  } | null;
+  consistency?: { ok: boolean; expected: number; missing: number; mismatched: number };
   ready: boolean;
   totalDocs: number;
   counts: Record<FtsEntityType, number>;
@@ -658,7 +656,7 @@ export type ActivityResponse = {
 
 export const ACTIVITY_TYPE_LABEL: Record<ActivityEventType, string> = {
   capture: '念头',
-  attempt: '尝试',
+  attempt: '行动',
   result: '结果',
   reference: '引用',
   ai: 'AI',
@@ -953,7 +951,7 @@ export const REVIEW_BASIS_LABEL: Record<ReviewBasis, string> = {
 
 export const REVIEW_RECORD_TYPE_LABEL: Record<ReviewRecordType, string> = {
   capture: '念头',
-  attempt: '尝试',
+  attempt: '行动',
   reference: '引用',
 };
 
@@ -1280,9 +1278,10 @@ export const SCHEDULE_STATUS_LABEL: Record<ScheduleStatus, string> = {
 };
 
 export const STATE_LABEL: Record<AttemptState, string> = {
-  todo: '待尝试',
+  todo: '待办',
   in_progress: '进行中',
-  done: '已结束',
+  done: '已完成',
+  interrupted: '已中断',
   cancelled: '已放弃',
 };
 
@@ -1868,7 +1867,7 @@ export const ASK_STATUS_LABEL: Record<AskQueryStatus, string> = {
 };
 
 export const ASK_TYPE_LABEL: Record<AskCandidateType, string> = {
-  attempt: '尝试',
+  attempt: '行动',
   capture: '念头',
 };
 
@@ -2006,7 +2005,7 @@ export type GraphSearchResponse = {
 export const GRAPH_TYPE_LABEL: Record<GraphNodeType, string> = {
   capture: '念头',
   experience: '经验',
-  attempt: '实践',
+  attempt: '行动',
   resource: '资料',
   research: '研究',
   review: '回顾',
@@ -4575,47 +4574,34 @@ export type AgentAuditLogItem = {
  *  SYNC-ENGINE-001：多端联网双向增量同步类型
  * ========================================================================== */
 
+export type SyncQuarantineAction = 'preserve_copy' | 'apply_via_two_step' | 'adopt_remote' | 'keep_local_preserve_remote' | 'revalidate_retry';
+export type SyncQuarantineItem = {
+  id: string; direction: 'push' | 'pull'; entityType: string; entityId: string; title: string;
+  reasonCode: string; reason: string; status: 'open' | 'resolved';
+  localRevision: number | null; localState: string | null; localHash: string | null;
+  remoteRevision: number | null; remoteState: string | null; remoteHash: string | null;
+  baseRevision: number | null; windowSeq: number; coveredSourceSeq: number;
+  preservedCopyId: string | null; attemptCount: number; lastAction: string | null; lastResult: string | null;
+  availableActions: SyncQuarantineAction[]; createdAt: number; updatedAt: number; resolvedAt: number | null;
+};
+export type SyncQuarantineActionResult = { ok: boolean; code: string; message: string; preservedCopyId?: string | null; status: SyncRemoteConfigView };
 export type SyncConflictRecord = {
-  id: string;
-  entityType: string;
-  entityId: string;
-  conflictCopyId: string | null;
-  localRevision: number | null;
-  remoteRevision: number | null;
-  summary: string;
-  resolved: boolean;
-  createdAt: number;
-  resolvedAt: number | null;
+  id: string; entityType: string; entityId: string; conflictCopyId: string | null;
+  localRevision: number | null; remoteRevision: number | null; summary: string;
+  resolved: boolean; createdAt: number; resolvedAt: number | null;
 };
-
 export type SyncRemoteConfigView = {
-  enabled: boolean;
-  serverUrl: string | null;
-  hasToken: boolean;
-  allowLocal: boolean;
-  deviceId: string;
-  deviceName: string;
-  lastPulledSeq: number;
-  lastPushedSeq: number;
-  localLatestSeq: number;
-  pendingPushCount: number;
-  autoSyncIntervalSec: number;
-  lastSyncAt: number | null;
-  lastSyncStatus: string;
-  lastSyncMessage: string | null;
-  lastPullCount: number;
-  lastPushCount: number;
+  enabled: boolean; serverUrl: string | null; hasToken: boolean; allowLocal: boolean;
+  deviceId: string; deviceName: string; lastPulledSeq: number; lastPushedSeq: number;
+  localLatestSeq: number; pendingPushCount: number; autoSyncIntervalSec: number;
+  lastSyncAt: number | null; lastSyncStatus: string; lastSyncMessage: string | null;
+  lastPullCount: number; lastPushCount: number;
   unresolvedConflicts: SyncConflictRecord[];
+  quarantinedCount: number; quarantinedItems: SyncQuarantineItem[];
 };
-
 export type SyncTestResult = {
-  ok: boolean;
-  serverUrl?: string;
-  protocolVersion?: string;
-  latestSeq?: number;
-  counts?: Record<string, number>;
-  elapsedMs: number;
-  error?: string;
+  ok: boolean; serverUrl?: string; protocolVersion?: string; latestSeq?: number;
+  counts?: Record<string, number>; elapsedMs: number; error?: string;
 };
 
 /* ============================================================================
@@ -4685,16 +4671,6 @@ export type EveningDiaryDraftResult = {
 };
 
 export type SyncRunSummary = {
-  ok: boolean;
-  pulled: number;
-  pushed: number;
-  conflicts: number;
-  lastPulledSeq: number;
-  lastPushedSeq: number;
-  elapsedMs: number;
-  message: string;
+  ok: boolean; pulled: number; pushed: number; conflicts: number; quarantined?: number;
+  lastPulledSeq: number; lastPushedSeq: number; elapsedMs: number; message: string;
 };
-
-
-
-

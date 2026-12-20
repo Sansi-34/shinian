@@ -33,6 +33,7 @@ import {
   buildArchGraph,
   summarizeForRatchet,
 } from './lib/archGraph.mjs';
+import { scanAttemptWrites } from './lib/attemptWrites.mjs';
 
 const BASELINE_DIR = path.join(REPO_ROOT, 'docs', 'architecture', 'baseline');
 const RATCHET_FILE = path.join(BASELINE_DIR, 'arch-ratchet.json');
@@ -87,9 +88,7 @@ function fail(rule, message, detail = []) {
 /* ==========================================================================
  * AC-02 共享协议层不得引入数据库或 Electron 运行时依赖
  *
- * 「共享协议层」在本仓库是**尚不存在但已被 P0-07 要求建立**的 src/contracts/。
- * 规则现在就要生效：一旦有人建了 src/contracts/ 并往里 import db/electron，
- * 立刻失败——这能防止「契约层被做成第二个上帝模块」。
+ * src/contracts/ 存放共享数据契约。共享代码引入 db、server 或 Electron 时拒绝。
  * 同时把 `src/db/schema.ts` 的导出面纳入监控：schema 是数据库真源，
  * 它不得反过来 import 任何服务端/客户端模块。
  * ========================================================================== */
@@ -109,9 +108,7 @@ function fail(rule, message, detail = []) {
   if (violations.length > 0) {
     fail('AC-02', `共享协议层 / 数据库 schema 出现禁止依赖（${violations.length} 条）`, violations);
   } else {
-    const hasShared = [...graph.modules ? Object.keys(graph.modules) : []].some(
-      (file) => SHARED_PROTOCOL_PREFIXES.some((prefix) => file.startsWith(prefix)),
-    );
+    const hasShared = SHARED_PROTOCOL_PREFIXES.some((prefix) => fs.existsSync(path.join(REPO_ROOT, prefix)));
     notes.push(`AC-02 通过：共享协议层${hasShared ? '已存在且' : '尚未建立（规则已就位，'}无 db/Electron 依赖${hasShared ? '' : '）'}`);
   }
 }
@@ -203,6 +200,14 @@ function fail(rule, message, detail = []) {
       graph.domainViolations.map((item) => `  ${item}`));
   } else {
     notes.push(`AC-05c 通过：${DOMAIN_RULES.length} 条领域方向禁令均未被违反`);
+  }
+
+  const bypasses = scanAttemptWrites();
+  if (bypasses.length) {
+    fail('AC-05d', '实践状态写入绕过状态机或无法静态证明', bypasses.map(
+      ({ file, line, reason }) => `  ${file}:${line} ${reason}`));
+  } else {
+    notes.push('AC-05d 通过：SQLite 与 Drizzle 实践状态写入均经过状态机');
   }
 }
 

@@ -38,7 +38,8 @@ import {
   type AuthenticatedAgentToken,
 } from './agentTokenService';
 import { notifySyncChange } from './syncEngineService';
-import { checkAttemptTransition } from './domains/attempts/stateMachine';
+import { InvalidAttemptTransitionError } from './domains/attempts/stateMachine';
+import { updateAttempt } from '../db/attemptWrites';
 import {
   McpInvalidToolArgsError,
   narrowNoteKind,
@@ -828,16 +829,11 @@ export function agentToggleTodayTodo(
   }
   assertScope(token, 'write', transport, 'shinian_toggle_today_todo', `attempt:${cleanId}`);
 
-  // 多取父笔记的 archived_at：Attempt 表没有归档列，归档事实记在 captures 上（状态机 ctx.archived）。
+  // 先取展示字段和乐观锁版本，写入事务内再读实践及父笔记归档状态。
   const row = sqlite
-    .prepare(
-      `SELECT a.id, a.step, a.state, a.revision, c.archived_at AS capture_archived_at
-         FROM attempts a
-         LEFT JOIN captures c ON c.id = a.capture_id
-        WHERE a.id = ?`,
-    )
+    .prepare('SELECT id, step, state, revision FROM attempts WHERE id = ?')
     .get(cleanId) as
-    | { id: string; step: string; state: string; revision: number; capture_archived_at: number | null }
+    | { id: string; step: string; state: string; revision: number }
     | undefined;
   if (!row) {
     throw new AgentActionError(404, 'todo_not_found', `未找到 ID 为 ${cleanId} 的今日待办事项。`);
@@ -852,10 +848,14 @@ export function agentToggleTodayTodo(
    * 旧实现只做 assertScope(token,'write') 就直接 UPDATE 翻转 state，
    * 于是终态（cancelled）的实践、以及父笔记已归档的待办都能被 Agent 改写。
    */
-  const verdict = checkAttemptTransition(row.state, nextState, {
-    archived: row.capture_archived_at !== null,
-  });
-  if (!verdict.allowed) {
+  const now = Date.now();
+  const nextRevision = row.revision + 1;
+  try {
+    if (updateAttempt(cleanId, row.revision, nextState, now).changes !== 1) {
+      throw new AgentActionError(409, 'revision_conflict', '待办已变化，请刷新后重试。');
+    }
+  } catch (error) {
+    if (!(error instanceof InvalidAttemptTransitionError)) throw error;
     recordAgentAudit({
       token,
       transport,
@@ -863,17 +863,10 @@ export function agentToggleTodayTodo(
       targetRef: `attempt:${cleanId}`,
       scopeRequired: 'write',
       status: 'denied',
-      summary: verdict.reason,
+      summary: error.message,
     });
-    throw new AgentActionError(400, 'attempt_state_transition_invalid', verdict.reason);
+    throw new AgentActionError(400, 'attempt_state_transition_invalid', error.message);
   }
-
-  const now = Date.now();
-  const nextRevision = (row.revision ?? 1) + 1;
-
-  sqlite
-    .prepare('UPDATE attempts SET state = ?, revision = ?, updated_at = ? WHERE id = ?')
-    .run(nextState, nextRevision, now, cleanId);
   notifySyncChange();
 
   recordAgentAudit({

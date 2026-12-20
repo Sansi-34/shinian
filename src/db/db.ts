@@ -13,6 +13,8 @@ import type { DatabaseRuntimeOptions, KeyProvider } from '../core/runtimeConfig'
 import { getRuntimeMode } from '../core/runtimeState';
 import { assertOpenableBeforeWrite } from './openGuard';
 import { judgeWalCheckpointResult } from './walCheckpoint';
+import { installFtsTracking } from './ftsTracking';
+import { installAttemptStateGuard } from './attemptStateGuard';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -708,6 +710,8 @@ function openTenantConn(
       'tenant',
       allowPendingMigrations,
     );
+    installAttemptStateGuard(conn);
+    installFtsTracking(conn);
   } catch (error) {
     // 迁移失败：立刻关闭，避免留下一个未登记的悬空连接
     try {
@@ -755,6 +759,13 @@ export function enterTenant(conn: Conn): void {
 }
 
 // ---- 兼容导出：既有的 sqlite.prepare(...) 与 db.select()... 调用点无需改动 ---
+
+/** 动态报表只接受 SQLite 判定为只读的语句，不依据 SQL 字符串前缀授权。 */
+export function prepareRead(sql: string) {
+  const statement = sqlite.prepare(sql);
+  if (!statement.readonly) throw new Error('报表查询不得写入数据库');
+  return statement;
+}
 
 const drizzleCache = new WeakMap<Conn, ReturnType<typeof drizzle>>();
 function tenantDrizzle(conn: Conn): ReturnType<typeof drizzle> {

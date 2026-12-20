@@ -134,6 +134,57 @@ after(async () => {
   }
 });
 
+test('实践 OpenAPI 请求和响应与实际创建的五态契约一致', async () => {
+  const spec = await core.app.inject({ method: 'GET', url: '/api/openapi.json', headers: desktopHeaders() });
+  assert.equal(spec.statusCode, 200);
+  const attempts = spec.json().paths['/api/attempts'];
+  const expected = ['todo', 'in_progress', 'done', 'interrupted', 'cancelled'];
+  const json = (schema: { content: Record<string, { schema: any }> }) => schema.content['application/json'].schema;
+  assert.deepEqual(json(attempts.post.requestBody).properties.state.enum, expected);
+  assert.deepEqual(json(attempts.post.responses['201']).properties.attempt.properties.state.enum, expected);
+  assert.deepEqual(json(attempts.get.responses['200']).properties.items.items.properties.state.enum, expected);
+});
+
+test('Owner PATCH 受五态状态机与归档保护，非法转换不动版本和未来日程', async () => {
+  const db = dbMod.defaultTenant;
+  db.prepare("INSERT INTO captures(id,raw_text,kind,archived_at) VALUES ('owner-archived','归档','thought',1)").run();
+  const insert = db.prepare('INSERT INTO attempts (id, capture_id, step, state) VALUES (?, ?, ?, ?)');
+  for (const [id, state] of [['cancel', 'cancelled'], ['done', 'done'], ['resume', 'interrupted'], ['archive', 'todo']]) {
+    insert.run('owner-' + id, id === 'archive' ? 'owner-archived' : null, '状态机回归', state);
+  }
+  const patch = async (id: string, state: string, revision = 1) => {
+    const res = await core.app.inject({
+      method: 'PATCH', url: '/api/attempts/owner-' + id, headers: desktopHeaders(),
+      payload: { revision, state, futureScheduleAction: 'cancel' },
+    });
+    return { status: res.statusCode, body: res.json() };
+  };
+  const time = Date.now() + 3600000;
+  db.prepare(`INSERT INTO schedule_blocks
+    (id,attempt_id,starts_at,ends_at,timezone,status,created_at,updated_at)
+    VALUES ('owner-future','owner-cancel',?,?,'UTC','active',?,?)`).run(time, time + 1000, time, time);
+  const blocked = await patch('cancel', 'done');
+  assert.equal(blocked.status, 409, JSON.stringify(blocked));
+  assert.equal(blocked.body.error, 'attempt_state_terminal');
+  assert.deepEqual(db.prepare("SELECT state,revision FROM attempts WHERE id='owner-cancel'").get(), { state: 'cancelled', revision: 1 });
+  assert.equal((db.prepare("SELECT status FROM schedule_blocks WHERE id='owner-future'").get() as {status:string}).status, 'active');
+  assert.equal((await patch('archive', 'done')).body.error, 'attempt_archived');
+  assert.equal((await patch('done', 'in_progress')).body.error, 'attempt_state_transition_invalid');
+  assert.equal((await patch('done', 'todo')).body.attempt.state, 'todo');
+  assert.equal((await patch('resume', 'in_progress')).body.attempt.state, 'in_progress');
+  assert.equal((await patch('resume', 'done')).status, 409);
+  assert.equal((await patch('resume', 'done', 2)).body.attempt.state, 'done');
+  assert.equal((await patch('resume', 'doing', 3)).status, 400);
+  const note = await core.app.inject({
+    method: 'PATCH', url: '/api/attempts/owner-cancel', headers: desktopHeaders(),
+    payload: { revision: 1, resultText: '取消后补记' },
+  });
+  assert.equal(note.statusCode, 200);
+  assert.equal(note.json().attempt.state, 'cancelled');
+  assert.equal(note.json().attempt.resultText, '取消后补记');
+  assert.equal(note.json().attempt.revision, 2);
+});
+
 test('A01 桌面模式默认放行 L3（修复重新检索/外部探索 L2 拦阻），关闭开关立即收紧至 L2，offlineOnly 强制 L1', async () => {
   // 1) 启动默认态：桌面模式非离线应放行 L3（research）
   const initialRes = await fetch(`${baseUrl}/api/settings/network`, {

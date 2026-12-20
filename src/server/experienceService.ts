@@ -1,6 +1,7 @@
 // 拾念 SHINIAN · 经验笔记数据层
 // 经验复用 captures 行（kind='experience'），因此稳定 ID、手动关联、图谱、归档、删除与导出都走既有链路。
 // 这里只处理经验特有的：标题/条件/限制、依据快照、参考经验的尝试、来源失效清洗。
+import { insertAttempt } from '../db/attemptWrites';
 import { createHash } from 'node:crypto';
 import { sqlite } from '../db/db';
 import type {
@@ -1308,18 +1309,10 @@ export function createAttemptFromExperience(
   const attemptId = newId('att');
   const now = Date.now();
   sqlite.transaction(() => {
-    sqlite
-      .prepare(
-        `INSERT INTO attempts
-           (id, capture_id, step, state, result_text, outcome, source_url, observed_at,
-            revision, created_at, updated_at, origin, action_description, estimated_minutes,
-            source_review_id, source_experience_index, source_attempt_id, source_attempt_revision,
-            source_research_id, source_research_experiment_index,
-            research_suggested_json, research_source_ids_json)
-         VALUES (?, ?, ?, 'todo', NULL, NULL, NULL, NULL, 1, ?, ?, 'experience_retry', ?,
-            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`
-      )
-      .run(attemptId, targetCaptureId, title, now, now, description || null);
+    insertAttempt({
+      id: attemptId, captureId: targetCaptureId, step: title, createdAt: now, updatedAt: now,
+      origin: 'experience_retry', actionDescription: description || null,
+    });
     sqlite
       .prepare(
         `INSERT INTO experience_attempts

@@ -23,6 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  loadAuthoritySpec,
+  verifyDerivedManifest,
+} from '../../scripts/arch/lib/migrationRegistry.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -471,12 +475,36 @@ test('SI-05e 合成库与仓库正式数据目录零交叉（隔离自证）', (
  * SI-06：控制库 / 业务库的迁移执行记录
  * ========================================================================== */
 
-test('SI-06a 业务库实际执行的迁移必须与迁移目录完全一致（33 个，顺序确定）', () => {
+test('SI-06a 业务库实际执行的迁移必须与目录及冻结清单加逐项审核的增量完全一致', () => {
   const applied = inTenant(() => dbMod.defaultTenant.prepare('SELECT name FROM _migrations ORDER BY name').all() as
     { name: string }[]).map((row) => row.name);
   const onDisk = listSql('drizzle/migrations');
   assert.deepEqual(applied, onDisk, '业务库 _migrations 记录必须与 drizzle/migrations 目录逐一对应（顺序也必须一致）');
-  assert.deepEqual(applied, dbBaseline.tenant.appliedMigrations, '实际执行的迁移清单必须与基线一致');
+  const published = dbBaseline.tenant.appliedMigrations;
+  const authority = loadAuthoritySpec(REPO_ROOT);
+  assert.equal(authority.ok, true, `迁移权威事实源非法：\n${authority.errors.join('\n')}`);
+  const approvedAdditions = authority.byDir.tenant.filter(
+    (entry: { source: string; kind: string }) => entry.source === 'approved' && entry.kind === 'sql',
+  ) as Array<{ path: string; bytes: number; sha256: string }>;
+  assert.deepEqual(applied.slice(0, published.length), published, '实际执行的已发布迁移清单必须与冻结基线一致');
+  assert.deepEqual(
+    applied,
+    [...published, ...approvedAdditions.map((entry) => entry.path)],
+    '已发布基线及已审核增量必须逐项、同序匹配',
+  );
+  for (const entry of approvedAdditions) {
+    const abs = path.join(REPO_ROOT, 'drizzle/migrations', entry.path);
+    const buf = fs.readFileSync(abs);
+    assert.equal(buf.length, entry.bytes, `${entry.path} 字节数必须与审核登记一致`);
+    assert.equal(sha256(abs), entry.sha256, `${entry.path} SHA-256 必须与审核登记一致`);
+  }
+});
+
+test('SI-06c 运行时迁移资源清单（expected-migration-resources.json）必须与权威事实源严格一致', () => {
+  const authority = loadAuthoritySpec(REPO_ROOT);
+  assert.equal(authority.ok, true, `迁移权威事实源非法：\n${authority.errors.join('\n')}`);
+  const derived = verifyDerivedManifest(REPO_ROOT, authority);
+  assert.equal(derived.ok, true, `运行时迁移资源清单与权威事实源漂移：\n${derived.errors.join('\n')}`);
 });
 
 test('SI-06b 控制库与业务库必须是两套独立结构，控制库只执行 control-migrations', () => {

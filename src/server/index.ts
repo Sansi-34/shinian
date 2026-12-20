@@ -7,7 +7,7 @@
  * 桌面模式由 `src/core/desktopCoreEntry.ts` 抑制本分支后自行调用 `createApp()`。
  */
 
-import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   controlMigrationsDir,
   controlPath,
@@ -41,7 +41,7 @@ async function main(): Promise<void> {
     runtimeMode: 'web',
     host,
     port,
-    clientDir: path.resolve(__dirname, '../../dist/client'),
+    clientDir: fileURLToPath(new URL('../../dist/client', import.meta.url)),
     database: {
       controlDbPath: controlPath,
       tenantDbPath: tenantPath,

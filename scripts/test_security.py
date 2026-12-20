@@ -1,12 +1,16 @@
-"""TASK-002 安全与契约验收。
+"""TASK-002 安全与契约验收（已适配 Web 模式免密单用户直入语义）。
 
 覆盖：
-  1. 未登录用户无法访问任何私人接口（按 openapi 目录逐条验证，不抽样）
-  2. 模型密钥不通过任何 API 泄露
-  3. 参数不合法返回明确错误
-  4. 未配置 AI 时基础记录功能仍可用
-  5. 错误响应不泄露堆栈、文件路径、数据库内部信息
-  6. 多账号守卫：控制库存在 2 个账号时拒绝启动
+  1. Web 模式免密单用户直入：无 Cookie 访问 /api/session/check 与普通 Web GET 端点返回非 401（自动绑定本地单用户）
+  2. 独立安全边界不放宽：
+     - Agent / MCP 接口（/api/agent/v1/* 与 /mcp，除 /api/agent/v1/openapi.json）缺 Bearer 返回 401 agent_token_required，伪造 Bearer 返回 401 invalid_agent_token
+     - 伪造 Host 返回 403 host rejected
+     - 跨站 Origin / Sec-Fetch-Site: cross-site 写请求返回 403 origin rejected
+  3. 模型密钥不通过任何 API 泄露
+  4. 参数不合法返回明确错误
+  5. 未配置 AI 时基础记录功能仍可用
+  6. 错误响应不泄露堆栈、文件路径、数据库内部信息
+  7. 多账号守卫：控制库存在 2 个账号时拒绝启动
 
 跨账号隔离（A 读不到/改不到/导不出 B 的数据）在当前单账号架构下**无法验证**：
 租户隔离尚未落地（P2），服务在账号数 > 1 时直接拒绝启动。
@@ -24,7 +28,9 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import sleep
-from urllib.request import ProxyHandler
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import ProxyHandler, Request
 
 from common import Client, TEST_OWNER_ENV, TEST_PASSWORD, TEST_USERNAME
 
@@ -60,7 +66,10 @@ def spawn(work, db, control, port, extra_env=None):
     env = {**os.environ, **TEST_OWNER_ENV, "HOST": "127.0.0.1", "PORT": str(port),
            "DATABASE_URL": str(db), "SHINIAN_CONTROL_DB": str(control),
            "SHINIAN_MASTER_KEY_FILE": str(Path(work) / "master.key")}
-    env.pop("SHINIAN_RESET_OWNER_PASSWORD", None)
+    env.update({"SHINIAN_TENANT_DB": str(db), "SHINIAN_RESOURCE_DIR": str(Path(work) / "resources"),
+                "SHINIAN_BACKUP_DIR": str(Path(work) / "backups"), "SHINIAN_TEST_ROOT": str(work)})
+    for key in ("SHINIAN_RESET_OWNER_PASSWORD", "SHINIAN_REQUIRE_LOGIN", "SHINIAN_ALLOWED_HOSTS", "SHINIAN_SECURE_COOKIE"):
+        env.pop(key, None)
     if extra_env:
         env.update(extra_env)
     log = (Path(work) / "app.log").open("w+", encoding="utf-8")
@@ -72,7 +81,8 @@ def spawn(work, db, control, port, extra_env=None):
 def wait_ready(client, proc, log):
     for _ in range(120):
         try:
-            if client.get("/api/session/check")[0] == 401:
+            status, payload = client.get("/api/session/check")
+            if status == 200 and isinstance(payload, dict) and payload.get("ok") is True:
                 return
         except OSError:
             pass
@@ -99,32 +109,142 @@ FORBIDDEN_IN_ERRORS = [
 ]
 
 
-def check_unauthenticated_denied(guest, paths):
-    """第 1 项：目录里每一个真实端点都必须拒绝未登录访问。"""
-    exempt = {"/api/session/create"}
-    checked = 0
+def raw_request(client, method, path, body=None, headers=None):
+    """发送可自定义请求头（Host/Origin/Authorization）并容忍非 JSON 响应体的请求。"""
+    url = client.base + quote(path, safe="/?=&%")
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req_headers = {"Accept": "application/json"}
+    if body is not None:
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
+    req = Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with client.opener.open(req, timeout=20) as res:
+            raw = res.read().decode("utf-8", errors="replace")
+            try:
+                payload = json.loads(raw) if raw else None
+            except json.JSONDecodeError:
+                payload = raw
+            return res.status, payload
+    except HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            payload = raw
+        return err.code, payload
+
+
+def check_passwordless_and_security_guards(guest, paths):
+    """第 1/2 项：适配 Web 免密单用户直入，同时严守 Agent Bearer、Host 与 Origin/CSRF 边界。"""
+    status, session = guest.get("/api/session/check")
+    assert status == 200 and isinstance(session, dict) and session.get("ok") is True, (status, session)
+    assert session.get("accountId") and session.get("username"), session
+
+    agent_checked = 0
+    web_get_checked = 0
     failures = []
     for path, methods in paths.items():
+        is_agent = path == "/api/agent/v1" or path.startswith("/api/agent/v1/")
         for method in methods:
-            if method.lower() in ("head", "options"):
-                continue
-            if path in exempt:
+            upper = method.upper()
+            if upper in ("HEAD", "OPTIONS"):
                 continue
             target = probe_path(path)
-            body = {} if method.lower() in ("post", "put", "patch", "delete") else None
-            try:
-                status, payload = guest.request(method.upper(), target, body)
-            except Exception as err:  # noqa: BLE001 - 连接异常一律视为失败
-                failures.append(f"{method.upper()} {path} -> 异常 {err}")
+            if path == "/api/agent/v1/openapi.json" and upper == "GET":
+                st, _ = raw_request(guest, "GET", target)
+                if st != 200:
+                    failures.append(f"GET {path}（公开 Agent OpenAPI）-> {st}")
                 continue
-            checked += 1
-            if status != 401:
-                failures.append(f"{method.upper()} {path} -> {status} {payload}")
-            elif payload.get("error") != "unauthenticated":
-                failures.append(f"{method.upper()} {path} -> 401 但 error={payload.get('error')!r}")
-    assert not failures, "未登录未被拒绝的端点：\n" + "\n".join(failures[:20])
-    assert checked >= 150, f"端点覆盖不足，只验了 {checked} 个"
-    print(f"PASS 未登录访问被拒绝（逐条验证 {checked} 个端点）")
+            if is_agent:
+                # Agent 独立通道：onRequest 拦截所有方法，安全无副作用，必须严格返回 401 agent_token_required
+                body = {} if upper in ("POST", "PUT", "PATCH", "DELETE") else None
+                try:
+                    st, payload = raw_request(guest, upper, target, body)
+                except Exception as err:  # noqa: BLE001 - 连接异常一律视为失败
+                    failures.append(f"{upper} {path} -> 异常 {err}")
+                    continue
+                agent_checked += 1
+                if st != 401:
+                    failures.append(f"{upper} {path}（无 Bearer）-> {st} {payload}")
+                elif not isinstance(payload, dict) or payload.get("error") != "agent_token_required":
+                    failures.append(f"{upper} {path} -> 401 但 error={payload!r}")
+                continue
+
+            # 普通 Web 写端点不盲发请求以免产生副作用；逐条检查全部普通 Web GET 端点已免密直入
+            if upper != "GET":
+                continue
+            try:
+                st, payload = raw_request(guest, "GET", target)
+            except Exception as err:  # noqa: BLE001 - 连接异常一律视为失败
+                failures.append(f"GET {path} -> 异常 {err}")
+                continue
+            web_get_checked += 1
+            if st == 401:
+                failures.append(f"GET {path} 在免密模式下仍返回 401: {payload}")
+            elif st >= 500:
+                failures.append(f"GET {path} 返回 5xx: {st} {payload}")
+
+    assert not failures, "免密/Agent 端点检查失败：\n" + "\n".join(failures[:20])
+    assert agent_checked >= 10, f"Agent 端点覆盖不足，只验了 {agent_checked} 个"
+    assert web_get_checked >= 50, f"Web GET 端点覆盖不足，只验了 {web_get_checked} 个"
+
+    # 显式验证 /mcp 与 /api/agent/v1/whoami 的缺令牌与伪造令牌阻断（绝不因 Web 免密放行）
+    st, payload = raw_request(guest, "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert st == 401 and isinstance(payload, dict) and payload.get("error") == "agent_token_required", (st, payload)
+    fake_auth = {"Authorization": "Bearer shn_invalid_security_probe_0000"}
+    st, payload = raw_request(guest, "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, fake_auth)
+    assert st == 401 and isinstance(payload, dict) and payload.get("error") == "invalid_agent_token", (st, payload)
+    st, payload = raw_request(guest, "GET", "/api/agent/v1/whoami", None, fake_auth)
+    assert st == 401 and isinstance(payload, dict) and payload.get("error") == "invalid_agent_token", (st, payload)
+
+    # Host 伪造阻断（403）
+    st, payload = raw_request(guest, "GET", "/api/captures", None, {"Host": "evil.example.com"})
+    assert st == 403 and isinstance(payload, dict) and payload.get("error") == "host rejected", (st, payload)
+    st, payload = raw_request(guest, "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, {"Host": "evil.example.com"})
+    assert st == 403 and isinstance(payload, dict) and payload.get("error") == "host rejected", (st, payload)
+
+    # 跨站 Origin 与 Sec-Fetch-Site CSRF 阻断（403）
+    st, payload = raw_request(guest, "POST", "/api/captures", {"rawText": "csrf"}, {"Origin": "https://evil.example.com"})
+    assert st == 403 and isinstance(payload, dict) and payload.get("error") == "origin rejected", (st, payload)
+    st, payload = raw_request(guest, "POST", "/api/captures", {"rawText": "csrf"}, {"Sec-Fetch-Site": "cross-site"})
+    assert st == 403 and isinstance(payload, dict) and payload.get("error") == "origin rejected", (st, payload)
+
+    print(
+        f"PASS Web 免密单用户直入（检查 {web_get_checked} 个 GET 端点）且安全边界未放宽"
+        f"（{agent_checked} 个 Agent 端点 + /mcp 401、Host/Origin CSRF 403）"
+    )
+
+
+def check_protected_web(work, db, control):
+    # 仅绑定环回，用正式登录策略验证自部署模式，不在测试时暴露端口。
+    port = free_port()
+    proc, log = spawn(work, db, control, port, {"SHINIAN_REQUIRE_LOGIN": "1"})
+    try:
+        guest = Client(f"http://127.0.0.1:{port}")
+        guest.opener.add_handler(ProxyHandler({}))
+        for _ in range(150):
+            try:
+                assert guest.get("/api/session/check")[0] == 401
+                break
+            except OSError:
+                sleep(0.08)
+        else:
+            raise AssertionError("受保护服务未能就绪")
+        assert guest.get("/api/captures")[0] == 401
+        assert guest.post("/api/captures", {"rawText": "blocked"})[0] == 401
+        assert guest.post("/api/session/create", {})[0] == 400
+        assert guest.post("/api/session/create", {"username": TEST_USERNAME, "password": "incorrect-secret"})[0] == 401
+        guest.login()
+        assert guest.get("/api/captures")[0] == 200
+        assert guest.post("/api/session/destroy", {})[0] == 200
+        assert guest.get("/api/captures")[0] == 401
+        print("PASS 受保护 Web 登录、读写限制与注销")
+    finally:
+        proc.terminate()
+        proc.wait(10)
+        log.close()
 
 
 def check_key_not_leaked(client, paths):
@@ -282,18 +402,22 @@ def main():
             proc, log = spawn(work, db, control, port)
             try:
                 base = f"http://127.0.0.1:{port}"
-                # anon：始终不带 Cookie，专用于未登录断言
+                # anon：始终不带 Cookie，验证免密单用户直入与安全边界
                 anon = Client(base)
                 anon.opener.add_handler(ProxyHandler({}))
                 wait_ready(anon, proc, log)
 
-                # 目录端点本身也要求登录
-                assert anon.get("/api/openapi.json")[0] == 401
+                # Web 免密模式下目录端点与会话检查可直接返回 200
+                status_check, session_check = anon.get("/api/session/check")
+                assert status_check == 200 and session_check.get("ok") is True and session_check.get("accountId"), (status_check, session_check)
+                assert anon.get("/api/openapi.json")[0] == 200
 
-                # client：已登录会话，用于读取契约与后续断言
+                assert raw_request(anon, "GET", "/api/captures", headers={"X-Forwarded-Proto": "https"})[0] == 401
+                # 本机直入不签发可用于受保护部署的密码会话。
                 client = Client(base)
                 client.opener.add_handler(ProxyHandler({}))
                 client.login()
+                assert not list(client.jar)
                 status, spec = client.request("GET", "/api/openapi.json", None)
                 assert status == 200, status
                 paths = spec["paths"]
@@ -306,8 +430,8 @@ def main():
                     for method, op in methods.items():
                         assert "security" in op, f"{method} {path} 缺少 security 声明"
 
-                # 用未登录的 anon 逐条验证，绝不复用已登录会话
-                check_unauthenticated_denied(anon, paths)
+                # 用无 Cookie 的 anon 核验免密单用户直入、Agent Bearer 401 与 Host/Origin 403
+                check_passwordless_and_security_guards(anon, paths)
                 check_key_not_leaked(client, paths)
                 check_invalid_params(client)
                 check_errors_do_not_leak(client)
@@ -316,6 +440,7 @@ def main():
                 proc.wait(10)
                 log.close()
 
+            check_protected_web(work, db, control)
             check_multi_account_guard(work, db, control, free_port())
             check_basic_recording_without_ai(None)
 

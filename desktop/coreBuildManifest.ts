@@ -27,9 +27,9 @@ export const CORE_BUILD_MANIFEST_FILE = 'core-build-manifest.json';
  * 参与指纹计算的源码根（相对仓库根）。
  *
  * 取 Core 的**运行时导入闭包**：`src/core`（入口与运行时配置）、`src/server`（Fastify 装配与业务）、
- * `src/db`（数据库与迁移执行）。三者任一改动都必须触发「产物过期」，否则就是拿旧代码跑新候选。
+ * `src/db`（数据库与迁移执行）和 `src/contracts`（共享状态转换表）。任一改动都应使旧产物失效。
  */
-export const CORE_SOURCE_ROOTS: readonly string[] = ['src/core', 'src/server', 'src/db'];
+export const CORE_SOURCE_ROOTS: readonly string[] = ['src/core', 'src/server', 'src/db', 'src/contracts'];
 
 /** 指纹算法版本：变更算法即改版本号，旧清单会被判为不兼容（而不是算出一个"差不多"的值）。 */
 export const CORE_FINGERPRINT_ALGORITHM = 'shinian.core.source-fingerprint.v1';
@@ -112,7 +112,8 @@ export function computeSourceFingerprint(
         continue;
       }
       if (!entry.isFile()) continue;
-      if (!entry.name.endsWith('.ts') || entry.name.endsWith('.d.ts')) continue;
+      const contract = relative.startsWith('src/contracts/') && entry.name.endsWith('.json');
+      if (!contract && (!entry.name.endsWith('.ts') || entry.name.endsWith('.d.ts'))) continue;
       const digest = sha256OfBuffer(fs.readFileSync(absolute));
       collected.push({ relativePath: relative, sha256: digest });
     }

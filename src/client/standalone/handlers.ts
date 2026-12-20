@@ -1,6 +1,7 @@
 // 浏览器本地存储版的 API 路由：路径与返回形状对齐现有 Fastify 服务。
 import {
-  ensureAccount,
+  ensureAccount, addLocalAttempt, changeLocalAttemptState, isAttemptState,
+  localTodayOverview, manualAttempt, zonedToUtc,
   loadDb,
   now,
   rememberOperation,
@@ -295,9 +296,8 @@ route('POST', '/captures/:captureId/attempts', ({ params, body }) => {
   const step = String(body?.step ?? '').trim();
   if (!step) return err(400, 'invalid_attempt', '请写下这一步要做什么');
   if (step.length > 500) return err(400, 'invalid_attempt', '尝试步骤最多 500 字');
-  const state = ['todo', 'in_progress', 'done', 'cancelled'].includes(String(body?.state))
-    ? (String(body.state) as AttemptRow['state'])
-    : 'todo';
+  const state = body?.state === undefined ? 'todo' : body.state;
+  if (!isAttemptState(state)) return err(400, 'invalid_attempt', '尝试状态无效');
   const resultText =
     typeof body?.resultText === 'string' && body.resultText.trim() ? body.resultText.trim() : null;
   const outcome = ['success', 'failure', 'undetermined'].includes(String(body?.outcome))
@@ -305,26 +305,11 @@ route('POST', '/captures/:captureId/attempts', ({ params, body }) => {
     : null;
   const t = now();
   const row: AttemptRow = {
-    id: uid(),
-    captureId: capture.id,
-    step,
-    state,
-    resultText,
-    outcome,
+    ...manualAttempt(capture.id, step, t), state, resultText, outcome,
     sourceUrl: typeof body?.sourceUrl === 'string' && body.sourceUrl.trim() ? body.sourceUrl.trim() : null,
     observedAt: resultText || state === 'done' ? t : null,
-    revision: 1,
-    createdAt: t,
-    updatedAt: t,
-    origin: 'manual',
-    actionDescription: null,
-    estimatedMinutes: null,
-    sourceExperienceId: null,
-    sourceReviewId: null,
-    sourceAttemptId: null,
-    sourceAttemptRevision: null,
   };
-  db.attempts.push(row);
+  addLocalAttempt(db, row);
   capture.updatedAt = t;
   const result = { attempt: attemptView(row) };
   rememberOperation(db, body?.operationId, result);
@@ -391,10 +376,9 @@ route('PATCH', '/attempts/:id', ({ params, body }) => {
     return err(409, 'revision_conflict', '这次尝试刚被修改，请刷新后再保存');
   }
   if (body?.state !== undefined) {
-    if (!['todo', 'in_progress', 'done', 'cancelled'].includes(String(body.state))) {
-      return err(400, 'invalid_attempt', '尝试状态无效');
-    }
-    row.state = String(body.state) as AttemptRow['state'];
+    if (!isAttemptState(body.state)) return err(400, 'invalid_attempt', '尝试状态无效');
+    if (captureOf(db, row.captureId)?.archivedAt != null) return err(409, 'attempt_archived', '请先恢复笔记');
+    if (!changeLocalAttemptState(row, body.state)) return err(409, 'attempt_state_transition_invalid', '不能这样变更尝试状态');
   }
   if (body?.resultText !== undefined) {
     const text = typeof body.resultText === 'string' ? body.resultText.trim() : '';
@@ -1151,7 +1135,7 @@ route('POST', '/experiences/:id/attempts', ({ params, body }) => {
     sourceAttemptId: null,
     sourceAttemptRevision: null,
   };
-  db.attempts.push(attempt);
+  addLocalAttempt(db, attempt);
   db.experienceAttempts.push({
     experienceId: exp.id,
     attemptId: attempt.id,
@@ -1577,42 +1561,19 @@ route('POST', '/topics/:id/export', () =>
 
 // ---------- 日程 ----------
 
-function zoneOffsetMs(ts: number, timezone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date(ts));
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const hour = get('hour') === 24 ? 0 : get('hour');
-  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
-  return asUtc - ts;
-}
-
-function zonedToUtc(date: string, time: string, timezone: string): number {
-  const [y, m, d] = date.split('-').map(Number);
-  const [hh, mm] = time.split(':').map(Number);
-  const guess = Date.UTC(y, (m || 1) - 1, d || 1, hh || 0, mm || 0);
-  const offset = zoneOffsetMs(guess, timezone);
-  let ts = guess - offset;
-  const second = zoneOffsetMs(ts, timezone);
-  if (second !== offset) ts = guess - second;
-  return ts;
-}
+route('GET', '/today/overview', ({ query }) =>
+  ok(localTodayOverview(loadDb(), query.get('timezone') || 'Asia/Shanghai')));
 
 route('GET', '/schedules', ({ query }) => {
   const db = loadDb();
   const timezone = query.get('timezone') || 'Asia/Shanghai';
-  const fromAt = asTimestamp(query.get('from'));
-  const toAt = asTimestamp(query.get('to'));
-  if (fromAt == null || toAt == null) return err(400, 'invalid_range', '日期范围无效');
+  const dayStart = (value: string | null) => value && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? zonedToUtc(value, '00:00', timezone) : asTimestamp(value);
+  const fromAt = dayStart(query.get('from'));
+  const toAt = dayStart(query.get('to'));
+  if (fromAt == null || toAt == null || !(fromAt < toAt)) return err(400, 'invalid_range', '日期范围无效');
   const rows = db.schedules
-    .filter((s) => s.startsAt < toAt && s.endsAt > fromAt)
+    .filter((s) => s.status === 'active' && s.startsAt < toAt && s.endsAt > fromAt)
     .sort((a, b) => a.startsAt - b.startsAt)
     .map((s) => scheduleView(db, s));
   return ok({
@@ -1648,12 +1609,7 @@ function scheduleTimestamps(body: any): { startsAt: number; endsAt: number } {
   return { startsAt, endsAt };
 }
 
-route('POST', '/attempts/:attemptId/schedules', ({ params, body }) => {
-  const db = loadDb();
-  const attempt = attemptOf(db, params.attemptId);
-  if (!attempt) return err(404, 'attempt_not_found', '这次尝试不存在或已删除');
-  const replay = replayOperation<any>(db, body?.operationId);
-  if (replay) return ok({ ...replay, replayed: true });
+function validateLocalSchedule(db: StandaloneDb, body: any, fingerprint: string, ignoreId?: string) {
   const { startsAt, endsAt } = scheduleTimestamps(body);
   if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
     return err(400, 'invalid_schedule', '结束时间需要晚于开始时间');
@@ -1662,20 +1618,53 @@ route('POST', '/attempts/:attemptId/schedules', ({ params, body }) => {
     return err(400, 'invalid_schedule', '单次安排最长 7 天');
   }
   const overlaps = db.schedules.filter(
-    (s) => s.status === 'active' && s.startsAt < endsAt && s.endsAt > startsAt
+    (s) => s.id !== ignoreId && s.status === 'active' && s.startsAt < endsAt && s.endsAt > startsAt
   );
-  if (overlaps.length && !body?.confirmOverlap) {
+  const token = JSON.stringify([fingerprint, overlaps.map((s) => [s.id, s.revision, s.updatedAt])]);
+  const ids = body.expectedConflictIds;
+  const idsMatch = ids == null || (Array.isArray(ids) && JSON.stringify([...ids].sort()) ===
+    JSON.stringify(overlaps.map((s) => s.id).sort()));
+  if (overlaps.length && (!body.confirmOverlap || token !== body.conflictToken || !idsMatch)) {
     return {
       status: 409,
       body: {
-        error: 'schedule_conflict',
+        error: body.confirmOverlap ? 'schedule_conflict_changed' : 'schedule_conflict',
         message: '这个时间段已有安排',
         conflicts: overlaps.map((s) => scheduleView(db, s)),
-        conflictToken: uid(),
+        conflictToken: token,
         requiresConfirmation: true,
       },
     };
   }
+  return { startsAt, endsAt };
+}
+
+route('POST', '/attempts/:attemptId/schedules', createLocalSchedule);
+route('POST', '/captures/:captureId/schedules', createLocalSchedule);
+route('POST', '/schedules/with-practice', createLocalSchedule);
+
+function createLocalSchedule({ params, body }: Ctx): LocalResponse {
+  const db = loadDb();
+  const personal = !params.captureId && !params.attemptId;
+  const source = personal ? body?.practice : body;
+  const step = typeof source?.step === 'string' ? source.step.trim() : '';
+  if (personal && (source?.planStep || source?.topicId)) return err(400, 'plan_unavailable', '本地体验版暂不支持关联计划');
+  if (!body?.operationId) return err(400, 'invalid_request', '缺少操作 ID');
+  const fingerprint = JSON.stringify([params, step, body.date, body.endDate ?? body.date, body.startTime,
+    body.endTime, body.timezone, body.note ?? null, body.operationId]);
+  const replay = replayOperation<{ schedule: unknown; fingerprint: string }>(db, body.operationId);
+  if (replay) return replay.fingerprint === fingerprint
+    ? ok({ schedule: replay.schedule, replayed: true }) : err(409, 'operation_key_conflict', '操作 ID 已使用');
+  const capture = params.captureId ? captureOf(db, params.captureId) : null;
+  if (params.captureId && !capture) return err(404, 'capture_not_found', '念头已删除');
+  if (capture?.archivedAt != null) return err(409, 'capture_archived', '请先恢复已归档的念头');
+  if ((personal || capture) && (!step || step.length > 500)) return err(400, 'invalid_attempt', '行动内容需为 1 到 500 字');
+  // 本地记录模型要求行动具有来源念头，和手动新建行动的兼容适配器保持一致。
+  const attempt = (personal || capture) ? manualAttempt(capture?.id ?? uid(), step, now()) : attemptOf(db, params.attemptId);
+  if (!attempt) return err(404, 'attempt_not_found', '行动不存在或已删除');
+  const input = validateLocalSchedule(db, body, fingerprint);
+  if ('status' in input) return input;
+  const { startsAt, endsAt } = input;
   const t = now();
   const row: ScheduleRow = {
     id: uid(),
@@ -1690,30 +1679,33 @@ route('POST', '/attempts/:attemptId/schedules', ({ params, body }) => {
     updatedAt: t,
     cancelledAt: null,
   };
+  if (personal) {
+    db.captures.push({ id: attempt.captureId, rawText: step, kind: 'thought', revision: 1, createdAt: t, updatedAt: t, archivedAt: null });
+  }
+  if (capture || personal) addLocalAttempt(db, attempt);
   db.schedules.push(row);
   const result = { schedule: scheduleView(db, row) };
-  rememberOperation(db, body?.operationId, result);
+  rememberOperation(db, body.operationId, { ...result, fingerprint });
   saveDb(db);
   return ok(result);
-});
+}
 
 route('PATCH', '/schedules/:id', ({ params, body }) => {
   const db = loadDb();
   const row = scheduleOf(db, params.id);
   if (!row) return err(404, 'schedule_not_found', '这条安排已不存在');
+  if (row.status !== 'active') return err(409, 'schedule_not_active', '已取消的安排不能修改');
   if (Number(body?.revision) !== row.revision) {
-    return err(409, 'revision_conflict', '这条安排刚被修改，请刷新后再保存');
+    return { status: 409, body: { error: 'revision_conflict', message: '这条安排刚被修改', current: scheduleView(db, row) } };
   }
-  const { startsAt, endsAt } = scheduleTimestamps(body);
-  if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
-    return err(400, 'invalid_schedule', '结束时间需要晚于开始时间');
-  }
+  const input = validateLocalSchedule(db, body, JSON.stringify([row.id, row.revision, body.date, body.endDate,
+    body.startTime, body.endTime, body.timezone, body.note]), row.id);
+  if ('status' in input) return input;
+  const { startsAt, endsAt } = input;
   row.startsAt = startsAt;
   row.endsAt = endsAt;
   row.timezone = String(body?.timezone || row.timezone);
   row.note = typeof body?.note === 'string' && body.note.trim() ? body.note.trim() : null;
-  row.status = 'active';
-  row.cancelledAt = null;
   row.revision += 1;
   row.updatedAt = now();
   saveDb(db);

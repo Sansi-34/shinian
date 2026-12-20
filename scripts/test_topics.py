@@ -115,12 +115,15 @@ def start_test_server():
             import urllib.request
             import urllib.error
 
-            urllib.request.urlopen(BASE + "/api/session/check", timeout=1)
+            with urllib.request.urlopen(BASE + "/api/session/check", timeout=1) as res:
+                body = json.loads(res.read().decode("utf-8"))
+                if res.status == 200 and isinstance(body, dict) and body.get("ok") is True:
+                    print(f"已启动隔离测试服务: {BASE}（DB: {TEST_DB}）")
+                    global client
+                    client = Client(base=BASE)
+                    return
         except urllib.error.HTTPError:
-            print(f"已启动隔离测试服务: {BASE}（DB: {TEST_DB}）")
-            global client
-            client = Client(base=BASE)
-            return
+            time.sleep(0.2)
         except Exception:
             if app_proc.poll() is not None:
                 raise RuntimeError(f"测试服务进程退出，日志见 {log_path}")
@@ -286,9 +289,20 @@ def run():
     start_test_server()
     client.login()
 
-    # ---------------------------------------------------------------- 0. 未登录
+    # ---------------------------------------------------------------- 0. 免密单用户直入（Web 模式）
     anonymous = Client(base=BASE)
-    expect_error("未登录 GET /api/topics 401", anonymous.get("/api/topics"), 401, "unauthenticated")
+    st_check, body_check = anonymous.get("/api/session/check")
+    check(
+        "免密 GET /api/session/check 200",
+        st_check == 200 and isinstance(body_check, dict) and body_check.get("ok") is True and bool(body_check.get("accountId")),
+        repr(body_check),
+    )
+    st_topics, body_topics = anonymous.get("/api/topics")
+    check(
+        "免密 GET /api/topics 200",
+        st_topics == 200 and isinstance(body_topics, dict) and isinstance(body_topics.get("topics"), list),
+        repr(body_topics)[:300],
+    )
 
     # ---------------------------------------------------------------- 1. 基础数据
     cap_a = create_capture("PWM 低占空比时 LED 会闪，500 Hz 下肉眼可见")
