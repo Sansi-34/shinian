@@ -13,7 +13,7 @@
  */
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import api, { ApiError } from '../api';
+import api, { ApiError, resolveApiTransportMode } from '../api';
 import type { AiSettings, AiTestResult } from '../types';
 import { useDisplayTimezone } from '../scheduleTime';
 import { useDesktop } from './desktop/DesktopContext';
@@ -287,16 +287,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
   const [sampleBusy, setSampleBusy] = useState<'install' | 'clear' | null>(null);
 
   useEffect(() => {
-    if (activeSection !== 'workspace') return;
+    if (activeSection !== 'workspace' || resolveApiTransportMode() === 'standalone') return;
     let alive = true;
-    void api
-      .getSampleSeedStatus()
-      .then((res) => {
-        if (alive) setSampleStatus(res);
-      })
-      .catch(() => {
-        /* ignore */
-      });
+    void api.getSampleSeedStatus().then(
+      (res) => { if (alive) setSampleStatus(res); },
+      () => { if (alive) setSampleStatus(null); }
+    );
     return () => {
       alive = false;
     };
@@ -721,58 +717,60 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               </>
             )}
 
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>新手体验样本（随时可一键清除）</h2>
-                <Pill kind={sampleStatus?.installed ? 'active' : 'idle'}>
-                  {sampleStatus?.installed ? `已装载 ${sampleStatus.totalRecords} 条样本` : '未装载'}
-                </Pill>
+            {sampleStatus && (
+              <div className={styles.card}>
+                <div className={styles.rowBetween}>
+                  <h2>新手体验样本（随时可一键清除）</h2>
+                  <Pill kind={sampleStatus.installed ? 'active' : 'idle'}>
+                    {sampleStatus.installed ? `已装载 ${sampleStatus.totalRecords} 条样本` : '未装载'}
+                  </Pill>
+                </div>
+                <p className={styles.note}>
+                  体验样本完整串联了「主题 → 念头 → 实践 → 经验 → 成长日记 → 计划日程 → 待确认记忆候选」，全程本地写入且不调用模型。清除时严格按样本 ID 精确删除，绝不影响你自己写下的任何记录。
+                </p>
+                <div className={styles.actions}>
+                  {!sampleStatus.installed ? (
+                    <Button
+                      variant="primary"
+                      disabled={sampleBusy !== null}
+                      onClick={() => {
+                        if (sampleBusy) return;
+                        setSampleBusy('install');
+                        void api
+                          .installSampleSeed(tz)
+                          .then((res) => {
+                            setSampleStatus(res.status);
+                            pushNotice('ok', `已加载 ${res.status.totalRecords} 条成长体验样本，欢迎去首页、成长日记或知识大脑体验。`);
+                          })
+                          .catch((err) => pushNotice('error', errText(err, '加载体验样本失败。')))
+                          .finally(() => setSampleBusy(null));
+                      }}
+                    >
+                      {sampleBusy === 'install' ? '正在装载…' : '加载成长体验样本'}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      disabled={sampleBusy !== null}
+                      onClick={() => {
+                        if (sampleBusy) return;
+                        setSampleBusy('clear');
+                        void api
+                          .clearSampleSeed()
+                          .then((res) => {
+                            setSampleStatus(res.status);
+                            pushNotice('ok', `已彻底清除 ${res.deletedCount} 条体验样本记录，你的真实数据完好保留。`);
+                          })
+                          .catch((err) => pushNotice('error', errText(err, '清除体验样本失败。')))
+                          .finally(() => setSampleBusy(null));
+                      }}
+                    >
+                      {sampleBusy === 'clear' ? '正在清除…' : '一键彻底清除体验样本'}
+                    </Button>
+                  )}
+                </div>
               </div>
-              <p className={styles.note}>
-                体验样本完整串联了「主题 → 念头 → 实践 → 经验 → 成长日记 → 计划日程 → 待确认记忆候选」，全程本地写入且不调用模型。清除时严格按样本 ID 精确删除，绝不影响你自己写下的任何记录。
-              </p>
-              <div className={styles.actions}>
-                {!sampleStatus?.installed ? (
-                  <Button
-                    variant="primary"
-                    disabled={sampleBusy !== null}
-                    onClick={() => {
-                      if (sampleBusy) return;
-                      setSampleBusy('install');
-                      void api
-                        .installSampleSeed(tz)
-                        .then((res) => {
-                          setSampleStatus(res.status);
-                          pushNotice('ok', `已加载 ${res.status.totalRecords} 条成长体验样本，欢迎去首页、成长日记或知识大脑体验。`);
-                        })
-                        .catch((err) => pushNotice('error', errText(err, '加载体验样本失败。')))
-                        .finally(() => setSampleBusy(null));
-                    }}
-                  >
-                    {sampleBusy === 'install' ? '正在装载…' : '加载成长体验样本'}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    disabled={sampleBusy !== null}
-                    onClick={() => {
-                      if (sampleBusy) return;
-                      setSampleBusy('clear');
-                      void api
-                        .clearSampleSeed()
-                        .then((res) => {
-                          setSampleStatus(res.status);
-                          pushNotice('ok', `已彻底清除 ${res.deletedCount} 条体验样本记录，你的真实数据完好保留。`);
-                        })
-                        .catch((err) => pushNotice('error', errText(err, '清除体验样本失败。')))
-                        .finally(() => setSampleBusy(null));
-                    }}
-                  >
-                    {sampleBusy === 'clear' ? '正在清除…' : '一键彻底清除体验样本'}
-                  </Button>
-                )}
-              </div>
-            </div>
+            )}
           </section>
         )}
 

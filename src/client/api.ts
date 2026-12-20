@@ -1669,7 +1669,7 @@ export const api = {
     if (options.limit) params.set('limit', String(options.limit));
     if (options.q) params.set('q', options.q);
     const qs = params.toString();
-    return request<{ experiences: ExperienceListItem[] }>(`/experiences${qs ? `?${qs}` : ''}`);
+    return request<{ experiences: ExperienceListItem[]; total?: number }>(`/experiences${qs ? `?${qs}` : ''}`);
   },
 
   async getExperience(id: string) {

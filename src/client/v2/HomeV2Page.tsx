@@ -904,7 +904,7 @@ export default function HomeV2Page() {
       setAllTopics(topicRes.topics ?? []);
       setTopicsTotal(topicRes.total ?? (topicRes.topics ?? []).length);
     }
-    if (expRes) setExperiencesTotal(expRes.experiences?.length ?? 0);
+    if (expRes) setExperiencesTotal(expRes.total ?? expRes.experiences.length);
     setRecentPlans(planRes.items ?? []);
     setPendingPlanDrafts(
       (draftRes.items ?? []).filter((d) => d.status === 'pending' || d.status === 'deferred')
@@ -5867,8 +5867,6 @@ export default function HomeV2Page() {
   ) : null;
   void legacyLeftPlaceholder;
   void startNewChat;
-  void topicsTotal;
-  void experiencesTotal;
 
   return (
     <V2Shell>
@@ -6091,7 +6089,7 @@ export default function HomeV2Page() {
                 </section>
               </div>
             </div>
-            {captures.length === 0 && <OnboardingGuideCard isEmptyWorkspace={true} timezone={timezone} onMutated={loadSidebar} onStartCapture={() => { setMode('capture'); window.setTimeout(() => textareaRef.current?.focus(), 20); }} />}
+            <OnboardingGuideCard isEmptyWorkspace={captures.length === 0} timezone={timezone} onMutated={loadSidebar} onStartCapture={() => { setMode('capture'); window.setTimeout(() => textareaRef.current?.focus(), 20); }} />
           </div>
         ) : (
           <>

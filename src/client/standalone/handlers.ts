@@ -820,8 +820,8 @@ route('GET', '/experiences', ({ query }) => {
         includesQuery(e.limitations, q)
     );
   }
-  rows = rows.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
-  return ok({ experiences: rows.map(experienceListItemView) });
+  const page = rows.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+  return ok({ experiences: page.map(experienceListItemView), total: rows.length });
 });
 
 route('GET', '/experiences/source-candidates', ({ query }) => {

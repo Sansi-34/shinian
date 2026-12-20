@@ -22,6 +22,7 @@ function errText(e: unknown, fallback: string) {
 
 export default function ExperiencesV2Page() {
   const [timezone] = useDisplayTimezone();
+  const [total, setTotal] = useState(0);
   const [items, setItems] = useState<ExperienceListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +32,8 @@ export default function ExperiencesV2Page() {
     setError(null);
     try {
       const res = await api.listExperiences({ archived: 'exclude', limit: 50 });
-      setItems(res.experiences ?? []);
+      setItems(res.experiences);
+      setTotal(res.total ?? res.experiences.length);
     } catch (e) {
       setError(errText(e, '经验加载失败，请重试。'));
     } finally {
@@ -51,14 +53,14 @@ export default function ExperiencesV2Page() {
 
   return (
     <V2Shell
-      rightTitle="概览"
+      rightTitle={total > items.length ? `最近 ${items.length} 条概览` : '概览'}
       right={
         <>
           <div>
             <h3 className="v2-groupTitle">经验</h3>
             <div className="v2-groupItem">
-              共
-              <span>{items.length}</span>
+              全部未归档
+              <span>{total}</span>
             </div>
             <div className="v2-groupItem">
               待修订
@@ -79,7 +81,7 @@ export default function ExperiencesV2Page() {
           </div>
         </>
       }
-      statusLeft={`经验 ${items.length} · 待修订 ${needRevision}`}
+      statusLeft={`经验 ${total} · ${total > items.length ? '当前列表' : ''}待修订 ${needRevision}`}
       statusRight={<span>本地库</span>}
     >
       {isEmpty ? (
@@ -104,9 +106,9 @@ export default function ExperiencesV2Page() {
           </div>
         </div>
       ) : (
-        <Module title="我整理的经验" count={items.length}>
+        <Module title="我整理的经验" count={total}>
           <p className="v2-groupNote" style={{ padding: '8px 16px', margin: 0, borderBottom: '1px solid var(--line)' }}>
-            在任意一条「行动」中记下结果，即可一键整理为经验。
+            {total > items.length ? `显示最近更新的 ${items.length} 条经验。` : '在任意一条「行动」中记下结果，即可一键整理为经验。'}
             <Link to="/" className="v2-linkBtn" style={{ marginLeft: 8 }}>前往主页</Link>
             <Link to="/search" className="v2-linkBtn" style={{ marginLeft: 8 }}>查找行动</Link>
           </p>

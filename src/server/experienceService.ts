@@ -493,10 +493,9 @@ function readExperienceAttempts(experienceId: string): ExperienceAttemptPublic[]
   }));
 }
 
-function listNoteRows(options: { archived: 'exclude' | 'include' | 'only'; limit: number; q?: string }): {
-  note: NoteRow;
-  capture: CaptureRow;
-}[] {
+type ExperienceListRow = NoteRow & CaptureRow & { matchingTotal: number };
+
+function listNoteRows(options: { archived: 'exclude' | 'include' | 'only'; limit: number; q?: string }): ExperienceListRow[] {
   const conditions: string[] = ["c.kind = 'experience'"];
   const params: unknown[] = [];
   if (options.archived === 'exclude') conditions.push('c.archived_at IS NULL');
@@ -508,67 +507,59 @@ function listNoteRows(options: { archived: 'exclude' | 'include' | 'only'; limit
     const q = `%${options.q.toLowerCase()}%`;
     params.push(q, q, q, q);
   }
-  const rows = sqlite
+  return sqlite
     .prepare(
-      `SELECT n.*, c.raw_text AS rawText, c.revision, c.created_at AS createdAt,
-              c.updated_at AS updatedAt, c.archived_at AS archivedAt, c.kind
+      `SELECT n.*, c.id, c.raw_text AS rawText, c.revision, c.created_at AS createdAt,
+              c.updated_at AS updatedAt, c.archived_at AS archivedAt, c.kind,
+              COUNT(*) OVER () AS matchingTotal
          FROM experience_notes n JOIN captures c ON c.id = n.capture_id
         WHERE ${conditions.join(' AND ')}
         ORDER BY c.updated_at DESC, c.id DESC
         LIMIT ?`
     )
-    .all(...params, options.limit) as Array<NoteRow & CaptureRow>;
-  return rows.map((row) => ({
-    note: row,
-    capture: {
-      id: row.capture_id,
-      rawText: row.rawText,
-      revision: row.revision,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      archivedAt: row.archivedAt,
-      kind: row.kind,
-    },
-  }));
+    .all(...params, options.limit) as ExperienceListRow[];
 }
 
-function listItemOf(note: NoteRow, capture: CaptureRow): ExperienceListItem {
-  const sourceRows = readSourceRows(capture.id);
+function listItemOf(entry: ExperienceListRow): ExperienceListItem {
+  const sourceRows = readSourceRows(entry.id);
   const active = sourceRows.filter((row) => !row.deleted);
   const attemptsCount = (
     sqlite
       .prepare('SELECT COUNT(*) AS c FROM experience_attempts WHERE experience_capture_id = ?')
-      .get(capture.id) as { c: number }
+      .get(entry.id) as { c: number }
   ).c;
   return {
-    id: capture.id,
-    title: note.title,
-    summary: firstLine(capture.rawText, 160),
-    conditions: note.conditions_text ?? '',
-    limitations: note.limitations_text ?? '',
-    revision: capture.revision,
-    updatedAt: capture.updatedAt,
-    createdAt: capture.createdAt,
-    archived: capture.archivedAt !== null,
-    needsRevision: Boolean(note.needs_revision),
-    revisionReason: note.revision_reason,
+    id: entry.id,
+    title: entry.title,
+    summary: firstLine(entry.rawText, 160),
+    conditions: entry.conditions_text ?? '',
+    limitations: entry.limitations_text ?? '',
+    revision: entry.revision,
+    updatedAt: entry.updatedAt,
+    createdAt: entry.createdAt,
+    archived: entry.archivedAt !== null,
+    needsRevision: Boolean(entry.needs_revision),
+    revisionReason: entry.revision_reason,
     sourceCount: active.length,
     attemptCount: attemptsCount,
     hasPracticeResult: active.some((row) => Boolean(row.source_result_text && row.source_result_text.trim())),
-    derivationBy: note.understanding_origin === 'model_draft' ? 'model' : 'user',
+    derivationBy: entry.understanding_origin === 'model_draft' ? 'model' : 'user',
   };
 }
 
-export function listExperiences(options: {
-  archived?: 'exclude' | 'include' | 'only';
-  limit?: number;
-  q?: string;
-}): ExperienceListItem[] {
-  return listNoteRows({
+type ExperienceListOptions = { archived?: 'exclude' | 'include' | 'only'; limit?: number; q?: string };
+
+export function listExperiencePage(options: ExperienceListOptions) {
+  const rows = listNoteRows({
     archived: options.archived ?? 'exclude',
-    limit: Math.max(1, Math.min(100, options.limit ?? 50)),
+    limit: Math.max(1, Math.min(100, Math.trunc(options.limit ?? 50))),
     q: options.q,
-  }).map(({ note, capture }) => listItemOf(note, capture));
+  });
+  return { experiences: rows.map(listItemOf), total: rows[0]?.matchingTotal ?? 0 };
+}
+
+export function listExperiences(options: ExperienceListOptions): ExperienceListItem[] {
+  return listExperiencePage(options).experiences;
 }
 
 export function buildExperiencePublic(id: string): ExperiencePublic | null {
@@ -1633,22 +1624,22 @@ export function searchExperiences(term: string, limit = 8): ExperienceSearchHit[
   const q = term.trim();
   if (!q) return [];
   const rows = listNoteRows({ archived: 'exclude', limit: Math.max(1, Math.min(20, limit)), q });
-  return rows.map(({ note, capture }) => {
-    const item = listItemOf(note, capture);
+  return rows.map((row) => {
+    const item = listItemOf(row);
     const lowered = q.toLowerCase();
     const fields: Array<[string, string]> = [
-      ['标题', note.title],
-      ['我的理解', capture.rawText],
-      ['适用条件', note.conditions_text ?? ''],
-      ['限制', note.limitations_text ?? ''],
+      ['标题', row.title],
+      ['我的理解', row.rawText],
+      ['适用条件', row.conditions_text ?? ''],
+      ['限制', row.limitations_text ?? ''],
     ];
     const matched = fields.filter(([, value]) => value.toLowerCase().includes(lowered));
     const reason = matched.length > 0 ? matched.map(([name]) => `${name}命中`).join('、') : '标题命中';
     const snippetSource =
       matched.find(([name]) => name === '我的理解')?.[1] ??
-      note.conditions_text ??
-      note.limitations_text ??
-      capture.rawText;
+      row.conditions_text ??
+      row.limitations_text ??
+      row.rawText;
     return {
       ...item,
       matchReason: reason,
