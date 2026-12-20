@@ -63,3 +63,9 @@ output/qoder-submission/
 .menu-body.txt
 .menu-transformed.txt
 .tmp_*
+
+# ARCH-001H / ARCH-001H.1 / ARCH-001I.1.1 / ARCH-001I.2 本地交付与验收证据包（保留现有磁盘证据，绝不纳入源码主干）
+output/arch-001h/
+output/arch-001h1/
+output/arch-001i11/
+output/arch-001i2/
