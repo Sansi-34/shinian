@@ -6,8 +6,13 @@
 //   ④ 图谱聚焦（含超全局 240 节点默认上限目标）：从问答（/graph?node=…）与经验（/graph?focus=…）跳入图谱 → 目标可见且选中 → 打开同一条原文 → 返回原阅读位置
 //   ⑤ 阶段回顾与日程（只创建行动 vs 同时加入日程）+ 外部研究发起入口 + 主题导出 Markdown 预览 + 390px 手机视口防遮挡核验
 import http from 'node:http';
-import { startIsolatedWeb } from './lib/isolatedWeb.mjs';
-import puppeteer from 'puppeteer-core';
+import { enforceEntryGate } from './lib/testCommandGate.mjs';
+
+// 使用仓库统一的测试入口清单，在加载浏览器或创建测试工作区之前检查。
+const gate = enforceEntryGate({ entryFile: 'scripts/e2e_v2_flows.mjs', argv: process.argv.slice(2) });
+if (gate.exitCode !== 0) process.exit(gate.exitCode);
+const { default: puppeteer } = await import('puppeteer-core');
+const { startIsolatedWeb } = await import('./lib/isolatedWeb.mjs');
 
 const CHROME = process.env.SHINIAN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const APP_PORT = Number(process.env.SHINIAN_E2E_V2_PORT || '3588');

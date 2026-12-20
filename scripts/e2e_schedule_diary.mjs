@@ -1,8 +1,13 @@
 // 已构建的 Web 客户端 + 合成账号 + 独占的临时工作区，不读取本机已有记录。
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import puppeteer from 'puppeteer-core';
-import { startIsolatedWeb } from './lib/isolatedWeb.mjs';
+import { enforceEntryGate } from './lib/testCommandGate.mjs';
+
+// 使用仓库统一的测试入口清单，在加载浏览器或创建测试工作区之前检查。
+const gate = enforceEntryGate({ entryFile: 'scripts/e2e_schedule_diary.mjs', argv: process.argv.slice(2) });
+if (gate.exitCode !== 0) process.exit(gate.exitCode);
+const { default: puppeteer } = await import('puppeteer-core');
+const { startIsolatedWeb } = await import('./lib/isolatedWeb.mjs');
 
 const tid = (name) => '[data-testid="' + name + '"]';
 const username = 'schedule-test';

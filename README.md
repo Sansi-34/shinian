@@ -151,17 +151,9 @@ npm run test:search:fts # 本地 SQLite FTS5 中英分词、BM25 排序、10 触
 npm run build:release-candidate
 ```
 
-浏览器回归使用临时工作区与合成数据。安装 Chrome 后执行下列命令，非默认安装路径可用 `SHINIAN_CHROME` 指定。
+桌面端的交互验证步骤见[真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md)。请使用空白临时工作区，保留当前安装目录和个人数据。
 
-```powershell
-npm run build
-npm run check:v2            # 桌面侧栏、手机底栏与亮暗主题
-npm run test:e2e:schedule   # 登录、念头、跨午夜排期、冲突、行动结果、日记与个人记忆
-```
-
-如设置了 `BASE`，`check:v2` 会使用该地址。只应指定独立的本机测试实例。未设置时脚本自动创建临时实例。
-
-旧版 Python 回归入口的可用范围由 [测试入口清单](scripts/test_whitelist.json) 控制。完整编排器 `test:all` 尚待独立复审，不应直接运行其中的子脚本。
+旧版接口和浏览器脚本受[测试入口清单](scripts/test_whitelist.json)约束。`test:all` 仍待独立复审，`test:security`、`check:v2`、`test:e2e:v2` 和新增的 `test:e2e:schedule` 尚未获准直接运行。入口检查会在启动服务或浏览器前拒绝执行，返回码为 4。常规 CI 回归由上面的 `test:unit` 执行。
 
 ---
 

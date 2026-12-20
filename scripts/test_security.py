@@ -32,6 +32,15 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request
 
+if __name__ == "__main__":
+    # 在载入测试环境和创建临时工作区前执行统一检查。
+    sys.dont_write_bytecode = True
+    from test_command_gate import enforce_entry_gate
+
+    gate = enforce_entry_gate(sys.argv[1:], entryFile="scripts/test_security.py")
+    if gate["exitCode"] != 0:
+        sys.exit(gate["exitCode"])
+
 from common import Client, TEST_OWNER_ENV, TEST_PASSWORD, TEST_USERNAME
 
 ROOT = Path(__file__).resolve().parents[1]
