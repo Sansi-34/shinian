@@ -163,28 +163,27 @@ const STAT_FALLBACK: Record<StatKey, { label: string; definition: string }> = {
     definition: '创建于范围之前、最后修改时间落在范围内的念头；仅表示修改，不算新记录',
   },
   attemptsStarted: {
-    label: '开始尝试',
-    definition: '尝试创建时间落在范围内；只表示开始，不代表已结束',
+    label: '开始行动',
+    definition: '行动创建时间落在范围内；只表示开始，不代表已完成',
   },
   attemptsModified: {
-    label: '修改的旧尝试',
-    definition: '创建于范围之前、最后修改时间落在范围内的尝试；不计入新开始',
+    label: '修改的旧行动',
+    definition: '创建于范围之前、最后修改时间落在范围内的行动；不计入新开始',
   },
   attemptsCurrentlyEnded: {
-    label: '当前已结束的尝试',
-    definition:
-      '当前状态为已结束或已放弃、且最后修改时间落在范围内的尝试；只表示当前状态与最后修改时间，不代表实际结束时间',
+    label: '当前已完成的行动',
+    definition: '当前状态为已完成或已放弃、且最后修改时间落在范围内的行动；只表示当前状态与最后修改时间，不代表实际完成时间',
   },
   resultsRecorded: {
     label: '写下结果',
-    definition: '发生时间落在范围内、且结果文字或评价非空的尝试；编辑旧结果不会改变这个时间',
+    definition: '发生时间落在范围内、且结果文字或评价非空的行动；编辑旧结果不会改变这个时间',
   },
   resultsMissingObservedAt: {
     label: '结果缺少发生时间',
-    definition: '有结果但发生时间为空、且创建或最后修改时间落在范围内的尝试；不计入结果数',
+    definition: '有结果但发生时间为空、且创建或最后修改时间落在范围内的行动；不计入结果数',
   },
   referencesCreated: { label: '新建引用', definition: '引用创建时间落在范围内' },
-  totalRecords: { label: '范围内记录', definition: '范围内不重复的记录条数（念头 / 尝试 / 引用）' },
+  totalRecords: { label: '范围内记录', definition: '范围内不重复的记录条数（念头 / 行动 / 引用）' },
 };
 
 export function ReviewStatsPanel({
@@ -327,7 +326,7 @@ export function ReviewExperienceAction({ attemptId }: { attemptId: string }) {
       {open && (
         <div className="review-experience-picker">
           <p className="hint">
-            选择一条当前念头，会打开念头详情并带入这条经验的预览；你仍需在详情里确认后才会生成，不会自动创建尝试。
+            选择一条当前念头，会打开念头详情并带入这条经验的预览；你仍需在详情里确认后才会生成，不会自动创建行动。
           </p>
           {loading && (
             <p className="muted loading-line" role="status">
@@ -450,7 +449,7 @@ export function ReviewContentBlocks({
         </div>
       )}
       <section className="review-block">
-        <h4>做过的尝试</h4>
+        <h4>做过的行动</h4>
         <ReviewItemList items={content.attempts} sources={sources} />
       </section>
       <section className="review-block">
@@ -505,7 +504,7 @@ type ReviewFilterKey = 'all' | 'capture' | 'attempt' | 'result' | 'reference' | 
 const FILTER_LABEL: Record<ReviewFilterKey, string> = {
   all: '全部',
   capture: '念头',
-  attempt: '尝试',
+  attempt: '行动',
   result: '结果',
   reference: '引用',
   modification: '修改',
@@ -1069,7 +1068,7 @@ export default function ReviewPage() {
                 {record.resultText}
               </p>
             ) : (
-              <p className="hint">这条尝试还没有记录结果。</p>
+              <p className="hint">这条行动还没有记录结果。</p>
             )}
           </>
         ) : (
@@ -1095,13 +1094,13 @@ export default function ReviewPage() {
         )}
         <div className="review-record-links">
           {record.type === 'attempt' && record.attemptId && (
-            <Link to={`/attempt/${record.attemptId}`}>打开尝试 →</Link>
+            <Link to={`/attempt/${record.attemptId}`}>打开行动 →</Link>
           )}
           {record.type === 'reference' && record.fromAttemptId && (
-            <Link to={`/attempt/${record.fromAttemptId}`}>打开引用来源尝试 →</Link>
+            <Link to={`/attempt/${record.fromAttemptId}`}>打开引用来源行动 →</Link>
           )}
           {record.type === 'reference' && record.toAttemptId && (
-            <Link to={`/attempt/${record.toAttemptId}`}>打开被引用尝试 →</Link>
+            <Link to={`/attempt/${record.toAttemptId}`}>打开被引用行动 →</Link>
           )}
           {record.captureId && <Link to={`/capture/${record.captureId}`}>打开念头 →</Link>}
         </div>
@@ -1140,7 +1139,7 @@ export default function ReviewPage() {
               也可以先看看「会发送哪些记录、大约多少字」，确认口径后再决定要不要配置模型。
             </p>
             <div className="row-actions">
-              <Link className="btn small" to="/settings/ai">
+              <Link className="btn small" to="/settings?section=ai">
                 去配置 AI 模型
               </Link>
               <button
@@ -1194,7 +1193,7 @@ export default function ReviewPage() {
                 {composerOpen ? '收起确认区' : '帮我回顾'}
               </button>
               {!ai.enabled && (
-                <Link className="btn small" to="/settings/ai">
+                <Link className="btn small" to="/settings?section=ai">
                   去设置中启用
                 </Link>
               )}
@@ -1231,7 +1230,7 @@ export default function ReviewPage() {
           <div>
             <dt>统计</dt>
             <dd>
-              念头 {data?.stats.capturesCreated ?? 0} · 尝试 {data?.stats.attemptsStarted ?? 0} · 结果{' '}
+              念头 {data?.stats.capturesCreated ?? 0} · 行动 {data?.stats.attemptsStarted ?? 0} · 结果{' '}
               {data?.stats.resultsRecorded ?? 0} · 引用 {data?.stats.referencesCreated ?? 0}
             </dd>
           </div>
@@ -1317,7 +1316,7 @@ export default function ReviewPage() {
               </button>
             ) : null}
             {(createErrorCode === 'ai_not_configured' || createErrorCode === 'ai_disabled') && (
-              <Link className="btn small" to="/settings/ai">
+              <Link className="btn small" to="/settings?section=ai">
                 去设置
               </Link>
             )}
@@ -1330,7 +1329,7 @@ export default function ReviewPage() {
               {data?.ai.configured ? 'AI 模型当前已停用' : '还没有配置 AI 模型'}
               ，所以暂时不能生成回顾。
             </p>
-            <Link className="btn small" to="/settings/ai">
+            <Link className="btn small" to="/settings?section=ai">
               {data?.ai.configured ? '去设置中启用' : '去配置 AI 模型'}
             </Link>
           </div>
@@ -1518,7 +1517,7 @@ export default function ReviewPage() {
   return (
     <div className="page review-page">
       <div className="crumb">
-        <Link to="/">← 返回列表</Link>
+        <Link to="/diary?view=review">← 返回成长 · 阶段回顾</Link>
       </div>
 
       <header className="review-head">
@@ -1526,7 +1525,7 @@ export default function ReviewPage() {
           <p className="page-kicker">回顾</p>
           <h1 className="page-title">阶段回顾</h1>
           <p className="page-subtitle">
-            按本地时区查看这段时间实际记录的念头、尝试、结果与引用；需要时再让 AI 回顾。
+            按本地时区查看这段时间实际记录的念头、行动、结果与引用；需要时再让 AI 回顾。
           </p>
         </div>
         <Link to="/diary?view=review" className="btn small">

@@ -42,7 +42,7 @@ interface LocalSearchHits {
 
 interface PaletteItem {
   id: string;
-  group: '本地命中' | '核心空间' | '更多空间' | '最近主题' | '桌面操作';
+  group: '本地命中' | '核心空间' | '知识与工具' | '最近主题' | '桌面操作';
   label: string;
   hint: string;
   badge?: string;
@@ -208,8 +208,8 @@ export default function CommandPalette() {
             id: `hit-a-${a.id}`,
             group: '本地命中',
             label: a.step.slice(0, 44),
-            hint: a.resultText ? a.resultText.slice(0, 48) : '实践记录',
-            badge: '实践',
+            hint: a.resultText ? a.resultText.slice(0, 48) : '行动',
+            badge: '行动',
             run: () => go(`/attempt/${a.id}`, true),
           });
         }
@@ -232,23 +232,23 @@ export default function CommandPalette() {
     const coreNav: PaletteItem[] = [
       { id: 'nav-today', group: '核心空间', label: '今天', hint: '自由记录念头与 AI 成长伙伴', shortcut: `${modKey}1`, run: () => go('/') },
       { id: 'nav-thoughts', group: '核心空间', label: '念头', hint: '记录工作台与本地全文检索', shortcut: `${modKey}2`, run: () => go(q ? `/search?q=${encodeURIComponent(query.trim())}` : '/search') },
-      { id: 'nav-topics', group: '核心空间', label: '主题', hint: '围绕长期问题的学习与实践空间', shortcut: `${modKey}3`, run: () => go('/topics') },
-      { id: 'nav-graph', group: '核心空间', label: '知识大脑', hint: '神经元式真实知识关联网络', shortcut: `${modKey}4`, run: () => go('/graph') },
-      { id: 'nav-diary', group: '核心空间', label: '成长', hint: '每日经历与反思、时间线、认知演变与阶段回顾', shortcut: `${modKey}5`, run: () => go('/diary') },
+      { id: 'nav-schedule', group: '核心空间', label: '日程', hint: '时间安排与空闲参考', shortcut: `${modKey}3`, run: () => go('/schedule') },
+      { id: 'nav-diary', group: '核心空间', label: '成长', hint: '每日经历与反思、时间线、认知演变与阶段回顾', shortcut: `${modKey}4`, run: () => go('/diary') },
       { id: 'nav-settings', group: '核心空间', label: '设置', hint: '工作空间、外观、模型、记忆与隐私边界', shortcut: `${modKey},`, run: () => go('/settings') },
     ];
 
     const extraNav: PaletteItem[] = [
-      { id: 'nav-plans', group: '更多空间', label: '规划', hint: '可选计划草案与版本演化', run: () => go('/plans') },
-      { id: 'nav-schedule', group: '更多空间', label: '日程', hint: '时间安排与空闲参考', run: () => go('/schedule') },
-      { id: 'nav-experiences', group: '更多空间', label: '经验库', hint: '用户确认的理解与边界条件', run: () => go('/experiences') },
-      { id: 'nav-resources', group: '更多空间', label: '个人资料', hint: 'PDF、网页与文本原文资料', run: () => go('/resources') },
-      { id: 'nav-memories', group: '更多空间', label: '个人记忆', hint: '候选确认、停用与授权边界', run: () => go('/memories') },
-      { id: 'nav-research', group: '更多空间', label: '深度研究', hint: '开源与外部资料受控探索', run: () => go('/research') },
-      { id: 'nav-ask', group: '更多空间', label: '问我的记录', hint: '基于勾选依据的问答记录', run: () => go('/ask') },
-      { id: 'nav-review', group: '更多空间', label: '阶段回顾', hint: '按时间区间汇总真实记录与日历热力图', run: () => go('/review') },
-      { id: 'nav-activity', group: '更多空间', label: '操作动态', hint: '全库记录与尝试时间轨迹', run: () => go('/activity') },
-      { id: 'nav-workspace', group: '更多空间', label: '工作空间管理 (Vault)', hint: '查看、创建、打开或切换本地目录', run: () => go('/workspace') },
+      { id: 'nav-topics', group: '知识与工具', label: '主题', hint: '围绕长期问题的学习与行动空间', run: () => go('/topics') },
+      { id: 'nav-graph', group: '知识与工具', label: '知识大脑', hint: '神经元式真实知识关联图谱', shortcut: `${modKey}5`, run: () => go('/graph') },
+      { id: 'nav-experiences', group: '知识与工具', label: '经验库', hint: '用户确认的理解与边界条件', run: () => go('/experiences') },
+      { id: 'nav-resources', group: '知识与工具', label: '个人资料', hint: 'PDF、网页与文本原文资料', run: () => go('/resources') },
+      { id: 'nav-plans', group: '知识与工具', label: '规划', hint: '可选计划草案与版本演化', run: () => go('/plans') },
+      { id: 'nav-activity', group: '知识与工具', label: '动态曲线', hint: '全库记录与行动时间轨迹', run: () => go('/activity') },
+      { id: 'nav-memories', group: '知识与工具', label: '个人记忆', hint: '候选确认、停用与授权边界', run: () => go('/memories') },
+      { id: 'nav-research', group: '知识与工具', label: '深度研究', hint: '开源与外部资料受控探索', run: () => go('/research') },
+      { id: 'nav-ask', group: '知识与工具', label: '问我的记录', hint: '基于勾选依据的问答记录', run: () => go('/ask') },
+      { id: 'nav-review', group: '知识与工具', label: '阶段回顾（经典）', hint: '按时间区间汇总真实记录与日历热力图', run: () => go('/review') },
+      { id: 'nav-workspace', group: '知识与工具', label: '工作空间管理 (Vault)', hint: '查看、创建、打开或切换本地目录', run: () => go('/workspace') },
     ];
 
     const topicItems: PaletteItem[] = topics.map((t) => ({
@@ -474,7 +474,7 @@ export default function CommandPalette() {
   }, [activeIdx, commandOpen]);
 
   const grouped = useMemo(() => {
-    const order: PaletteItem['group'][] = ['本地命中', '核心空间', '最近主题', '桌面操作', '更多空间'];
+    const order: PaletteItem['group'][] = ['本地命中', '核心空间', '最近主题', '桌面操作', '知识与工具'];
     return order
       .map((g) => ({ group: g, list: items.filter((i) => i.group === g) }))
       .filter((entry) => entry.list.length > 0);
@@ -492,9 +492,9 @@ export default function CommandPalette() {
       rows: [
         ['前往「今天」', `${modKey} + 1`],
         ['前往「念头」', `${modKey} + 2`],
-        ['前往「主题」', `${modKey} + 3`],
-        ['前往「知识大脑」', `${modKey} + 4`],
-        ['前往「成长」', `${modKey} + 5`],
+        ['前往「日程」', `${modKey} + 3`],
+        ['前往「成长」', `${modKey} + 4`],
+        ['前往「知识大脑」', `${modKey} + 5`],
         ['打开「设置」', `${modKey} + ,`],
         ['返回上一页 / 前进下一页', isMac ? '⌘ [ / ⌘ ]' : 'Alt + ← / →'],
       ],
@@ -550,7 +550,7 @@ export default function CommandPalette() {
                 className={styles.input}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="全文搜索念头、实践、经验、日记、主题、资料、记忆、对话，或输入命令…"
+                placeholder="全文搜索念头、行动、经验、日记、主题、资料、记忆、对话，或输入命令…"
                 aria-label="搜索或输入命令"
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;

@@ -1,11 +1,10 @@
 // V2 / 桌面统一导航单侧栏（macOS Tahoe 磨砂毛玻璃 × 拾念原生 1.75px 克制单色线性图标）：
 //  - 顶部整合折叠开关、快速开启新对话与 Spotlight 风格磨砂搜索槽（⌘/Ctrl+K），彻底取代旧顶栏；
-//  - 100% 延续拾念原有 1.75px 单色几何线性图标（今天、念头、主题、知识大脑、成长 + 默认折叠的「更多空间」）；
+//  - 100% 延续拾念原有 1.75px 单色几何线性图标（今天、念头、日程、成长 + 默认折叠的「知识与工具」）；
 //  - 中部自然收纳「最近对话」轻量列表，取代首页原本占宽的第二侧栏；
 //  - 底部整合「设置」与「浅色/深色」单色线性切换图标，彻底取代旧底部状态栏。
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import api from '../../api';
 import type { Conversation } from '../../types';
 import { useDesktop } from '../desktop/DesktopContext';
 import {
@@ -26,21 +25,20 @@ type RailItem = { to: string; label: string; icon: IconName; end?: boolean; badg
 const CORE_SPACES: RailItem[] = [
   { to: '/', label: '今天', icon: 'home', end: true },
   { to: '/search', label: '念头', icon: 'list' },
-  { to: '/topics', label: '主题', icon: 'grid' },
-  { to: '/graph', label: '知识大脑', icon: 'graph' },
+  { to: '/schedule', label: '日程', icon: 'clock' },
   { to: '/diary', label: '成长', icon: 'diary' },
 ];
 
 const WORKSPACES: RailItem[] = [
-  { to: '/plans', label: '规划', icon: 'plan' },
-  { to: '/schedule', label: '日程', icon: 'clock' },
+  { to: '/topics', label: '主题', icon: 'grid' },
+  { to: '/graph', label: '知识大脑', icon: 'graph' },
   { to: '/experiences', label: '经验库', icon: 'star' },
   { to: '/resources', label: '个人资料', icon: 'doc' },
+  { to: '/plans', label: '规划', icon: 'plan' },
+  { to: '/activity', label: '动态曲线', icon: 'pulse' },
   { to: '/memories', label: '个人记忆', icon: 'memory' },
   { to: '/research', label: '深度研究', icon: 'search' },
   { to: '/ask', label: '问我的记录', icon: 'chat' },
-  { to: '/review', label: '阶段回顾', icon: 'refresh' },
-  { to: '/activity', label: '操作动态', icon: 'pulse' },
 ];
 
 const ICONS = {
@@ -54,7 +52,7 @@ const ICONS = {
   diary: 'M5 4.5h12.5A1.5 1.5 0 0 1 19 6v13.5H6.5A1.5 1.5 0 0 1 5 18zM9 4.5v15M12 9h4M12 13h3',
   refresh: 'M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4',
   memory: 'M5 5h14v14H5zM9 9h6M9 13h6M9 17h3',
-  gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6',
+  gear: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   dots: 'M5 12h.01M12 12h.01M19 12h.01',
   star: 'M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7.5V12l3 2',
@@ -64,7 +62,6 @@ const ICONS = {
   alert: 'M12 3 2.5 20h19L12 3zM12 9.5v4.5M12 17h.01',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4',
   moon: 'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',
-  out: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
   chevron: 'm9 6 6 6-6 6',
   plus: 'M12 5v14M5 12h14',
   sidebar: 'M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5zM9 4v16',
@@ -171,11 +168,6 @@ export default function Rail() {
     (m) => location.pathname === m.to || location.pathname.startsWith(m.to + '/')
   );
 
-  async function logout() {
-    await api.destroySession().catch(() => {});
-    window.location.assign('/login');
-  }
-
   function handleStartNewChat() {
     startNewBlankConversation(vaultId);
     if (location.pathname !== '/') {
@@ -263,7 +255,7 @@ export default function Rail() {
               <NavItem key={item.to} item={item} collapsed={sidebarCollapsed} />
             ))}
 
-            {/* 展开态：默认折叠的「更多空间」线性行 */}
+            {/* 展开态：默认折叠的「知识与工具」线性行 */}
             {!sidebarCollapsed ? (
               <div className={styles.desktopOnly}>
                 <button
@@ -276,9 +268,9 @@ export default function Rail() {
                     <span className={styles.iconBox}>
                       <Icon name="dots" size={16} />
                     </span>
-                    <span>更多空间</span>
+                    <span>知识与工具</span>
                     {inWorkspaces && !moreSpacesOpen && (
-                      <span className={styles.activeDot} aria-label="当前位于扩展空间内" />
+                      <span className={styles.activeDot} aria-label="当前位于知识与工具内" />
                     )}
                   </span>
                   <span className={`${styles.chevron} ${moreSpacesOpen ? styles.chevronOpen : ''}`}>
@@ -301,14 +293,14 @@ export default function Rail() {
                     .filter(Boolean)
                     .join(' ')}
                   onClick={() => setMoreOpen((v) => !v)}
-                  aria-label="更多空间"
+                  aria-label="知识与工具"
                   aria-expanded={moreOpen}
                   aria-haspopup="menu"
                 >
                   <span className={styles.iconBox}>
                     <Icon name="dots" />
                   </span>
-                  <span className={styles.tip}>更多空间</span>
+                  <span className={styles.tip}>知识与工具</span>
                 </button>
               </div>
             )}
@@ -399,17 +391,6 @@ export default function Rail() {
                 >
                   <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
                 </button>
-                {!isDesktop && (
-                  <button
-                    type="button"
-                    className={styles.iconActionBtn}
-                    onClick={() => void logout()}
-                    title="退出登录"
-                    aria-label="退出登录"
-                  >
-                    <Icon name="out" size={15} />
-                  </button>
-                )}
               </div>
             </div>
           ) : (
@@ -455,11 +436,11 @@ export default function Rail() {
           <button
             type="button"
             className={styles.scrim}
-            aria-label="关闭更多菜单"
+            aria-label="关闭知识与工具菜单"
             onClick={() => setMoreOpen(false)}
           />
-          <div className={styles.panel} role="menu" aria-label="更多工作空间" data-testid="rail-more-panel">
-            <div className={styles.panelLabel}>更多空间</div>
+          <div className={styles.panel} role="menu" aria-label="知识与工具" data-testid="rail-more-panel">
+            <div className={styles.panelLabel}>知识与工具</div>
             {WORKSPACES.map((m) => (
               <NavLink
                 key={m.to}
@@ -511,12 +492,6 @@ export default function Rail() {
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
               {theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
             </button>
-            {!isDesktop && (
-              <button type="button" role="menuitem" className={styles.panelItem} onClick={() => void logout()}>
-                <Icon name="out" size={15} />
-                退出登录
-              </button>
-            )}
           </div>
         </>
       )}

@@ -1,4 +1,4 @@
-// 拾念 SHINIAN - 事件展示栏：把念头、尝试、结果、引用和 AI 动态排成时间线
+// 拾念 SHINIAN - 事件展示栏：把念头、行动、结果、引用和 AI 动态排成时间线
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
@@ -10,6 +10,143 @@ import type {
   ActivityStats,
 } from '../types';
 import { ACTIVITY_TYPE_LABEL, OUTCOME_LABEL } from '../types';
+import './ActivityPulseChart.css';
+
+type PulseWindowKey = '24h' | '7d' | '14d';
+type PulseBucket = { key: string; label: string; fullLabel: string; count: number; dayKey: string | null };
+const PULSE_ACCENT: Record<'all' | ActivityEventType, string> = {
+  all: 'var(--pulse-c-all, #3b5f7a)',
+  capture: 'var(--pulse-c-capture, #4a6380)',
+  attempt: 'var(--pulse-c-attempt, #5d5678)',
+  result: 'var(--pulse-c-result, #3d6b52)',
+  reference: 'var(--pulse-c-reference, #7c623b)',
+  ai: 'var(--pulse-c-ai, #705363)',
+};
+
+function buildPulseBuckets(events: ActivityEvent[], win: PulseWindowKey): PulseBucket[] {
+  const now = new Date();
+  if (win === '24h') {
+    const endHour = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours()).getTime();
+    const out: PulseBucket[] = [];
+    const idxMap = new Map<number, number>();
+    for (let i = 23; i >= 0; i -= 1) {
+      const ts = endHour - i * 3_600_000;
+      const d = new Date(ts);
+      const label = `${pad(d.getHours())}:00`;
+      idxMap.set(ts, out.length);
+      out.push({ key: `h-${ts}`, label, fullLabel: `${d.getMonth() + 1}月${d.getDate()}日 ${label}`, count: 0, dayKey: dateKey(ts) });
+    }
+    for (const ev of events) {
+      const d = new Date(ev.at);
+      const idx = idxMap.get(new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()).getTime());
+      if (idx !== undefined) out[idx]!.count += 1;
+    }
+    return out;
+  }
+  const days = win === '7d' ? 7 : 14;
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const out: PulseBucket[] = [];
+  const idxMap = new Map<string, number>();
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const ts = todayStart - i * 86_400_000;
+    const d = new Date(ts);
+    const dk = dateKey(ts);
+    idxMap.set(dk, out.length);
+    out.push({ key: `d-${dk}`, label: i === 0 ? '今天' : `${d.getMonth() + 1}/${d.getDate()}`, fullLabel: dk, count: 0, dayKey: dk });
+  }
+  for (const ev of events) {
+    const idx = idxMap.get(dateKey(ev.at));
+    if (idx !== undefined) out[idx]!.count += 1;
+  }
+  return out;
+}
+
+function ActivityPulseChart({
+  events, filter, reducedMotion, onSelectDay,
+}: {
+  events: ActivityEvent[]; filter: 'all' | ActivityEventType; reducedMotion: boolean; onSelectDay: (dayKey: string) => void;
+}) {
+  const [win, setWin] = useState<PulseWindowKey>('7d');
+  const [hovered, setHovered] = useState<number | null>(null);
+  const buckets = useMemo(() => buildPulseBuckets(events, win), [events, win]);
+  const total = useMemo(() => buckets.reduce((s, b) => s + b.count, 0), [buckets]);
+  const activeCount = useMemo(() => buckets.filter((b) => b.count > 0).length, [buckets]);
+  const peak = useMemo(() => buckets.reduce<PulseBucket | null>((best, b) => (!best || b.count > best.count ? b : best), null), [buckets]);
+  const width = 760, height = 148, padX = 24, padTop = 22, padBottom = 30, baseY = height - padBottom;
+  const { linePath, areaPath, points } = useMemo(() => {
+    const usableW = Math.max(10, width - padX * 2);
+    const usableH = Math.max(18, baseY - padTop);
+    const maxC = Math.max(1, ...buckets.map((b) => b.count));
+    const stepX = buckets.length > 1 ? usableW / (buckets.length - 1) : 0;
+    const pts = buckets.map((bucket, idx) => ({
+      x: padX + idx * stepX, y: bucket.count === 0 ? baseY : baseY - (bucket.count / maxC) * usableH, bucket,
+    }));
+    if (pts.length === 0) return { linePath: '', areaPath: '', points: pts };
+    const segs = [`M ${pts[0]!.x.toFixed(1)} ${pts[0]!.y.toFixed(1)}`];
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i]!, b = pts[i + 1]!, span = b.x - a.x, amp = Math.max(a.bucket.count, b.bucket.count);
+      if (amp === 0) { segs.push(`L ${b.x.toFixed(1)} ${baseY.toFixed(1)}`); continue; }
+      const dip = Math.min(height - 6, baseY + Math.min(6, (amp / maxC) * 6));
+      const midY = (a.y + b.y) / 2;
+      segs.push(
+        `L ${(a.x + span * 0.28).toFixed(1)} ${(a.y === baseY ? baseY : a.y + (baseY - a.y) * 0.25).toFixed(1)}`,
+        `L ${(a.x + span * 0.44).toFixed(1)} ${dip.toFixed(1)}`,
+        `L ${(a.x + span * 0.62).toFixed(1)} ${Math.min(a.y, b.y).toFixed(1)}`,
+        `L ${(a.x + span * 0.78).toFixed(1)} ${Math.min(baseY, midY + (baseY - midY) * 0.35).toFixed(1)}`,
+        `L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`,
+      );
+    }
+    const line = segs.join(' ');
+    return { linePath: line, areaPath: `${line} L ${pts[pts.length - 1]!.x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0]!.x.toFixed(1)} ${baseY.toFixed(1)} Z`, points: pts };
+  }, [buckets]);
+  const accent = PULSE_ACCENT[filter];
+  const gradId = `activity-pulse-grad-${filter}-${win}`;
+  const current = hovered !== null ? points[hovered] ?? null : points[points.length - 1] ?? null;
+  const last = points[points.length - 1] ?? null;
+  const status = total === 0 ? '静默基线' : activeCount >= Math.ceil(buckets.length * 0.5) ? '节律活跃' : '间歇脉动';
+  const tickStep = win === '24h' ? 4 : win === '14d' ? 2 : 1;
+
+  return (
+    <section className="activity-pulse-card" style={{ '--pulse-color': accent } as CSSProperties} aria-label="动态节律心率曲线" data-testid="activity-pulse-chart">
+      <div className="activity-pulse-head">
+        <div className="activity-pulse-title-group">
+          <span className="activity-pulse-indicator" data-motion={reducedMotion ? 'still' : 'live'} aria-hidden="true" />
+          <h2>动态节律曲线</h2>
+          <span className="activity-pulse-status">{status}</span>
+          <span className="activity-pulse-filter-tag">{filter === 'all' ? '全部事件' : ACTIVITY_TYPE_LABEL[filter]}</span>
+        </div>
+        <div className="activity-pulse-windows" role="group" aria-label="时间窗口">
+          {([['24h', '24 小时'], ['7d', '7 天'], ['14d', '14 天']] as const).map(([k, lbl]) => (
+            <button key={k} type="button" className={win === k ? 'pulse-win-btn is-active' : 'pulse-win-btn'} aria-pressed={win === k} onClick={() => { setWin(k); setHovered(null); }}>{lbl}</button>
+          ))}
+        </div>
+      </div>
+      <div className="activity-pulse-stats">
+        <span>窗口合计 <strong>{total}</strong> 次记录</span>
+        <span>峰值 <strong>{peak && peak.count > 0 ? `${peak.count} 次（${peak.label}）` : '0 次'}</strong></span>
+        <span>活跃{win === '24h' ? '时段' : '天数'} <strong>{activeCount} / {buckets.length}</strong></span>
+        {current && <span className="activity-pulse-readout">{current.bucket.fullLabel}：<strong>{current.bucket.count}</strong> 条</span>}
+      </div>
+      <div className="activity-pulse-canvas-wrap">
+        <svg className="activity-pulse-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="动态心率波动曲线">
+          <defs><linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" className="pulse-grad-stop-top" /><stop offset="100%" className="pulse-grad-stop-bottom" /></linearGradient></defs>
+          {[0.25, 0.5, 0.75, 1].map((t) => <line key={t} x1={padX} y1={padTop + (baseY - padTop) * t} x2={width - padX} y2={padTop + (baseY - padTop) * t} className={t === 1 ? 'pulse-grid-base' : 'pulse-grid-line'} />)}
+          {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+          {linePath && <path d={linePath} className={reducedMotion ? 'pulse-line' : 'pulse-line pulse-line-glow'} fill="none" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" />}
+          {hovered !== null && points[hovered] && <line x1={points[hovered]!.x} y1={padTop - 4} x2={points[hovered]!.x} y2={baseY} className="pulse-cursor-line" />}
+          {points.map((pt, idx) => (
+            <g key={pt.bucket.key}>
+              <rect x={pt.x - (width / Math.max(points.length, 1)) * 0.45} y={0} width={(width / Math.max(points.length, 1)) * 0.9} height={height} fill="transparent" className="pulse-hit-area" onMouseEnter={() => setHovered(idx)} onMouseLeave={() => setHovered(null)} onClick={() => { if (pt.bucket.dayKey && pt.bucket.count > 0) onSelectDay(pt.bucket.dayKey); }}><title>{`${pt.bucket.fullLabel}：${pt.bucket.count} 条动态`}</title></rect>
+              {(pt.bucket.count > 0 || hovered === idx) && <circle cx={pt.x} cy={pt.y} r={hovered === idx ? 4.4 : 3} className="pulse-node" />}
+              {idx === points.length - 1 && last && !reducedMotion && <circle cx={last.x} cy={last.y} r={4.5} fill="none" strokeWidth="1.25" className="pulse-ping" />}
+              {(idx % tickStep === 0 || idx === points.length - 1) && <text x={pt.x} y={height - 10} textAnchor={idx === 0 ? 'start' : idx === points.length - 1 ? 'end' : 'middle'} className="pulse-axis-label">{pt.bucket.label}</text>}
+            </g>
+          ))}
+        </svg>
+      </div>
+    </section>
+  );
+}
 
 const FILTER_TYPES: Array<'all' | ActivityEventType> = [
   'all',
@@ -188,15 +325,15 @@ export default function ActivityPage() {
       </div>
 
       <div className="crumb">
-        <Link to="/">← 返回列表</Link>
+        <Link to="/diary">← 返回成长</Link>
       </div>
 
       <header className="activity-head">
         <div>
-          <p className="page-kicker">展示栏</p>
-          <h1 className="page-title">最近动态</h1>
+          <p className="page-kicker">成长 · 节律</p>
+          <h1 className="page-title">动态曲线</h1>
           <p className="page-subtitle">
-            念头、尝试、结果、引用和 AI 建议，按发生时间排在一起。
+            念头、行动、结果、引用和 AI 建议，按发生时间排在一起。
           </p>
         </div>
         <button type="button" className="btn small activity-refresh" onClick={load} disabled={loading}>
@@ -217,7 +354,7 @@ export default function ActivityPage() {
           <span className="stat-hint">条事件</span>
         </div>
         <div className="stat-card">
-          <span className="stat-label">尝试</span>
+          <span className="stat-label">行动</span>
           <strong><AnimatedNumber value={stats.attempts} reduced={reducedMotion} /></strong>
           <span className="stat-hint">{stats.results} 条结果</span>
         </div>
@@ -227,6 +364,16 @@ export default function ActivityPage() {
           <span className="stat-hint">{stats.aiRequests} 条 AI 动态</span>
         </div>
       </section>
+
+      <ActivityPulseChart
+        events={events}
+        filter={filter}
+        reducedMotion={reducedMotion}
+        onSelectDay={(dayKey) => {
+          const target = document.getElementById(`activity-day-${dayKey}`);
+          target?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+        }}
+      />
 
       <nav className="activity-filters" aria-label="动态筛选">
         {FILTER_TYPES.map((type) => (
@@ -264,7 +411,7 @@ export default function ActivityPage() {
           {filter === 'all' ? (
             <>
               <p>还没有动态。先记下一个念头，之后发生的事会出现在这里。</p>
-              <p className="muted">念头、尝试、结果和引用都会按发生时间自动排进这条时间线。</p>
+              <p className="muted">念头、行动、结果和引用都会按发生时间自动排进这条时间线。</p>
               <div className="row-actions">
                 <Link className="btn small" to="/">
                   去首页记下一个念头
@@ -291,7 +438,7 @@ export default function ActivityPage() {
       ) : (
         <ol className="activity-timeline" aria-label="动态时间线" key={timelineKey}>
           {grouped.map((group) => (
-            <li className="activity-day" key={group.key}>
+            <li className="activity-day" id={`activity-day-${group.key}`} key={group.key}>
               <h2 className="activity-day-title">{dayLabel(group.key)}</h2>
               <ol className="activity-day-list">
                 {group.events.map((event) => {
@@ -340,7 +487,7 @@ export default function ActivityPage() {
                           )}
                           <div className="activity-links">
                             {event.attemptId ? (
-                              <Link to={`/attempt/${event.attemptId}`}>打开尝试 →</Link>
+                              <Link to={`/attempt/${event.attemptId}`}>打开行动 →</Link>
                             ) : (
                               <Link to={`/capture/${event.captureId}`}>打开念头 →</Link>
                             )}
@@ -363,7 +510,7 @@ export default function ActivityPage() {
 
       {data && data.total > data.events.length && (
         <p className="hint activity-limit-hint">
-          显示最近 {data.events.length} 条；更早的记录仍保留在念头与尝试中。
+          显示最近 {data.events.length} 条；更早的记录仍保留在念头与行动中。
         </p>
       )}
 

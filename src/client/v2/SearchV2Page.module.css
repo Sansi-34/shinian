@@ -1,0 +1,145 @@
+/* 拾念 V2 · 念头流 /search 轻量紧凑化覆写（仅作用于本页，不改动全局 shared.css） */
+
+:global(.v2-leftItem).leftItemCompact {
+  margin: 2px var(--sp-2);
+  padding: 7px 10px;
+}
+
+.leftItemCompact :global(.v2-leftTitle) {
+  min-height: 0;
+  line-height: 1.42;
+}
+
+:global(.v2-groupItem).filterRowBtn {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  font-weight: 400;
+}
+
+:global(.v2-groupItem).filterRowBtn:hover {
+  background: var(--hover);
+}
+
+:global(.v2-groupItem).filterRowBtnActive {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+:global(.v2-compose).composeCompact {
+  padding: 8px var(--sp-4);
+  gap: var(--sp-2);
+}
+
+:global(.v2-compose).composeCompact input {
+  min-height: 34px;
+}
+
+:global(.v2-toolbar).toolbarCompact {
+  padding: 8px var(--sp-4);
+  gap: var(--sp-2);
+}
+
+.toolbarCompact :global(.v2-searchBox) {
+  min-height: 34px;
+}
+
+:global(.v2-ghosts).ghostsCompact {
+  padding: 10px var(--sp-4);
+  gap: var(--sp-2);
+}
+
+.compactModules section > div:first-child,
+.compactModules section > div:first-child > button:first-child {
+  min-height: 40px;
+}
+
+.compactModules section > div:last-child > div > a {
+  padding: 9px var(--sp-4);
+  text-decoration: none;
+}
+.compactModules section > div:last-child > div > a:hover,
+.compactModules section > div:last-child > div > a:focus-visible {
+  text-decoration: none;
+  background: var(--hover);
+}
+:global([data-v2-theme='dark']) .compactModules section > div:last-child > div > a:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+:global([data-v2-theme='paper']) .compactModules section > div:last-child > div > a:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.quickReceipt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0 var(--sp-4) 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.quickReceiptText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quickReceiptActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quickReceiptLink {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.quickReceiptLink:hover,
+.quickReceiptLink:focus-visible {
+  text-decoration: underline;
+}
+
+.quickReceiptErr {
+  width: 100%;
+  color: var(--st-fail);
+  font-size: var(--fs-meta);
+}
+
+@media (max-width: 900px) {
+  .quickReceipt {
+    margin: 0 var(--sp-3) 4px;
+    padding: 8px 10px;
+  }
+
+  .quickReceiptLink {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .compactModules section > div:first-child,
+  .compactModules section > div:first-child > button:first-child {
+    min-height: 44px;
+  }
+
+  .compactModules section > div:last-child > div > a {
+    padding: 10px var(--sp-4);
+  }
+}

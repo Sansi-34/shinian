@@ -107,6 +107,15 @@
   padding-bottom: var(--sp-6);
   animation: centerReveal 165ms var(--ease-native, var(--ease-spring));
 }
+/* 共享弹窗在页面内渲染。磨砂滤镜会让 fixed 遮罩以长文档为边界，底部按钮随之移出视口。 */
+.shell:has(:global(.modal-backdrop), :global(.topic-export-backdrop)) {
+  z-index: 90;
+}
+.center:has(:global(.modal-backdrop), :global(.topic-export-backdrop)) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+}
 .center:has(> [data-fixed-stage='true']) {
   padding-bottom: 0;
 }

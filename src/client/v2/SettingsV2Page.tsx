@@ -2,8 +2,8 @@
  * src/client/v2/SettingsV2Page.tsx
  * 桌面统一设置页（DESKTOP-001D §11）：
  * 严格按 9 大类别组织：
- *  1. 工作空间  2. 外观  3. AI 模型  4. 长期记忆  5. 隐私与数据授权
- *  6. 知识网络  7. 数据导入导出  8. 备份与恢复  9. 关于拾念
+ *  1. 工作空间  2. 外观  3. AI 模型  4. 个人记忆  5. 隐私与数据授权
+ *  6. 知识大脑  7. 数据导入导出  8. 备份与恢复  9. 关于拾念
  *
  * 纪律：
  *  - 明确区分本地存储、模型数据出站与应用隐私锁（绝不宣称数据库已加密）；
@@ -60,9 +60,9 @@ const SECTIONS: Array<{ key: SectionKey; label: string }> = [
   { key: 'ai', label: 'AI 模型' },
   { key: 'agent', label: '联网与 Agent 接入' },
   { key: 'sync', label: '多端同步' },
-  { key: 'memory', label: '长期记忆' },
+  { key: 'memory', label: '个人记忆' },
   { key: 'privacy', label: '隐私与数据授权' },
-  { key: 'graph', label: '知识网络' },
+  { key: 'graph', label: '知识大脑' },
   { key: 'io', label: '数据导入导出' },
   { key: 'backup', label: '备份与恢复' },
   { key: 'about', label: '关于拾念' },
@@ -645,7 +645,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           <section className={styles.section}>
             <h1>工作空间（Vault）</h1>
             <p className={styles.lead}>
-              你的个人知识、念头、主题、实践、经验与长期记忆默认保存在本机自选目录中，不强迫使用云端服务器或 Docker。
+              你的个人知识、念头、主题、实践、经验与个人记忆默认保存在本机自选目录中，不强迫使用云端服务器或 Docker。
             </p>
             {!isDesktop ? (
               <div className={styles.card}>
@@ -819,7 +819,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               <div className={styles.settingRow}>
                 <div>
                   <h3>动态效果（可访问性）</h3>
-                  <p>减少页面过渡、列表入场与知识网络缩放动画，降低视觉疲劳。</p>
+                  <p>减少页面过渡、列表入场与知识大脑缩放动画，降低视觉疲劳。</p>
                 </div>
                 <Segment
                   ariaLabel="动态效果设置"
@@ -1205,16 +1205,16 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
-        {/* 4. 长期记忆 */}
+        {/* 4. 个人记忆 */}
         {activeSection === 'memory' && (
           <section className={styles.section}>
-            <h1>长期记忆</h1>
-            <p className={styles.lead}>长期记忆由你主动确认生效，绝不由 AI 静默写入或绕过全局开关私自发送。</p>
+            <h1>个人记忆</h1>
+            <p className={styles.lead}>个人记忆由你主动确认生效，绝不由 AI 静默写入或绕过全局开关私自发送。</p>
 
             <div className={styles.card}>
               <div className={styles.settingRow}>
                 <div>
-                  <h3>允许长期记忆参与 AI 成长伙伴对话</h3>
+                  <h3>允许个人记忆参与 AI 成长伙伴对话</h3>
                   <p>
                     服务端权威持久化开关（GET/PUT /api/settings/memory）。关闭后后续请求立即遵守，绝不虚构撤回已发送给模型的数据。
                   </p>
@@ -1232,12 +1232,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 {memoryMeta.confirmationState === 'pending_confirm'
                   ? '界面已更新，正在等待后端确认此次授权变更…'
                   : memoryMeta.confirmationState === 'confirmed'
-                    ? `后端已确认：当前${longTermMemoryEnabled ? '允许使用长期记忆' : '已关闭长期记忆'}。若存在进行中的多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮已发请求不会虚构撤回。`
+                    ? `后端已确认：当前${longTermMemoryEnabled ? '允许使用个人记忆' : '已关闭个人记忆'}。若存在进行中的多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮已发请求不会虚构撤回。`
                     : memoryMeta.confirmationState === 'unverified'
-                      ? memoryMeta.syncError || '暂无法连接本地后端核实长期记忆设置。'
+                      ? memoryMeta.syncError || '暂无法连接本地后端核实个人记忆设置。'
                       : memoryMeta.confirmationState === 'failed'
                         ? '后端未确认上次更改，已保持原授权状态。'
-                        : '正在读取服务端长期记忆设置…'}
+                        : '正在读取服务端个人记忆设置…'}
               </p>
               {memoryMeta.error && <p className={styles.errBox}>{memoryMeta.error}</p>}
               <div className={styles.actions}>
@@ -1306,10 +1306,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
-        {/* 6. 知识网络 */}
+        {/* 6. 知识大脑 */}
         {activeSection === 'graph' && (
           <section className={styles.section}>
-            <h1>知识网络（知识大脑）</h1>
+            <h1>知识大脑</h1>
             <p className={styles.lead}>调整神经元式细小节点的默认视觉密度与缩放显现阈值；所有连线均来自真实记录关系。</p>
 
             <div className={styles.card}>
@@ -1393,15 +1393,15 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 </Link>
               </div>
               <p className={styles.note}>
-                说明：全库 Markdown Vault 导出为标准 UTF-8 文件夹树（含念头、实践、经验、主题双链、成长日记、长期记忆、计划、日程、资料索引与伙伴对话，可直接用 Obsidian / Typora / VS Code 打开）；两种开放格式导出均不含 PDF 附件原件、主密钥与凭据，不替代「停机完整灾备」。
+                说明：全库 Markdown Vault 导出为标准 UTF-8 文件夹树（含念头、实践、经验、主题双链、成长日记、个人记忆、计划、日程、资料索引与伙伴对话，可直接用 Obsidian / Typora / VS Code 打开）；两种开放格式导出均不含 PDF 附件原件、主密钥与凭据，不替代「停机完整灾备」。
               </p>
             </div>
 
             <div className={styles.card}>
-              <h2>本地资料导入</h2>
+              <h2>个人资料导入</h2>
               <div className={styles.actions}>
                 <Link to="/resources" className={styles.linkBtn}>
-                  打开个人资料库导入文本 / PDF / 网页 →
+                  打开个人资料导入文本 / PDF / 网页 →
                 </Link>
                 {isDesktop && (
                   <Button variant="ghost" onClick={() => void handlePickDesktopPdf()}>
@@ -1433,33 +1433,33 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           <section className={styles.section}>
             <h1>关于拾念 SHINIAN</h1>
             <div className={styles.card}>
-              <p className={styles.philosophy}>
-                「拾念不是管理人生的软件，而是帮助用户理解自己人生的软件。」
-              </p>
-              <p className={styles.lead}>
-                让想法自由生长，让行动自然发生，让成长有迹可循。
-              </p>
+              <p className={styles.philosophy}>「拾念不是管理人生的软件，而是帮助用户理解自己人生的软件。」</p>
+              <p className={styles.lead}>让想法自由生长，让行动自然发生，让成长有迹可循。</p>
+              <p className={styles.aboutDesc}>拾念是一款 <strong>Local-first 开源 AI 个人成长软件</strong>：数据优先存于本机，围绕「念头 → 实践 → 经验 → 成长日记 → 伙伴复盘」建立闭环，支持全文检索、知识星图、受控 Personal Agent（MCP）与自托管多端同步。</p>
+              <div className={styles.aboutFlow}>{['念头捕捉', '小步实践', '经验沉淀', '成长日记', '伙伴复盘'].map((s, i) => <span key={s} className={styles.aboutFlowItem}>{i > 0 && <span className={styles.aboutFlowArrow}>→</span>}<span className={styles.aboutFlowChip}>{s}</span></span>)}</div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.rowBetween}><h2>开源仓库与作品</h2><Pill kind="done">MIT 开源</Pill></div>
               <dl className={styles.kv}>
-                <dt>运行模式</dt>
-                <dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 兼容模式'}</dd>
-                {appMeta && (
-                  <>
-                    <dt>应用版本</dt>
-                    <dd className={styles.mono}>{appMeta.appVersion}</dd>
-                    <dt>Electron</dt>
-                    <dd className={styles.mono}>{appMeta.electronVersion}</dd>
-                    <dt>系统平台</dt>
-                    <dd className={styles.mono}>{appMeta.platform}</dd>
-                    <dt>离线门禁</dt>
-                    <dd>{appMeta.offlineOnly ? '已强制离线（offlineOnly）' : '未强制离线'}</dd>
-                  </>
-                )}
+                <dt>代码仓库</dt><dd><a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian" target="_blank" rel="noreferrer">github.com/Sansi-34/shinian ↗</a></dd>
+                <dt>开源协议</dt><dd>MIT License（支持自托管与二次开发）</dd>
+                <dt>反馈与动态</dt><dd><a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/issues" target="_blank" rel="noreferrer">GitHub Issues ↗</a>{' · '}<a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/releases" target="_blank" rel="noreferrer">Releases ↗</a></dd>
               </dl>
-              <div className={styles.actions}>
-                <Link to="/settings/legacy" className={styles.linkBtn}>
-                  打开经典全量 AI 设置视图（兼容保留） →
-                </Link>
+            </div>
+            <div className={styles.card} data-testid="about-beta-group-card">
+              <div className={styles.rowBetween}><h2>内测反馈群</h2><Pill kind="partial">筹备中</Pill></div>
+              <div className={styles.aboutBetaBox}>
+                <span className={styles.aboutBetaBadge}>内测交流</span>
+                <p className={styles.aboutDesc}>内测反馈群正在筹备开放，后续将在此处提供群二维码与邀请入口，欢迎先通过 <a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/issues" target="_blank" rel="noreferrer">GitHub Issues ↗</a> 提交建议或反馈问题。</p>
               </div>
+            </div>
+            <div className={styles.card}>
+              <h2>运行环境</h2>
+              <dl className={styles.kv}>
+                <dt>运行模式</dt><dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 本地免密模式'}</dd>
+                {appMeta && (<><dt>应用版本</dt><dd className={styles.mono}>{appMeta.appVersion}</dd><dt>Electron</dt><dd className={styles.mono}>{appMeta.electronVersion}</dd><dt>系统平台</dt><dd className={styles.mono}>{appMeta.platform}</dd><dt>离线门禁</dt><dd>{appMeta.offlineOnly ? '已强制离线（offlineOnly）' : '未强制离线'}</dd></>)}
+              </dl>
+              <div className={styles.actions}><Link to="/settings/legacy" className={styles.linkBtn}>打开经典全量 AI 设置视图（兼容保留） →</Link></div>
             </div>
           </section>
         )}

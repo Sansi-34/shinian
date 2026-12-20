@@ -584,17 +584,17 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
         }
         if (key === '3') {
           e.preventDefault();
-          navigate('/topics');
+          navigate('/schedule');
           return;
         }
         if (key === '4') {
           e.preventDefault();
-          navigate('/graph');
+          navigate('/diary');
           return;
         }
         if (key === '5') {
           e.preventDefault();
-          navigate('/diary');
+          navigate('/graph');
           return;
         }
         if (e.key === ',') {

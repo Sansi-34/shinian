@@ -288,6 +288,7 @@
   .link:hover:not(:disabled) {
     background: var(--hover);
     color: var(--ink);
+    text-decoration: none;
   }
   .link:hover:not(:disabled) .iconBox {
     color: var(--ink);
@@ -297,6 +298,13 @@
 .link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
+  text-decoration: none;
+}
+
+.active,
+.active:hover,
+.link span {
+  text-decoration: none;
 }
 
 .active {
@@ -459,9 +467,15 @@
   transition: background 130ms ease, color 130ms ease;
 }
 
-.bottomSettingsLink:hover {
+.bottomSettingsLink:hover,
+.bottomSettingsLink:focus-visible {
   background: var(--hover);
   color: var(--ink);
+  text-decoration: none;
+}
+
+.bottomSettingsLink span {
+  text-decoration: none;
 }
 
 .bottomSettingsActive {

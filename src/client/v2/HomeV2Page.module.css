@@ -97,29 +97,245 @@
   }
 }
 
-/* 居中欢迎初始态：macOS Tahoe 呼吸感留白工作台 */
+/* 固定锚点 + 宽屏呼吸感 Bento 今日工作台 */
 .welcomeWrap {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   justify-content: flex-start;
   width: 100%;
-  max-width: 740px;
+  max-width: 1040px;
   margin: 0 auto;
-  padding: 24px 24px 72px;
-  gap: 22px;
+  padding: 28px 28px 56px;
+  gap: 20px;
   box-sizing: border-box;
   transition: max-width 180ms var(--ease-out);
   animation: homeFadeUp 260ms var(--ease-spring);
+}
+
+.welcomeHero {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
 }
 
 .welcomeCenterBlock {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 6px;
+}
+
+.deskStatsRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.deskStatCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 0.5px solid var(--line);
+  background: var(--mac-card-bg, var(--raise));
+  box-shadow: var(--shadow-card);
+  text-decoration: none !important;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.deskStatCard:hover {
+  border-color: var(--line-2, var(--line-strong));
+  transform: translateY(-1px);
+  text-decoration: none !important;
+}
+
+.deskStatLabel {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.deskStatValue {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.deskStatHint {
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.deskGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.deskCol {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.deskCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 0.5px solid var(--line);
+  background: var(--mac-card-bg, var(--raise));
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+.deskCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin-top: 12px;
+}
+
+.deskCardHead h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.deskMore {
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none !important;
+  white-space: nowrap;
+}
+
+.deskMore:hover {
+  text-decoration: underline !important;
+}
+
+.deskList {
+  display: flex;
+  flex-direction: column;
+}
+
+.deskRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 8px;
+  margin: 0 -8px;
+  border-radius: 9px;
+  border-top: 0.5px solid var(--line);
+  color: var(--ink);
+  text-decoration: none !important;
+  transition: background 120ms ease;
+}
+
+.deskRow:first-child {
+  border-top: 0;
+}
+
+.deskRow:hover {
+  background: var(--hover);
+  text-decoration: none !important;
+}
+
+.deskRowTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.deskRowMeta {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.deskBadge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 0.5px solid var(--line);
+  background: var(--sunk);
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.deskEmpty {
+  margin: 0;
+  padding: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.deskQuickGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.deskQuickBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--line);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none !important;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.deskQuickBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: var(--line-2, var(--line-strong));
+  text-decoration: none !important;
+}
+
+.deskCol .macTodayTitle,
+.deskCol .macTodayProgress {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.deskCol .macTodayHint {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .deskStatsRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .deskGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .welcomeTitle {
@@ -1937,13 +2153,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8.5px 8px;
+  gap: 8px;
+  padding: 5px 8px;
   margin: 0 -8px;
   border-radius: 9px;
   border-bottom: 0.5px solid var(--line);
-  cursor: pointer;
-  user-select: none;
   transition: background 130ms ease;
 }
 
@@ -1953,6 +2167,133 @@
 
 .macTodoRow:hover {
   background: var(--hover);
+}
+
+.macTodoCheckBtn {
+  width: 26px;
+  height: 26px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.macTodoCheckBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.macTodoCheckBtn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.macTodoTitleLink {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 3.5px 0;
+  color: inherit;
+  text-decoration: none !important;
+  cursor: pointer;
+}
+
+.macTodoTitleLink:hover .macTodoText {
+  color: var(--accent);
+}
+
+.macTodoCheckBtn:hover .macTodoCheck {
+  border-color: var(--ink);
+}
+
+.macTodoRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.macTodoDetailHint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  text-decoration: none !important;
+  white-space: nowrap;
+  transition: color 130ms ease;
+}
+
+.macTodoRow:hover .macTodoDetailHint {
+  color: var(--ink-2, var(--ink));
+}
+
+.macTodoDetailHint:hover {
+  color: var(--accent) !important;
+  text-decoration: underline !important;
+}
+
+.macTodoDoneToast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 7px 10px 7px 12px;
+  border-radius: 9px;
+  border: 0.5px solid var(--line);
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.macTodoDoneToastText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macTodoDoneToastLink {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none !important;
+  white-space: nowrap;
+}
+
+.macTodoDoneToastLink:hover {
+  text-decoration: underline !important;
+}
+
+.macTodoDoneToastClose {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.macTodoDoneToastClose:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.aiHintInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .macTodoLeft {
@@ -2183,5 +2524,62 @@
 
 .mentionChipRemove:hover {
   color: var(--ink);
+}
+
+/* 窄屏顶栏（<= 600px，覆盖 390×844）：隐藏次要日期副文案并收紧间距，避免与居中切换胶囊重叠 */
+@media (max-width: 600px) {
+  .canvasTopBar {
+    height: 48px;
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .canvasTitleGroup {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 0;
+  }
+
+  .canvasTitle {
+    font-size: 14px;
+  }
+
+  .canvasDatePill {
+    display: none;
+  }
+
+  .macSegmented {
+    flex: none;
+  }
+
+  .macSegItem {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .canvasActions {
+    flex: 0 0 auto;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .canvasGhostBtn {
+    padding: 0 7px;
+    font-size: 11px;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .canvasActions {
+    flex: 0 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .canvasActions::-webkit-scrollbar {
+    display: none;
+  }
 }
 

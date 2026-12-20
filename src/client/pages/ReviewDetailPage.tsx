@@ -61,7 +61,7 @@ export default function ReviewDetailPage() {
       .then((actions) => setNextActions(actions.actions ?? []))
       .catch((e) => {
         // 读取失败要和「确实没有创建过」区分开，否则会误报成 0 条。
-        setNextActionsError(errorMessage(e, '无法读取已创建的下一步行动'));
+        setNextActionsError(errorMessage(e, '无法读取已创建的行动'));
         setNextActions([]);
       });
   }
@@ -120,7 +120,7 @@ export default function ReviewDetailPage() {
     return (
       <div className="page review-detail">
         <div className="crumb">
-          <Link to="/review">← 返回阶段回顾</Link>
+          <Link to="/diary?view=review">← 返回阶段回顾</Link>
         </div>
         <h1 className="page-title">回顾详情</h1>
         <div className="empty-state" role="alert">
@@ -143,7 +143,7 @@ export default function ReviewDetailPage() {
   return (
     <div className="page review-detail">
       <div className="crumb">
-        <Link to="/review">← 返回阶段回顾</Link>
+        <Link to="/diary?view=review">← 返回阶段回顾</Link>
       </div>
 
       <header className="review-detail-head">
@@ -236,9 +236,9 @@ export default function ReviewDetailPage() {
       )}
 
       {review.savedAt != null && (
-        <section className="section review-next-actions" aria-label="已创建的下一步行动">
+        <section className="section review-next-actions" aria-label="已创建的行动">
           <div className="section-head">
-            <h3>下一步行动</h3>
+            <h3>行动</h3>
             <span className="hint">
               {nextActionsError
                 ? '读取失败'
@@ -249,7 +249,7 @@ export default function ReviewDetailPage() {
           </div>
           {nextActions === null ? (
             <p className="muted loading-line" role="status">
-              <span className="spinner" aria-hidden="true" /> 正在读取已创建的下一步…
+              <span className="spinner" aria-hidden="true" /> 正在读取已创建的行动…
             </p>
           ) : nextActionsError ? (
             <div role="alert">
@@ -265,7 +265,7 @@ export default function ReviewDetailPage() {
           ) : nextActions.length === 0 ? (
             <>
               <p className="hint">
-                还没有从这条回顾创建下一步。可以从上方的「下次可参考」经验开始；创建后会列在这里。
+                还没有从这条回顾创建行动。可以从上方的「下次可参考」经验开始；创建后会列在这里。
               </p>
               {review.content && (
                 <div className="row-actions">
@@ -355,7 +355,7 @@ export default function ReviewDetailPage() {
                         </p>
                       )}
                       {source.type === 'reference' && source.relatedAttemptId && (
-                        <p className="hint">被引用尝试：{source.relatedAttemptId}</p>
+                        <p className="hint">被引用行动：{source.relatedAttemptId}</p>
                       )}
                     </>
                   )}
@@ -391,7 +391,7 @@ export default function ReviewDetailPage() {
                       )}
                       {(source.openAttemptId || source.attemptId) && (
                         <Link to={`/attempt/${source.openAttemptId || source.attemptId}`}>
-                          打开尝试 →
+                          打开行动 →
                         </Link>
                       )}
                     </div>
@@ -417,7 +417,7 @@ export default function ReviewDetailPage() {
         {review.savedAt != null && (
           <span className="badge">已保存</span>
         )}
-        <Link className="btn" to="/review">
+        <Link className="btn" to="/diary?view=review">
           返回阶段回顾
         </Link>
       </div>

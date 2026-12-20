@@ -61,19 +61,36 @@
 
 .fieldGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  align-items: end;
+}
+
+@media (max-width: 720px) {
+  .fieldGrid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .field {
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
 }
 
 .field label {
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-muted, #6b7280);
+}
+
+.fieldHint {
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--ink-muted, #6b7280);
 }
 
@@ -243,6 +260,36 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   color: var(--ink-muted, #6b7280);
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 3px;
+}
+
+.metaChunk {
+  white-space: nowrap;
+}
+
+.card .warnBtn {
+  color: var(--st-partial, #d97706);
+  border-color: color-mix(in srgb, var(--st-partial, #d97706) 42%, transparent);
+  background: transparent;
+}
+
+.card .warnBtn:hover:not(:disabled) {
+  color: var(--st-partial, #d97706);
+  border-color: var(--st-partial, #d97706);
+  background: var(--st-partial-bg, rgba(217, 119, 6, 0.1));
+}
+
+.card .warnBtn:disabled {
+  color: var(--ink-3);
+  border-color: var(--line);
+  background: var(--sunk);
 }
 
 .tabs {

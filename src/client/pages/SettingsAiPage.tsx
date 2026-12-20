@@ -378,7 +378,7 @@ export default function SettingsAiPage() {
   if (!settings) {
     return (
       <div className="page settings-page">
-        <div className="crumb"><Link to="/">← 返回列表</Link></div>
+        <div className="crumb"><Link to="/settings">← 返回设置</Link></div>
         <h1 className="page-title">AI 模型</h1>
         <p className="error-msg" role="alert">{loadError || '无法读取 AI 设置'}</p>
         <button className="btn" onClick={load}>重试</button>
@@ -388,7 +388,7 @@ export default function SettingsAiPage() {
 
   return (
     <div className="page settings-page">
-      <div className="crumb"><Link to="/">← 返回列表</Link></div>
+      <div className="crumb"><Link to="/settings">← 返回设置</Link></div>
 
       <div className="settings-head">
         <div>
@@ -878,7 +878,7 @@ export default function SettingsAiPage() {
           {memorySettingMeta.confirmationState === 'pending_confirm'
             ? '正在等待服务端确认此次授权变更…'
             : memorySettingMeta.confirmationState === 'confirmed'
-              ? `服务端已确认：当前${longTermMemoryEnabled ? '允许使用长期记忆' : '已关闭长期记忆'}${
+              ? `服务端已确认：当前${longTermMemoryEnabled ? '允许使用个人记忆' : '已关闭个人记忆'}${
                   memorySettingMeta.lastConfirmedAt
                     ? `（确认于 ${formatTime(memorySettingMeta.lastConfirmedAt)}）`
                     : ''
@@ -886,8 +886,8 @@ export default function SettingsAiPage() {
               : memorySettingMeta.confirmationState === 'failed'
                 ? '上次切换未获服务端确认，界面已保持服务端原授权状态，请重试。'
                 : memorySettingMeta.confirmationState === 'unverified'
-                  ? memorySettingMeta.syncError || '暂无法连接本地后端核实长期记忆设置。'
-                  : '正在同步服务端长期记忆设置…'}
+                  ? memorySettingMeta.syncError || '暂无法连接本地后端核实个人记忆设置。'
+                  : '正在同步服务端个人记忆设置…'}
           {(memorySettingMeta.confirmationState === 'failed' ||
             memorySettingMeta.confirmationState === 'unverified') && (
             <>
@@ -910,17 +910,17 @@ export default function SettingsAiPage() {
         <p className="hint" data-testid="settings-context-boundaries">
           <strong>明确区分 5 类信息范围与服务端授权边界：</strong>
           <br />
-          1. <strong>长期记忆</strong>：已确认的个人记忆（<code>memory:*</code>）及当前主题下的「已确认决定」。有效授权 = <strong>账户级全局总闸门 ∧ 单次请求开关 ∧ 场景策略</strong>。全局关闭或单轮携带 <code>useMemory: false</code> 时，服务端出站门禁强制拦截所有长期记忆（含主题已确认决定、记忆派生历史回传、工具检索与个性化研究），单次请求或研究模式无法扩大授权。
+          1. <strong>个人记忆</strong>：已确认的个人记忆（<code>memory:*</code>）及当前主题下的「已确认决定」。有效授权 = <strong>账户级全局总闸门 ∧ 单次请求开关 ∧ 场景策略</strong>。全局关闭或单轮携带 <code>useMemory: false</code> 时，服务端出站门禁强制拦截所有个人记忆（含主题已确认决定、记忆派生历史回传、工具检索与个性化研究），单次请求或研究模式无法扩大授权。
           <br />
           2. <strong>当前会话上下文</strong>：当前输入及正在进行的对话轮次；历史消息回传附带服务端签发的 HMAC 来源令牌，关闭记忆时含记忆派生或缺少可信令牌的历史由服务端自动扣留（界面历史保持完整显示）。
           <br />
-          3. <strong>当前主题信息</strong>：普通聊天模式带主题仅读取主题基本信息；显式进入上下文讨论或规划时才读取计划进度、近期实践与未解问题等最新业务状态（关闭长期记忆时不含已确认决定）。
+          3. <strong>当前主题信息</strong>：普通聊天模式带主题仅读取主题基本信息；显式进入上下文讨论或规划时才读取计划进度、近期行动与未解问题等最新业务状态（关闭个人记忆时不含已确认决定）。
           <br />
-          4. <strong>历史记录检索</strong>：按当前对话意图与场景检索的念头、实践、经验、计划原文与知识关联，独立于长期记忆开关；如需完全不调用外部 AI，请使用首页「直记念头（免 AI）」；如需只基于手动点选条目提问，请使用「手动勾选依据问记录」。
+          4. <strong>历史记录检索</strong>：按当前对话意图与场景检索的念头、行动、经验、计划原文与知识关联，独立于个人记忆开关；如需完全不调用外部 AI，请使用首页「直记念头（免 AI）」；如需只基于手动点选条目提问，请使用「手动勾选依据问记录」。
           <br />
           5. <strong>用户主动选中的资料</strong>：你在对话或资料页显式点选的 PDF、网页或记录，仅在你主动选择时附带。
           <br />
-          <strong>服务端持久化说明</strong>：账户级全局长期记忆开关持久化于服务端数据库（<code>GET/PUT /api/settings/memory</code>，跨浏览器一致生效），不再依赖单浏览器本地偏好；单条记忆的「确认 / 停用 / 恢复 / 删除」同样直接持久化于服务端数据库。
+          <strong>服务端持久化说明</strong>：账户级全局个人记忆开关持久化于服务端数据库（<code>GET/PUT /api/settings/memory</code>，跨浏览器一致生效），不再依赖单浏览器本地偏好；单条记忆的「确认 / 停用 / 恢复 / 删除」同样直接持久化于服务端数据库。
         </p>
       </section>
 

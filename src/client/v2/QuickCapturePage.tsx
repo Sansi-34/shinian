@@ -4,7 +4,7 @@
 // - 识别到 http(s):// 网址时支持一键存为「外部资料」或「记成念头」；
 // - 保存成功后通过同源 BroadcastChannel('shinian:data-sync') 通知主窗口即时刷新。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import api from '../api';
 import { newOperationId, type Topic } from '../types';
 import { isDesktopRuntime } from '../desktop/bridge';
@@ -164,15 +164,26 @@ export default function QuickCapturePage() {
           <span className={styles.brandTitle}>拾念 · 速记浮窗</span>
           <span className={styles.shortcutHint}>Alt+Shift+N / Ctrl+Shift+Space</span>
         </div>
-        <button
-          type="button"
-          className={styles.closeBtn}
-          onClick={dismissWindow}
-          title="隐藏浮窗（Esc）"
-          aria-label="关闭速记浮窗"
-        >
-          Esc ×
-        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <Link
+            to="/"
+            className={styles.closeBtn}
+            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+            title="返回今天主页"
+            data-testid="quick-capture-back-home"
+          >
+            ← 返回今天
+          </Link>
+          <button
+            type="button"
+            className={styles.closeBtn}
+            onClick={dismissWindow}
+            title="隐藏浮窗（Esc）"
+            aria-label="关闭速记浮窗"
+          >
+            Esc ×
+          </button>
+        </div>
       </header>
 
       <div className={styles.body}>

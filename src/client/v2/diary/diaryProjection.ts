@@ -42,8 +42,8 @@ export const DIMENSION_LABEL: Record<GrowthDimension, string> = {
 
 export const ENTITY_KIND_LABEL: Record<GrowthEntityKind, string> = {
   capture: '念头',
-  attempt: '实践与结果',
-  experience: '经验沉淀',
+  attempt: '行动与结果',
+  experience: '经验',
   resource: '学习资料',
   memory: '个人记忆',
   plan: '规划决策',
@@ -58,7 +58,7 @@ export const MEMORY_KIND_LABEL: Record<string, string> = {
   goal: '目标',
   decision: '决策',
   progress: '进展',
-  experience: '经验',
+  experience: '经验偏好',
   conclusion: '结论',
   knowledge: '知识理解',
   contextual_fact: '阶段事实',
@@ -648,9 +648,9 @@ export function buildCognitiveEvolutions(
         ? earlierAdoption.adoptedUnderstanding
         : detail.needsRevision
           ? detail.understanding
-          : `早期版本（v1 → 当前 v${detail.revision}），已历经 ${detail.revision - 1} 次修订，当前系统仅保留最新正文与后续实践快照。`,
+          : `早期版本（v1 → 当前 v${detail.revision}），已历经 ${detail.revision - 1} 次修订，当前系统仅保留最新正文与后续行动快照。`,
       previousLabel: hasSnapshotDiff
-        ? `实践采纳时版本（v${earlierAdoption.adoptedVersion}）`
+        ? `行动采纳时版本（v${earlierAdoption.adoptedVersion}）`
         : detail.needsRevision
           ? `当前待核对理解（v${detail.revision}）`
           : '早期理解版本',

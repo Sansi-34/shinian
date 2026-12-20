@@ -815,6 +815,25 @@ a.v2-groupItem:hover {
   color: var(--cta-ink);
   border-color: transparent;
 }
+.v2-root .modal-backdrop .modal,
+.v2-root .topic-export-panel {
+  --paper: var(--raise-2);
+  --paper-2: var(--raise);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-2);
+  --text-helper: var(--ink-3);
+  overscroll-behavior: contain;
+}
+.v2-root .experience-editor .experience-user-note,
+.v2-root .experience-editor .experience-model-note {
+  color: var(--ink-2);
+  background: var(--bg);
+}
+.v2-root .modal-backdrop .experience-editor {
+  padding-bottom: 0;
+  scroll-padding-bottom: 84px;
+}
+.v2-root .modal-backdrop .modal .modal-actions,
 .v2-root .modal-backdrop .modal .form-actions,
 .v2-root .modal-backdrop .modal .row-actions,
 .v2-root .topic-export-footer {
@@ -823,7 +842,7 @@ a.v2-groupItem:hover {
   z-index: 2;
   background: var(--raise-2);
   padding-top: 10px;
-  padding-bottom: max(4px, env(safe-area-inset-bottom));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
 }
 @media (max-width: 900px) {

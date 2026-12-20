@@ -263,12 +263,12 @@ export default function ToolsMcpSettingsSection() {
                 ? '部署允许执行（仍需本轮授权）'
                 : '当前禁止执行（仅开执行闸门，写操作闸门关闭）'}
           </span>
-          <span className="muted" style={{ fontSize: 11.5 }} data-testid="settings-mcp-gates-detail">
+          <span className="muted" style={{ fontSize: 11.5, color: 'var(--ink-2)' }} data-testid="settings-mcp-gates-detail">
             执行总闸门：{mcpExecutionEnabled ? '开启' : '关闭'} · 写操作闸门：
             {mcpWriteExecutionEnabled ? '开启' : '关闭'}
           </span>
         </div>
-        <span className="muted">
+        <span style={{ color: 'var(--ink-2)' }}>
           {!mcpExecutionEnabled
             ? '服务端默认关闭第三方 MCP 工具执行（SHINIAN_ALLOW_MCP_EXECUTION 与 SHINIAN_ALLOW_MCP_WRITE_EXECUTION 均未开启）。你仍可配置、测试连接并发现工具，但所有外部调用均会被执行器拒绝；「已连接 / 已发现工具」绝不代表「允许执行」。'
             : !mcpWriteExecutionEnabled
@@ -300,9 +300,21 @@ export default function ToolsMcpSettingsSection() {
       </label>
 
       {!mcpAllowLocal && (
-        <p className="hint">
+        <p className="hint" style={{ marginTop: 6, lineHeight: 1.6 }}>
           网络边界：当前服务端默认拦截本机/内网 MCP 地址；如需连接本地 MCP 服务，请在启动环境变量中显式设置{' '}
-          <code>SHINIAN_MCP_ALLOW_LOCAL=1</code>。
+          <code
+            style={{
+              whiteSpace: 'nowrap',
+              padding: '1px 6px',
+              borderRadius: 4,
+              border: '1px solid var(--line)',
+              background: 'var(--sunk)',
+              color: 'var(--ink)',
+            }}
+          >
+            SHINIAN_MCP_ALLOW_LOCAL=1
+          </code>
+          。
         </p>
       )}
 

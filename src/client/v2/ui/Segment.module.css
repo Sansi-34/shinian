@@ -1,6 +1,8 @@
 .seg {
   position: relative;
   display: inline-flex;
+  width: fit-content;
+  align-self: flex-start;
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;

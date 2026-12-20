@@ -1,5 +1,5 @@
 // 拾念 V2 · 念头工作台与 SQLite FTS5 本地全文检索（第二个入口：三个横线图标）
-// 无搜索词时展示记录工作台（快速记录框 + 现在要做 + 最近记录 + 快捷入口 + 右侧关系概览）；
+// 无搜索词时展示记录工作台（快速记录框 + 待办行动 + 最近记录 + 快捷入口 + 右侧关系概览）；
 // 输入关键词后走本地 SQLite FTS5（CJK 混合分词 + BM25 相关性排序），跨 8 类资产返回多词高亮命中。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -42,6 +42,7 @@ import { withReturnTo } from './ui/ReturnBar';
 import { useDesktop } from './desktop/DesktopContext';
 import { clearDraft, readDraft, useUnsavedWarning, writeDraft } from './desktop/draftStore';
 import './shared.css';
+import styles from './SearchV2Page.module.css';
 
 type Filter =
   | 'all'
@@ -72,8 +73,8 @@ function attemptStatus(a: RecentAttempt): { kind: StatusKind; label: string } {
     return { kind: 'partial', label: '结果待判断' };
   }
   if (a.state === 'in_progress') return { kind: 'active', label: '进行中' };
-  if (a.state === 'cancelled') return { kind: 'idle', label: '已取消' };
-  return { kind: 'idle', label: '未开始' };
+  if (a.state === 'cancelled') return { kind: 'idle', label: '已放弃' };
+  return { kind: 'idle', label: '待办' };
 }
 
 function searchAttemptState(a: SearchAttemptHit): { kind: StatusKind; label: string } {
@@ -83,8 +84,8 @@ function searchAttemptState(a: SearchAttemptHit): { kind: StatusKind; label: str
     return { kind: 'partial', label: '结果待判断' };
   }
   if (a.state === 'in_progress') return { kind: 'active', label: STATE_LABEL.in_progress ?? '进行中' };
-  if (a.state === 'cancelled') return { kind: 'idle', label: '已取消' };
-  return { kind: 'idle', label: STATE_LABEL.todo ?? '未开始' };
+  if (a.state === 'cancelled') return { kind: 'idle', label: STATE_LABEL.cancelled ?? '已放弃' };
+  return { kind: 'idle', label: STATE_LABEL.todo ?? '待办' };
 }
 
 /** 多词安全高亮（无正则注入，支持空白分隔的多词全部命中并合并重叠区间）。 */
@@ -133,6 +134,33 @@ function markTerms(text: string, terms: readonly string[]): ReactNode {
   return <>{out}</>;
 }
 
+const newOpId = () => 'v2-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+
+function captureLine(rawText: string, maxLen: number): string {
+  const firstLine = (rawText.split(/\r?\n/).find((line) => line.trim().length > 0) ?? rawText).trim();
+  if (!firstLine) return '念头';
+  return firstLine.length > maxLen ? `${firstLine.slice(0, maxLen)}…` : firstLine;
+}
+
+function notifyDataSync() {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('shinian:data-sync');
+    ch.postMessage({ type: 'updated', at: Date.now() });
+    ch.close();
+  } catch {
+    /* ignore */
+  }
+}
+
+type QuickReceipt = {
+  id: string;
+  text: string;
+  addedToday: boolean;
+  busy?: boolean;
+  error?: string | null;
+};
+
 export default function SearchV2Page() {
   const [timezone] = useDisplayTimezone();
   const [params] = useSearchParams();
@@ -178,6 +206,7 @@ export default function SearchV2Page() {
   const [draft, setDraft] = useState(() => readDraft<string>(vaultId, 'search-quick-capture')?.value ?? '');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [quickReceipt, setQuickReceipt] = useState<QuickReceipt | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -310,15 +339,41 @@ export default function SearchV2Page() {
     setSaving(true);
     setSaveError(null);
     try {
-      await api.createCapture(text);
+      const res = await api.createCapture(text);
       setDraft('');
       clearDraft(vaultId, 'search-quick-capture');
+      setQuickReceipt({ id: res.capture.id, text: res.capture.rawText, addedToday: false });
+      notifyDataSync();
       pushNotice('ok', '已记下这条念头。');
       await loadData(query);
     } catch (e) {
       setSaveError(errText(e, '保存失败，请重试。'));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleAddReceiptToday() {
+    if (!quickReceipt || quickReceipt.busy || quickReceipt.addedToday) return;
+    const target = quickReceipt;
+    setQuickReceipt((prev) => (prev && prev.id === target.id ? { ...prev, busy: true, error: null } : prev));
+    try {
+      await api.createPractice({
+        operationId: newOpId(),
+        captureId: target.id,
+        step: `[备选 · P1] ${captureLine(target.text, 36)}`,
+        state: 'todo',
+      });
+      setQuickReceipt((prev) =>
+        prev && prev.id === target.id ? { ...prev, addedToday: true, busy: false, error: null } : prev
+      );
+      notifyDataSync();
+      pushNotice('ok', '已加入今日待办（暂缓备选）。');
+      void loadData(query);
+    } catch (e) {
+      setQuickReceipt((prev) =>
+        prev && prev.id === target.id ? { ...prev, busy: false, error: errText(e, '加入今日失败，请重试。') } : prev
+      );
     }
   }
 
@@ -344,7 +399,7 @@ export default function SearchV2Page() {
         to: '/capture/' + c.id,
         title: c.rawText,
         sub: '念头' + (c.archivedAt ? ' · 已归档' : ''),
-        side: <Pill kind="idle">{c.archivedAt ? '已归档' : '想法'}</Pill>,
+        side: <Pill kind="idle">{c.archivedAt ? '已归档' : '念头'}</Pill>,
       });
     }
     for (const a of recentAttempts) {
@@ -355,7 +410,7 @@ export default function SearchV2Page() {
         at: a.observedAt ?? a.updatedAt,
         to: '/attempt/' + a.id,
         title: a.resultText,
-        sub: '尝试结果 · ' + a.captureText,
+        sub: '行动结果 · ' + a.captureText,
         side: <Pill kind={st.kind}>{st.label}</Pill>,
       });
     }
@@ -402,7 +457,7 @@ export default function SearchV2Page() {
 
   return (
     <V2Shell
-      leftTitle="记录"
+      leftTitle="念头"
       leftCount={allCaptures.length}
       mobileLeftLabel="全部念头"
       left={
@@ -417,7 +472,7 @@ export default function SearchV2Page() {
             <Link
               key={c.id}
               to={withReturnTo('/capture/' + c.id, currentLoc)}
-              className="v2-leftItem"
+              className={`v2-leftItem ${styles.leftItemCompact}`}
               style={{ '--i': Math.min(i, 12) } as React.CSSProperties}
             >
               <span className="v2-leftTitle">{c.rawText}</span>
@@ -446,27 +501,19 @@ export default function SearchV2Page() {
               {(
                 [
                   ['capture', '念头', counts.capture],
-                  ['attempt', '实践', counts.attempt],
+                  ['attempt', '行动', counts.attempt],
                   ['experience', '经验', counts.experience],
                   ['diary', '成长日记', counts.diary],
                   ['topic', '主题', counts.topic],
-                  ['resource', '本地资料', counts.resource],
-                  ['memory', '长期记忆', counts.memory],
-                  ['conversation', '伙伴对话', counts.conversation],
+                  ['resource', '个人资料', counts.resource],
+                  ['memory', '个人记忆', counts.memory],
+                  ['conversation', '对话', counts.conversation],
                 ] as Array<[Filter, string, number]>
               ).map(([key, label, count]) => (
                 <button
                   key={key}
                   type="button"
-                  className="v2-groupItem"
-                  style={{
-                    width: '100%',
-                    background: filter === key ? 'var(--bg-hover)' : 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    fontWeight: filter === key ? 600 : 400,
-                  }}
+                  className={`v2-groupItem ${styles.filterRowBtn} ${filter === key ? styles.filterRowBtnActive : ''}`}
                   onClick={() => setFilter(filter === key ? 'all' : key)}
                 >
                   {label}
@@ -506,7 +553,7 @@ export default function SearchV2Page() {
             </div>
             <div>
               <h3 className="v2-groupTitle">经验</h3>
-              {allExperiences.length === 0 && <p className="v2-groupNote">还没有沉淀的经验。从有结果的尝试里整理。</p>}
+              {allExperiences.length === 0 && <p className="v2-groupNote">还没有经验。在任意一条有结果的行动里一键整理。</p>}
               {allExperiences.slice(0, 3).map((e) => (
                 <Link key={e.id} to={'/experience/' + e.id} className="v2-groupItem">
                   {e.title}
@@ -535,7 +582,7 @@ export default function SearchV2Page() {
       }
     >
       {/* 保留原首页的快速记录框 */}
-      <div className="v2-compose">
+      <div className={`v2-compose ${styles.composeCompact}`}>
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -543,7 +590,7 @@ export default function SearchV2Page() {
             const composing = e.nativeEvent.isComposing || e.keyCode === 229;
             if (e.key === 'Enter' && !composing) void submitDraft();
           }}
-          placeholder="记一句：刚才试了什么，结果如何"
+          placeholder="随手记一条念头…（回车保存）"
           aria-label="记录一句"
           maxLength={4000}
         />
@@ -551,10 +598,46 @@ export default function SearchV2Page() {
           {saving ? '保存中…' : '记下'}
         </Button>
       </div>
+      {quickReceipt && (
+        <div className={styles.quickReceipt} role="status" data-testid="quick-capture-receipt">
+          <span className={styles.quickReceiptText}>
+            已记下念头：「{captureLine(quickReceipt.text, 22)}」
+          </span>
+          <div className={styles.quickReceiptActions}>
+            <Link to={withReturnTo('/capture/' + quickReceipt.id, currentLoc)} className={styles.quickReceiptLink}>
+              打开编辑 →
+            </Link>
+            {!quickReceipt.addedToday ? (
+              <button
+                type="button"
+                className="v2-miniBtn"
+                disabled={quickReceipt.busy}
+                onClick={() => void handleAddReceiptToday()}
+                data-testid="quick-receipt-add-today"
+              >
+                {quickReceipt.busy ? '加入中…' : '加入今日'}
+              </button>
+            ) : (
+              <Link to="/" className={styles.quickReceiptLink}>
+                已加入今日 →
+              </Link>
+            )}
+            <button
+              type="button"
+              className="v2-miniBtn"
+              onClick={() => setQuickReceipt(null)}
+              aria-label="关闭回执"
+            >
+              ×
+            </button>
+          </div>
+          {quickReceipt.error && <span className={styles.quickReceiptErr}>{quickReceipt.error}</span>}
+        </div>
+      )}
       {saveError && <p className="v2-state" style={{ color: 'var(--st-fail)' }}>{saveError}</p>}
 
       {/* 念头关键词检索条 */}
-      <div className="v2-toolbar">
+      <div className={`v2-toolbar ${styles.toolbarCompact}`}>
         <div className="v2-searchBox">
           <input
             ref={searchInputRef}
@@ -564,7 +647,7 @@ export default function SearchV2Page() {
               const composing = e.nativeEvent.isComposing || e.keyCode === 229;
               if (e.key === 'Enter' && !composing) submitSearch();
             }}
-            placeholder="全文检索：念头、实践、经验、日记、主题、资料、记忆或对话（支持多词空格组合）"
+            placeholder="全文检索：念头、行动、经验、日记、主题、资料、记忆或对话（支持多词空格组合）"
             aria-label="搜索"
           />
           {input && (
@@ -580,7 +663,7 @@ export default function SearchV2Page() {
               { value: 'all' as Filter, label: `分组 ${total}` },
               { value: 'ranked' as Filter, label: `相关度 ${unifiedHits.length}` },
               { value: 'capture' as Filter, label: `念头 ${counts.capture}` },
-              { value: 'attempt' as Filter, label: `实践 ${counts.attempt}` },
+              { value: 'attempt' as Filter, label: `行动 ${counts.attempt}` },
               { value: 'experience' as Filter, label: `经验 ${counts.experience}` },
               ...(counts.diary > 0 ? [{ value: 'diary' as Filter, label: `日记 ${counts.diary}` }] : []),
               ...(counts.topic > 0 ? [{ value: 'topic' as Filter, label: `主题 ${counts.topic}` }] : []),
@@ -596,15 +679,15 @@ export default function SearchV2Page() {
       </div>
 
       {!isSearching ? (
-        <>
-          <Module title="现在要做" count={todoAttempts.length + schedules.length} action={<Link to="/schedule">日程</Link>}>
+        <div className={styles.compactModules}>
+          <Module title="待办行动" count={todoAttempts.length + schedules.length} action={<Link to="/schedule">日程</Link>}>
             {loading && (
               <p className="v2-state">
                 <Spinner />
               </p>
             )}
             {!loading && todoAttempts.length === 0 && schedules.length === 0 && (
-              <p className="v2-state">没有进行中的尝试，也没有今天的安排。</p>
+              <p className="v2-state">没有进行中的行动，也没有今天的安排。</p>
             )}
             {todoAttempts.map((a, i) => {
               const st = attemptStatus(a);
@@ -633,7 +716,7 @@ export default function SearchV2Page() {
             ))}
           </Module>
 
-          <Module title="最近记录" count={recent.length} action={<Link to="/activity">动态</Link>}>
+          <Module title="最近记录" count={recent.length} action={<Link to="/activity">动态曲线</Link>}>
             {loading && (
               <p className="v2-state">
                 <Spinner />
@@ -648,7 +731,7 @@ export default function SearchV2Page() {
               </p>
             )}
             {!loading && !error && recent.length === 0 && (
-              <p className="v2-state">还没有内容。写下第一条念头，或记录一次尝试的结果。</p>
+              <p className="v2-state">还没有内容。写下第一条念头，或记录一次行动的结果。</p>
             )}
             {recent.map((item, i) => (
               <Row
@@ -663,7 +746,7 @@ export default function SearchV2Page() {
             ))}
           </Module>
 
-          <div className="v2-ghosts">
+          <div className={`v2-ghosts ${styles.ghostsCompact}`}>
             <GhostChip count={allExperiences.length} to="/experiences">
               我整理的经验
             </GhostChip>
@@ -674,9 +757,9 @@ export default function SearchV2Page() {
               今日日程
             </GhostChip>
           </div>
-        </>
+        </div>
       ) : (
-        <>
+        <div className={styles.compactModules}>
           {loading && (
             <p className="v2-state">
               <Spinner label="检索中" />
@@ -689,7 +772,7 @@ export default function SearchV2Page() {
             <StateView
               kind="empty"
               title={`没有命中「${query}」`}
-              description="本地 FTS5 全文检索未在念头、实践、经验、成长日记、主题、资料、记忆或对话中找到匹配项。可以换个关键词、减少组合词，或返回记录概览。"
+              description="本地 FTS5 全文检索未在念头、行动、经验、成长日记、主题、资料、记忆或对话中找到匹配项。可以换个关键词、减少组合词，或返回记录概览。"
               action={
                 <Button variant="ghost" size="sm" onClick={clearSearch}>
                   返回记录概览
@@ -732,7 +815,7 @@ export default function SearchV2Page() {
           )}
 
           {!isRankedView && showAttempt && attempts.length > 0 && (
-            <Module title="实践尝试" count={attempts.length}>
+            <Module title="行动" count={attempts.length}>
               {attempts.map((a, i) => {
                 const st = searchAttemptState(a);
                 return (
@@ -799,7 +882,7 @@ export default function SearchV2Page() {
           )}
 
           {!isRankedView && showResource && resourceHits.length > 0 && (
-            <Module title="本地资料" count={resourceHits.length}>
+            <Module title="个人资料" count={resourceHits.length}>
               {resourceHits.map((r, i) => (
                 <Row
                   key={r.id}
@@ -815,7 +898,7 @@ export default function SearchV2Page() {
           )}
 
           {!isRankedView && showMemory && memoryHits.length > 0 && (
-            <Module title="长期记忆" count={memoryHits.length}>
+            <Module title="个人记忆" count={memoryHits.length}>
               {memoryHits.map((m, i) => (
                 <Row
                   key={m.id}
@@ -831,7 +914,7 @@ export default function SearchV2Page() {
           )}
 
           {!isRankedView && showConversation && conversationHits.length > 0 && (
-            <Module title="AI 伙伴对话" count={conversationHits.length}>
+            <Module title="对话" count={conversationHits.length}>
               {conversationHits.map((cv, i) => (
                 <Row
                   key={cv.id}
@@ -845,7 +928,7 @@ export default function SearchV2Page() {
               ))}
             </Module>
           )}
-        </>
+        </div>
       )}
     </V2Shell>
   );

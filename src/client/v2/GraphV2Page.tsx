@@ -5,38 +5,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
 import { readTopicNav, safeTopicReturnTo, topicAwareHref } from '../components/topicNav';
-import type {
-  CaptureReferencesResponse,
-  GraphNodeType,
-  GraphResponse,
-  GraphSearchHit,
-  KnowledgeRelation,
-  Topic,
-} from '../types';
+import type { AiSettings, CaptureReferencesResponse, GraphNodeType, GraphResponse, GraphSearchHit, KnowledgeRelation, Topic } from '../types';
 import { useDesktop } from './desktop/DesktopContext';
-import {
-  buildGraphScopeKey,
-  readGraphUiState,
-  useGraphVisualPrefs,
-  writeGraphUiState,
-  type GraphLayoutMode,
-} from './desktop/graphPrefs';
+import { buildGraphScopeKey, readGraphUiState, useGraphVisualPrefs, writeGraphUiState, type GraphLayoutMode } from './desktop/graphPrefs';
 import GraphCanvas, { type GraphCanvasHandle } from './graph/GraphCanvas';
 import GraphFilterPanel from './graph/GraphFilterPanel';
 import GraphInspectorPanel from './graph/GraphInspectorPanel';
-import {
-  applyBrainFilters,
-  mergeGraphResponses,
-  mergeGraphWithRelations,
-  resolveTimeRangeMs,
-} from './graph/graphModel';
+import { applyBrainFilters, mergeGraphResponses, mergeGraphWithRelations, resolveTimeRangeMs } from './graph/graphModel';
 import { getBrainPalette, NODE_TYPE_LABEL } from './graph/palette';
-import type {
-  BrainEdge,
-  BrainNode,
-  RawRelationBuckets,
-  TimeRangeFilter,
-} from './graph/types';
+import type { BrainEdge, BrainNode, RawRelationBuckets, TimeRangeFilter } from './graph/types';
 import { useV2Theme } from './theme';
 import V2Shell from './V2Shell';
 import Button from './ui/Button';
@@ -46,28 +23,9 @@ import { describeReturnTarget } from './ui/ReturnBar';
 import './shared.css';
 import styles from './GraphV2Page.module.css';
 
-const BACKEND_SEARCH_TYPES = new Set<GraphNodeType>([
-  'capture',
-  'experience',
-  'attempt',
-  'research',
-  'review',
-  'schedule',
-]);
-
-const LAYOUT_LABEL: Record<GraphLayoutMode, string> = {
-  fcose: '有机星云',
-  cluster: '主题聚簇',
-  concentric: '同心脉络',
-  circle: '环形',
-};
-
-const EMPTY_BUCKETS: RawRelationBuckets = {
-  confirmed: [],
-  pending: [],
-  rejected: [],
-  nodes: [],
-};
+const BACKEND_SEARCH_TYPES = new Set<GraphNodeType>(['capture', 'experience', 'attempt', 'research', 'review', 'schedule']);
+const LAYOUT_LABEL: Record<GraphLayoutMode, string> = { fcose: '有机星云', cluster: '主题聚簇', concentric: '同心脉络', circle: '环形' };
+const EMPTY_BUCKETS: RawRelationBuckets = { confirmed: [], pending: [], rejected: [], nodes: [] };
 
 function friendlyRelationError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -141,16 +99,19 @@ export default function GraphV2Page() {
   const [topicRelationNodeIds, setTopicRelationNodeIds] = useState<Set<string> | null>(null);
   const [hiddenTypes, setHiddenTypes] = useState<Set<GraphNodeType>>(new Set());
   const [includeArchived, setIncludeArchived] = useState(
+    () => searchParams.get('archived') === '1' || searchParams.get('archived') === 'true' || graphPrefs.defaultIncludeArchived
+  );
+  const [timeFilter, setTimeFilter] = useState<TimeRangeFilter>({ preset: 'all', fromDate: '', toDate: '' });
+  const [isDesktop, setIsDesktop] = useState(() => typeof window === 'undefined' || window.innerWidth >= 901);
+  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(
     () =>
+      initialUi.showRejectedRelations ||
+      initialUi.hideOrphans ||
       searchParams.get('archived') === '1' ||
       searchParams.get('archived') === 'true' ||
       graphPrefs.defaultIncludeArchived
   );
-  const [timeFilter, setTimeFilter] = useState<TimeRangeFilter>({
-    preset: 'all',
-    fromDate: '',
-    toDate: '',
-  });
 
   // 搜索与选中态
   const [query, setQuery] = useState('');
@@ -164,6 +125,8 @@ export default function GraphV2Page() {
   // 关系操作反馈与视口保存时间
   const [relationBusyId, setRelationBusyId] = useState<string | null>(null);
   const [aiSuggestBusy, setAiSuggestBusy] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const aiReady = !desktop.workspace.offlineOnly && Boolean(aiSettings?.configured && aiSettings?.config?.enabled);
   const [relationNotice, setRelationNotice] = useState<{
     tone: 'ok' | 'warn' | 'error';
     text: string;
@@ -173,56 +136,22 @@ export default function GraphV2Page() {
 
   const timeRangeMs = useMemo(() => resolveTimeRangeMs(timeFilter), [timeFilter]);
 
-  // 持久化 UI 偏好包装器
-  const setLayout = useCallback(
-    (next: GraphLayoutMode) => {
-      setLayoutState(next);
-      writeGraphUiState({ layout: next }, vaultId);
-    },
-    [vaultId]
-  );
-  const setExploreDepth = useCallback(
-    (next: 1 | 2 | 3) => {
-      setExploreDepthState(next);
-      writeGraphUiState({ exploreDepth: next }, vaultId);
-    },
-    [vaultId]
-  );
-  const setHideOrphans = useCallback(
-    (next: boolean) => {
-      setHideOrphansState(next);
-      writeGraphUiState({ hideOrphans: next }, vaultId);
-    },
-    [vaultId]
-  );
-  const setShowPendingRelations = useCallback(
-    (next: boolean) => {
-      setShowPendingState(next);
-      writeGraphUiState({ showPendingRelations: next }, vaultId);
-    },
-    [vaultId]
-  );
-  const setShowRejectedRelations = useCallback(
-    (next: boolean) => {
-      setShowRejectedState(next);
-      writeGraphUiState({ showRejectedRelations: next }, vaultId);
-    },
-    [vaultId]
-  );
-  const setOnlyContradictions = useCallback(
-    (next: boolean) => {
-      setOnlyContradictionsState(next);
-      writeGraphUiState({ onlyContradictions: next }, vaultId);
-    },
-    [vaultId]
-  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 901px)');
+    const onChange = () => setIsDesktop(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
-  const pushRelationNotice = useCallback(
-    (tone: 'ok' | 'warn' | 'error', text: string) => {
-      setRelationNotice({ tone, text });
-    },
-    []
-  );
+  // 持久化 UI 偏好包装器
+  const setLayout = useCallback((next: GraphLayoutMode) => { setLayoutState(next); writeGraphUiState({ layout: next }, vaultId); }, [vaultId]);
+  const setExploreDepth = useCallback((next: 1 | 2 | 3) => { setExploreDepthState(next); writeGraphUiState({ exploreDepth: next }, vaultId); }, [vaultId]);
+  const setHideOrphans = useCallback((next: boolean) => { setHideOrphansState(next); writeGraphUiState({ hideOrphans: next }, vaultId); }, [vaultId]);
+  const setShowPendingRelations = useCallback((next: boolean) => { setShowPendingState(next); writeGraphUiState({ showPendingRelations: next }, vaultId); }, [vaultId]);
+  const setShowRejectedRelations = useCallback((next: boolean) => { setShowRejectedState(next); writeGraphUiState({ showRejectedRelations: next }, vaultId); }, [vaultId]);
+  const setOnlyContradictions = useCallback((next: boolean) => { setOnlyContradictionsState(next); writeGraphUiState({ onlyContradictions: next }, vaultId); }, [vaultId]);
+  const pushRelationNotice = useCallback((tone: 'ok' | 'warn' | 'error', text: string) => setRelationNotice({ tone, text }), []);
 
   // 加载真实主题列表
   useEffect(() => {
@@ -238,6 +167,15 @@ export default function GraphV2Page() {
     return () => {
       alive = false;
     };
+  }, [vaultId]);
+
+  useEffect(() => {
+    let alive = true;
+    setAiSettings(null);
+    void api.getAiSettings()
+      .then((res) => { if (alive) setAiSettings(res); })
+      .catch(() => { if (alive) setAiSettings(null); });
+    return () => { alive = false; };
   }, [vaultId]);
 
   // 加载所选主题的真实成员集合 + 后端视图主题关联节点集合
@@ -904,17 +842,7 @@ export default function GraphV2Page() {
   }, []);
 
   const soloType = useCallback((t: GraphNodeType) => {
-    const allTypes: GraphNodeType[] = [
-      'capture',
-      'experience',
-      'attempt',
-      'resource',
-      'research',
-      'review',
-      'schedule',
-      'topic',
-      'plan',
-    ];
+    const allTypes: GraphNodeType[] = ['capture', 'experience', 'attempt', 'resource', 'research', 'review', 'schedule', 'topic', 'plan'];
     setHiddenTypes(new Set(allTypes.filter((x) => x !== t)));
     setSelectedNodeId(null);
     setSelectedEdgeId(null);
@@ -935,11 +863,9 @@ export default function GraphV2Page() {
     if (selectedTopicId) updateTopicParam('');
   }, [selectedTopicId, setHideOrphans, setOnlyContradictions, updateTopicParam]);
 
-  const activeTopic = useMemo(
-    () => topicsList.find((t) => t.id === selectedTopicId) ?? null,
-    [selectedTopicId, topicsList]
-  );
-
+  const activeTopic = useMemo(() => topicsList.find((t) => t.id === selectedTopicId) ?? null, [selectedTopicId, topicsList]);
+  const advancedActiveCount = Number(showRejectedRelations) + Number(hideOrphans) + Number(includeArchived);
+  const showLeftSlot = !isDesktop || leftPanelOpen;
   const pal = getBrainPalette(theme);
   const hasRealData = brain.nodes.length > 0;
   const isEmptyAfterFilter = hasRealData && filteredView.nodes.length === 0;
@@ -951,66 +877,85 @@ export default function GraphV2Page() {
       mobileLeftLabel="筛选与搜索"
       mobileTopRight={<Button onClick={() => canvasRef.current?.fitAll()}>适应全景</Button>}
       left={
-        <GraphFilterPanel
-          theme={theme}
-          query={query}
-          searching={searching}
-          hits={hits}
-          onQueryChange={setQuery}
-          onRunSearch={() => void handleRunSearch()}
-          onClearSearch={handleClearSearch}
-          onPickSearchHit={handlePickSearchHit}
-          focusNodeId={focusNodeId}
-          focusDepth={focusDepth}
-          selectedNode={selectedNode}
-          exploreDepth={exploreDepth}
-          onExploreDepthChange={setExploreDepth}
-          onSwitchGlobal={() => {
-            if (selectedTopicId) updateTopicParam('');
-            if (focusNodeId) updateFocusParams(null);
-          }}
-          onSwitchLocal={() => {
-            if (selectedNode && !focusNodeId) {
-              updateFocusParams(selectedNode.id, 1);
-            } else if (!selectedTopicId && topicsList[0]) {
-              updateTopicParam(topicsList[0].id);
-            }
-          }}
-          topicsList={topicsList}
-          selectedTopicId={selectedTopicId}
-          onSelectTopic={updateTopicParam}
-          timeFilter={timeFilter}
-          onTimeFilterChange={setTimeFilter}
-          hiddenTypes={hiddenTypes}
-          typeCounts={filteredView.typeCounts}
-          onToggleType={toggleType}
-          onSoloType={soloType}
-          onResetTypes={() => {
-            setHiddenTypes(new Set());
-            setSelectedNodeId(null);
-          }}
-          includeArchived={includeArchived}
-          onIncludeArchivedChange={setIncludeArchived}
-          hideOrphans={hideOrphans}
-          onHideOrphansChange={setHideOrphans}
-          showPendingRelations={showPendingRelations}
-          onShowPendingChange={setShowPendingRelations}
-          pendingCount={brain.pendingRelations.length}
-          onlyContradictions={onlyContradictions}
-          onOnlyContradictionsChange={setOnlyContradictions}
-          contradictionCount={brain.contradictionEdges.length}
-          showRejectedRelations={showRejectedRelations}
-          onShowRejectedChange={setShowRejectedRelations}
-          rejectedCount={brain.rejectedRelations.length}
-          hasActiveFilters={hasActiveFilters}
-          onResetAllFilters={resetAllFilters}
-        />
+        showLeftSlot ? (
+          <div className={styles.filterPanelWrap} data-advanced-open={advancedFiltersOpen ? 'true' : 'false'}>
+            <div className={styles.filterPanelBar}>
+              <button
+                type="button"
+                className={`${styles.filterBarBtn} ${advancedFiltersOpen || advancedActiveCount > 0 ? styles.filterBarBtnActive : ''}`}
+                aria-expanded={advancedFiltersOpen}
+                onClick={() => setAdvancedFiltersOpen((v) => !v)}
+                data-testid="graph-advanced-filters-toggle"
+                title="展开或收起已拒绝关系、孤立节点与已归档筛选开关"
+              >
+                <span className={styles.filterBarCaret} aria-hidden="true">{advancedFiltersOpen ? '▾' : '▸'}</span>
+                <span>高级筛选</span>
+                {advancedActiveCount > 0 && <span className={styles.filterBarBadge}>{advancedActiveCount}</span>}
+              </button>
+              {isDesktop && (
+                <button
+                  type="button"
+                  className={styles.filterBarBtn}
+                  onClick={() => setLeftPanelOpen(false)}
+                  title="收起筛选栏，为星图画布留出更多空间"
+                >
+                  收起栏
+                </button>
+              )}
+            </div>
+            <GraphFilterPanel
+              theme={theme}
+              query={query}
+              searching={searching}
+              hits={hits}
+              onQueryChange={setQuery}
+              onRunSearch={() => void handleRunSearch()}
+              onClearSearch={handleClearSearch}
+              onPickSearchHit={handlePickSearchHit}
+              focusNodeId={focusNodeId}
+              focusDepth={focusDepth}
+              selectedNode={selectedNode}
+              exploreDepth={exploreDepth}
+              onExploreDepthChange={setExploreDepth}
+              onSwitchGlobal={() => { if (selectedTopicId) updateTopicParam(''); if (focusNodeId) updateFocusParams(null); }}
+              onSwitchLocal={() => {
+                if (selectedNode && !focusNodeId) updateFocusParams(selectedNode.id, 1);
+                else if (!selectedTopicId && topicsList[0]) updateTopicParam(topicsList[0].id);
+              }}
+              topicsList={topicsList}
+              selectedTopicId={selectedTopicId}
+              onSelectTopic={updateTopicParam}
+              timeFilter={timeFilter}
+              onTimeFilterChange={setTimeFilter}
+              hiddenTypes={hiddenTypes}
+              typeCounts={filteredView.typeCounts}
+              onToggleType={toggleType}
+              onSoloType={soloType}
+              onResetTypes={() => { setHiddenTypes(new Set()); setSelectedNodeId(null); }}
+              includeArchived={includeArchived}
+              onIncludeArchivedChange={setIncludeArchived}
+              hideOrphans={hideOrphans}
+              onHideOrphansChange={setHideOrphans}
+              showPendingRelations={showPendingRelations}
+              onShowPendingChange={setShowPendingRelations}
+              pendingCount={brain.pendingRelations.length}
+              onlyContradictions={onlyContradictions}
+              onOnlyContradictionsChange={setOnlyContradictions}
+              contradictionCount={brain.contradictionEdges.length}
+              showRejectedRelations={showRejectedRelations}
+              onShowRejectedChange={setShowRejectedRelations}
+              rejectedCount={brain.rejectedRelations.length}
+              hasActiveFilters={hasActiveFilters}
+              onResetAllFilters={resetAllFilters}
+            />
+          </div>
+        ) : undefined
       }
       rightTitle={
         selectedEdge
           ? '关系溯源'
           : selectedNode
-            ? NODE_TYPE_LABEL[selectedNode.type]
+            ? (selectedNode.type === 'attempt' ? '行动' : NODE_TYPE_LABEL[selectedNode.type])
             : '知识大脑概览'
       }
       right={
@@ -1066,6 +1011,7 @@ export default function GraphV2Page() {
           onCreateRelation={handleCreateRelation}
           onAskAiSuggestRelation={handleAskAiSuggestRelation}
           aiSuggestBusy={aiSuggestBusy}
+          aiReady={aiReady}
           showRejectedRelations={showRejectedRelations}
           onToggleShowRejected={setShowRejectedRelations}
         />
@@ -1175,7 +1121,7 @@ export default function GraphV2Page() {
             </div>
             <h2 className={styles.emptyTitle}>你的个人知识大脑还是一片安静的留白</h2>
             <p className={styles.emptyBody}>
-              拾念不会用虚假示例填充你的思维空间。当你写下第一条念头、实践、资料或经验，并建立真实关联后，细小的知识节点就会在这里自然生长与聚拢。
+              拾念不会用虚假示例填充你的思维空间。当你写下第一条念头、行动、资料或经验，并建立真实关联后，细小的知识节点就会在这里自然生长与聚拢。
             </p>
             <div className={styles.actionRow}>
               <Link to="/" className={styles.emptyPrimaryLink}>
@@ -1224,9 +1170,9 @@ export default function GraphV2Page() {
             onZoomChange={setZoomPct}
             rightPanelOpen={desktop.rightPanelOpen}
             onToggleRightPanel={desktop.toggleRightPanel}
-            inspectorTitle={
-              selectedEdge ? '关系溯源' : selectedNode ? '节点详情' : '大脑概览'
-            }
+            leftPanelOpen={leftPanelOpen}
+            onToggleLeftPanel={isDesktop ? () => setLeftPanelOpen((v) => !v) : undefined}
+            inspectorTitle={selectedEdge ? '关系溯源' : selectedNode ? '节点详情' : '大脑概览'}
           />
         )}
 
@@ -1239,7 +1185,7 @@ export default function GraphV2Page() {
                   className={styles.typeDot}
                   style={{ backgroundColor: pal.types[selectedNode.type] }}
                 />
-                {NODE_TYPE_LABEL[selectedNode.type]}
+                {selectedNode.type === 'attempt' ? '行动' : NODE_TYPE_LABEL[selectedNode.type]}
               </span>
               <span className={styles.mobileNodeTitle}>{selectedNode.label}</span>
               <button

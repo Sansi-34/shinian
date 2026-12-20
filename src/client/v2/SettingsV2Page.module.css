@@ -90,9 +90,12 @@
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.settingRow > div {
+.settingRow > div:first-child {
   flex: 1 1 220px;
   min-width: 0;
+}
+.settingRow > [role='group'] {
+  flex: 0 0 auto;
 }
 .settingRow:first-child {
   padding-top: 0;
@@ -767,6 +770,59 @@
   background: color-mix(in srgb, var(--accent) 14%, var(--bg));
   color: var(--ink);
   font-weight: 600;
+}
+
+.aboutDesc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+.aboutFlow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.aboutFlowItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aboutFlowArrow {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.aboutFlowChip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+  color: var(--ink);
+  font-size: 12px;
+}
+.aboutBetaBox {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-2, var(--line));
+  background: var(--sunk);
+}
+.aboutBetaBadge {
+  flex: 0 0 auto;
+  width: 68px;
+  height: 52px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2, var(--line));
+  background: var(--surface-2, var(--raise));
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 @media (max-width: 720px) {

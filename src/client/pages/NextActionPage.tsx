@@ -1,4 +1,4 @@
-// 拾念 SHINIAN · 下一步行动详情：来源、编辑、日程与进入尝试
+// 拾念 SHINIAN · 行动详情：来源、编辑、日程与进入行动
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
@@ -89,7 +89,7 @@ export default function NextActionPage() {
       setAction(loaded);
       setSchedules(sortSchedules(loaded.schedules));
     } catch (e) {
-      setError(apiErrorMessage(e, '无法读取这条下一步行动'));
+      setError(apiErrorMessage(e, '无法读取这条行动'));
     } finally {
       setLoading(false);
     }
@@ -191,7 +191,7 @@ export default function NextActionPage() {
     return (
       <div className="page next-action-page">
         <p className="muted loading-line" role="status">
-          <span className="spinner" aria-hidden="true" /> 正在读取下一步行动…
+          <span className="spinner" aria-hidden="true" /> 正在读取行动…
         </p>
       </div>
     );
@@ -203,9 +203,9 @@ export default function NextActionPage() {
         <div className="crumb">
           <Link to="/review">← 返回阶段回顾</Link>
         </div>
-        <h1 className="page-title">下一步行动</h1>
+        <h1 className="page-title">行动</h1>
         <div className="empty-state" role="alert">
-          {error || '这条下一步行动不存在或已被删除。'}
+          {error || '这条行动不存在或已被删除。'}
         </div>
         <div className="row-actions">
           <button type="button" className="btn" onClick={() => void load()}>
@@ -241,7 +241,7 @@ export default function NextActionPage() {
 
       <header className="detail-head next-action-head">
         <div className="next-action-head-main">
-          <p className="page-kicker">下一步行动</p>
+          <p className="page-kicker">行动</p>
           <h1 className="detail-title next-action-title">{action.title}</h1>
           <p className="card-meta">
             创建于 {formatTime(action.createdAt)} · 更新于 {formatTime(action.updatedAt)} · 版本{' '}
@@ -264,7 +264,7 @@ export default function NextActionPage() {
             to={`/attempt/${action.id}`}
             data-testid="next-action-attempt"
           >
-            打开尝试
+            打开行动
           </Link>
           <Link className="btn small" to={`/attempt/${action.id}#result-section`}>
             去记录结果
@@ -298,7 +298,7 @@ export default function NextActionPage() {
       {sourceChanged && (
         <div className="review-banner warn" role="status" data-testid="next-action-source-changed">
           <strong>来源记录有变化</strong>
-          <p>来源回顾或来源尝试在保存后有更新，打开来源可查看当前版本。</p>
+          <p>来源回顾或来源行动在保存后有更新，打开来源可查看当前版本。</p>
         </div>
       )}
 
@@ -427,7 +427,7 @@ export default function NextActionPage() {
               <dt>状态</dt>
               <dd>
                 <span className={`badge state-${action.state}`}>{STATE_LABEL[action.state]}</span>
-                <span className="hint next-action-inline-hint">来自实际尝试记录</span>
+                <span className="hint next-action-inline-hint">来自实际行动记录</span>
               </dd>
             </div>
             <div>
@@ -483,7 +483,7 @@ export default function NextActionPage() {
             </dd>
           </div>
           <div>
-            <dt>来源尝试</dt>
+            <dt>来源行动</dt>
             <dd>
               {sourceDeleted ? (
                 <span className="next-action-deleted-source" data-testid="next-action-source-deleted">
@@ -492,7 +492,7 @@ export default function NextActionPage() {
               ) : source ? (
                 <span className="next-action-source-line">
                   <Link to={`/attempt/${source.attemptId ?? action.sourceAttemptId}`}>
-                    {source.title || '来源尝试'}
+                    {source.title || '来源行动'}
                   </Link>
                   {source.state && (
                     <span className={`badge state-${source.state}`}>{STATE_LABEL[source.state]}</span>
@@ -518,7 +518,7 @@ export default function NextActionPage() {
             </div>
             <p className="next-action-experience-text">{experience.text}</p>
             <p className="hint">
-              这是模型给出的建议，不是事实。你保存后的标题与说明才是确认的下一步；实际结果只来自尝试记录。
+              这是模型给出的建议，不是事实。你保存后的标题与说明才是确认的行动；实际结果只来自行动记录。
             </p>
           </div>
         ) : (
@@ -530,7 +530,7 @@ export default function NextActionPage() {
         <section className="section next-action-result-section" aria-label="实际记录的结果">
           <div className="section-head">
             <h3>实际记录的结果</h3>
-            <span className="hint">来自现有尝试记录</span>
+            <span className="hint">来自现有行动记录</span>
           </div>
           <p className="next-action-description">{action.resultText || '没有结果文字。'}</p>
           <p className="card-meta">
@@ -584,7 +584,7 @@ export default function NextActionPage() {
         )}
 
         {schedules.length === 0 ? (
-          <p className="empty-state">这条下一步行动还没有安排时间。</p>
+          <p className="empty-state">这条行动还没有安排时间。</p>
         ) : (
           <ul className="schedule-list next-action-schedule-list">
             {schedules.map((schedule) => {

@@ -267,7 +267,7 @@ export default function PlansV2Page() {
     <>
       <Module title="规划原则">
         <p className="v2-muted" style={{ fontSize: 12, lineHeight: 1.65, margin: 0 }}>
-          AI 只提供结构化建议草案，由你直接编辑、选择性接受步骤并确认后，才会生成正式计划。计划随时可暂停、调整、恢复或放弃，已有实践记录与经验始终保留。
+          AI 只提供结构化建议草案，由你直接编辑、选择性接受步骤并确认后，才会生成正式计划。计划随时可暂停、调整、恢复或放弃，已有行动记录与经验始终保留。
         </p>
       </Module>
       <Module title="相关工作区">

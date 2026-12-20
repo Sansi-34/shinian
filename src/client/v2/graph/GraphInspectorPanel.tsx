@@ -6,6 +6,7 @@
  *  3) 全局概览：有机布局切换、按需扩载控制、AI 建议关联审核队列、矛盾知识线索、失效关系与低饱和图例。
  */
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { CaptureReferencesResponse, GraphNodeType } from '../../types';
 import { todayDateKey, useDisplayTimezone } from '../../scheduleTime';
 import { dayLabel } from '../format';
@@ -112,7 +113,7 @@ export interface GraphInspectorPanelProps {
     basis: string;
   }) => Promise<boolean>;
   onAskAiSuggestRelation: (input: { sourceRef: string; targetRef: string }) => Promise<void>;
-  aiSuggestBusy: boolean;
+  aiSuggestBusy: boolean; aiReady?: boolean;
   showRejectedRelations: boolean;
   onToggleShowRejected: (v: boolean) => void;
 }
@@ -151,7 +152,7 @@ export default function GraphInspectorPanel({
   onDeleteRelation,
   onCreateRelation,
   onAskAiSuggestRelation,
-  aiSuggestBusy,
+  aiSuggestBusy, aiReady,
   showRejectedRelations,
   onToggleShowRejected,
 }: GraphInspectorPanelProps) {
@@ -840,16 +841,17 @@ export default function GraphInspectorPanel({
                     建立正式关联
                   </Button>
                   <Button
-                    disabled={!targetNodeId || aiSuggestBusy}
-                    onClick={() =>
-                      void onAskAiSuggestRelation({
-                        sourceRef: selectedNode.id,
-                        targetRef: targetNodeId,
-                      })
-                    }
+                    disabled={!targetNodeId || aiSuggestBusy || aiReady === false}
+                    title={aiReady === false ? '尚未配置或启用 AI 模型，或当前处于离线模式' : undefined}
+                    onClick={() => void onAskAiSuggestRelation({ sourceRef: selectedNode.id, targetRef: targetNodeId })}
                   >
                     {aiSuggestBusy ? 'AI 正在核查原文…' : '让 AI 核查两点关系（生成待确认建议）'}
                   </Button>
+                  {aiReady === false && (
+                    <span className="v2-groupNote" style={{ margin: 0 }}>
+                      未配置 AI · <Link to="/settings?section=ai" style={{ color: 'var(--accent)', textDecoration: 'none' }}>去设置</Link>
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -964,29 +966,11 @@ export default function GraphInspectorPanel({
                   </button>
                   <p className={styles.clueBasis}>{edge.basis}</p>
                   <div className={styles.inlineDecisionRow}>
-                    <button
-                      type="button"
-                      className={styles.inlineAcceptBtn}
-                      disabled={busy}
-                      onClick={() => void onConfirmRelation(edge)}
-                    >
+                    <button type="button" className={styles.inlineAcceptBtn} disabled={busy} onClick={() => void onConfirmRelation(edge)}>
                       {busy ? '…' : '确认'}
                     </button>
-                    <button
-                      type="button"
-                      className={styles.inlineRejectBtn}
-                      disabled={busy}
-                      onClick={() => void onRejectRelation(edge)}
-                    >
-                      拒绝
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.inlineInspectBtn}
-                      onClick={() => onJumpToEdge(edge.id)}
-                    >
-                      定位
-                    </button>
+                    <button type="button" className={styles.inlineRejectBtn} disabled={busy} onClick={() => void onRejectRelation(edge)}>拒绝</button>
+                    <button type="button" className={styles.inlineInspectBtn} onClick={() => onJumpToEdge(edge.id)}>定位</button>
                   </div>
                 </div>
               );
@@ -1041,11 +1025,7 @@ export default function GraphInspectorPanel({
             {brain.rejectedRelations.length > 0 && (
               <div className={styles.metaRow}>
                 <span>已拒绝 / 失效关系（{brain.rejectedRelations.length}）</span>
-                <button
-                  type="button"
-                  className={styles.resetLink}
-                  onClick={() => onToggleShowRejected(!showRejectedRelations)}
-                >
+                <button type="button" className={styles.resetLink} onClick={() => onToggleShowRejected(!showRejectedRelations)}>
                   {showRejectedRelations ? '在图上隐藏' : '在图上查看'}
                 </button>
               </div>

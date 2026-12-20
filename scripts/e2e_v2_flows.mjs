@@ -1,4 +1,3 @@
-import { browserTestOwner, fillWorkspaceLogin } from './browser-test-owner.mjs';
 // 拾念 SHINIAN · 全链路端到端浏览器回归验收（隔离 SQLite 库 + 模拟 OpenAI 兼容流式/非流式模型服务）
 // 覆盖五条用户核心路径 + 桌面 1280×900 & 手机 390×844 双视口：
 //   ① 无 AI 拍猫全流程：直记念头 → 尝试 → 填结果 → 整理成经验 → 搜「快门」→ 引用经验再试 → 修订经验后核对采用版本
@@ -7,19 +6,13 @@ import { browserTestOwner, fillWorkspaceLogin } from './browser-test-owner.mjs';
 //   ④ 图谱聚焦（含超全局 240 节点默认上限目标）：从问答（/graph?node=…）与经验（/graph?focus=…）跳入图谱 → 目标可见且选中 → 打开同一条原文 → 返回原阅读位置
 //   ⑤ 阶段回顾与日程（只创建行动 vs 同时加入日程）+ 外部研究发起入口 + 主题导出 Markdown 预览 + 390px 手机视口防遮挡核验
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedWeb } from './lib/isolatedWeb.mjs';
 import puppeteer from 'puppeteer-core';
 
-const ROOT = process.cwd();
 const CHROME = process.env.SHINIAN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const APP_PORT = Number(process.env.SHINIAN_E2E_V2_PORT || '3588');
 const MOCK_PORT = Number(process.env.SHINIAN_E2E_MOCK_PORT || '3589');
 const BASE = `http://127.0.0.1:${APP_PORT}`;
-const DB_PATH = path.join(ROOT, 'db', 'e2e-v2-flows.sqlite');
-const KEY_PATH = path.join(ROOT, 'db', 'e2e-v2-flows.key');
-
 let passed = 0;
 let failed = 0;
 const failures = [];
@@ -238,42 +231,10 @@ function startMockModelServer() {
     });
   });
 
-  return new Promise((resolve) => server.listen(MOCK_PORT, '127.0.0.1', () => resolve(server)));
-}
-
-async function startAppServer() {
-  for (const f of [DB_PATH, DB_PATH + '-wal', DB_PATH + '-shm', KEY_PATH]) {
-    if (fs.existsSync(f)) fs.rmSync(f, { force: true });
-  }
-  const tsxCli = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(process.execPath, [tsxCli, path.join(ROOT, 'src', 'server', 'index.ts')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      ...browserTestOwner,
-      PORT: String(APP_PORT),
-      HOST: '127.0.0.1',
-      DATABASE_URL: DB_PATH,
-      SHINIAN_MASTER_KEY_FILE: KEY_PATH,
-      SHINIAN_AI_TIMEOUT_MS: '8000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(MOCK_PORT, '127.0.0.1', () => resolve(server));
   });
-  let logs = '';
-  child.stdout.on('data', (d) => (logs += d.toString()));
-  child.stderr.on('data', (d) => (logs += d.toString()));
-
-  for (let i = 0; i < 80; i += 1) {
-    try {
-      const r = await fetch(`${BASE}/api/session/check`);
-      if (r.status === 200 || r.status === 401) return { child, getLogs: () => logs };
-    } catch {
-      /* waiting */
-    }
-    await sleep(200);
-  }
-  child.kill();
-  throw new Error('App server failed to start:\n' + logs);
 }
 
 async function waitText(page, text, timeout = 20000) {
@@ -299,6 +260,7 @@ async function clickByText(page, selector, text, timeout = 15000) {
 }
 
 async function setReactValue(page, selector, value) {
+  await page.waitForSelector(selector, { visible: true });
   await page.$eval(
     selector,
     (el, v) => {
@@ -315,6 +277,18 @@ async function setReactValue(page, selector, value) {
     },
     value
   );
+}
+
+// 图谱将选中状态保存在 React 中，以 selectedNode 类呈现；深链定位不依赖 Cytoscape 的原生选择。
+async function waitForGraphFocus(page, target) {
+  await page.waitForSelector('[data-testid="graph-focus-bar"]', { visible: true });
+  await page.waitForFunction((id) => {
+    const cy = window.__cy;
+    const el = cy?.getElementById(id);
+    if (!el?.length || !el.hasClass('selectedNode') || el.hasClass('dim') || !el.visible()) return false;
+    const {x, y} = el.renderedPosition();
+    return x > 0 && y > 0 && x < cy.width() && y < cy.height();
+  }, { timeout: 15000 }, target);
 }
 
 async function apiInPage(page, urlPath, options = {}) {
@@ -337,29 +311,23 @@ async function apiInPage(page, urlPath, options = {}) {
 let mockServer = null;
 let appHandle = null;
 let browser = null;
+let page;
 
 try {
   mockServer = await startMockModelServer();
-  appHandle = await startAppServer();
+  appHandle = await startIsolatedWeb(APP_PORT);
   browser = await puppeteer.launch({
     executablePath: CHROME,
     headless: 'new',
     args: ['--no-sandbox'],
   });
 
-  const page = await browser.newPage();
+  page = await browser.newPage();
+  page.setDefaultTimeout(9000);
   page.on('pageerror', (err) => pageErrors.push(err.message));
   await page.setViewport({ width: 1280, height: 900 });
 
-  // 登录隔离实例
-  await page.goto(BASE + '/', { waitUntil: 'networkidle2' });
-  if (await page.$('.login-card input')) {
-    await fillWorkspaceLogin(page, '拍猫验收账号');
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'networkidle2' }).catch(() => {}),
-      page.click('.login-card button[type="submit"]'),
-    ]);
-  }
+  // 本机回环实例可直接进入，不能回退到宿主的工作区凭据。
   await page.goto(BASE + '/', { waitUntil: 'networkidle2' });
   await sleep(600);
 
@@ -367,8 +335,8 @@ try {
   // 路径 ①：无 AI 拍猫全流程闭环
   // =========================================================================
   console.log('\n=== ① 无 AI 拍猫全流程 ===');
-  const defaultModeText = await page.evaluate(() => document.body.innerText);
-  check('①-1 无 AI 时首页自动落到「直记念头」模式', defaultModeText.includes('当前模式：直记念头'));
+  await page.waitForSelector('textarea[aria-label="直记念头输入框"]', { visible: true });
+  check('①-1 无 AI 时首页自动落到「直记念头」模式', true);
 
   const catCaptureText = '为什么我在室内拍猫总是糊？';
   await setReactValue(page, 'textarea[aria-label*="输入框"]', catCaptureText);
@@ -379,7 +347,7 @@ try {
   // 刷新后打开刚才的念头详情
   await page.reload({ waitUntil: 'networkidle2' });
   await waitText(page, catCaptureText);
-  await clickByText(page, 'a.v2-leftItem', catCaptureText);
+  await clickByText(page, 'a[href^="/capture/"]', catCaptureText);
   await page.waitForFunction(() => location.pathname.startsWith('/capture/'));
   const catCaptureId = await page.evaluate(() => location.pathname.split('/')[2]);
   check('①-3 刷新后能找回并打开拍猫念头详情', Boolean(catCaptureId), catCaptureId);
@@ -387,11 +355,11 @@ try {
   // 发起第一次尝试
   await clickByText(page, 'button', '自己写一步');
   const attemptStep1 = '同一盏灯下，快门从 1/60 调到 1/250，各拍五张。';
-  await setReactValue(page, 'textarea[aria-label="新尝试步骤"]', attemptStep1);
-  await clickByText(page, 'button', '创建尝试');
+  await setReactValue(page, 'textarea[aria-label="新行动步骤"]', attemptStep1);
+  await clickByText(page, 'button', '创建行动');
   await waitText(page, attemptStep1);
   const beforeResultText = await page.evaluate(() => document.body.innerText);
-  check('①-4 未填结果时如实显示未开始/待记录而非失败', beforeResultText.includes('未开始') && beforeResultText.includes('结果待记录'));
+  check('①-4 未填结果时如实显示待办/待记录而非失败', beforeResultText.includes('待办') && beforeResultText.includes('结果待记录'));
 
   // 进入尝试详情填写结果
   await clickByText(page, 'a', attemptStep1);
@@ -402,11 +370,12 @@ try {
   await setReactValue(page, 'textarea[aria-label="结果文本"]', result1Text);
   await clickByText(page, 'button', '达成');
   await clickByText(page, 'button', '保存');
-  await waitText(page, '已保存');
+  await page.waitForFunction(() => document.querySelector('[data-testid="attempt-save-status"]')?.innerText.includes('已保存'));
   await page.reload({ waitUntil: 'networkidle2' });
   await page.waitForSelector('textarea[aria-label="结果文本"]');
   const reloadedResultVal = await page.$eval('textarea[aria-label="结果文本"]', (el) => el.value);
-  check('①-5 刷新后尝试结果与状态持久化一致', reloadedResultVal === result1Text, reloadedResultVal);
+  const selectedState = await page.$eval('[aria-label="行动状态"] [aria-pressed="true"]', el => el.innerText);
+  check('①-5 刷新后行动结果与状态持久化一致', reloadedResultVal === result1Text && selectedState === '已完成', reloadedResultVal);
 
   // 无 AI 直接从尝试详情「整理成经验」
   await page.waitForSelector('[data-testid="attempt-to-experience"]');
@@ -443,7 +412,7 @@ try {
   await page.waitForSelector('[data-testid="experience-create-attempt"]');
   await setReactValue(page, '.experience-try-form input[type="text"]', '靠窗自然光下用 1/250 快门复测拍猫');
   await page.click('[data-testid="experience-create-attempt"]');
-  await waitText(page, '已创建这次尝试');
+  await waitText(page, '已创建这次行动');
   const expData1 = await apiInPage(page, `/experiences/${catExpId}`);
   const attempt2Id = expData1.data.experience?.attempts?.[0]?.id;
   check('①-8 从经验发起第二次尝试成功', Boolean(attempt2Id), String(attempt2Id));
@@ -490,7 +459,7 @@ try {
   // =========================================================================
   console.log('\n=== ② AI 辅助记录与流式健壮性 ===');
   mockAssistMode = 'normal';
-  await page.goto(BASE + '/', { waitUntil: 'networkidle2' });
+  await page.goto(BASE + '/?mode=assist', { waitUntil: 'networkidle2' });
   await sleep(500);
   await setReactValue(page, 'textarea[aria-label*="输入框"]', '帮我想想室内弱光拍猫怎么既不糊又不暗？');
   await page.click('button[aria-label*="发送"]');
@@ -501,7 +470,7 @@ try {
   const pageTextDraft = await page.evaluate(() => document.body.innerText);
   check(
     '②-1 模型建议的恶意 state:done / resultText 已被拦截，不显示成用户观察结果',
-    !pageTextDraft.includes('模型擅自编造的实测结果') && pageTextDraft.includes('待尝试'),
+    !pageTextDraft.includes('模型擅自编造的实测结果') && pageTextDraft.includes('待办 · 结果需亲自实测后填写'),
     draftStepVal
   );
 
@@ -590,6 +559,7 @@ try {
   check('③-1 从主题详情进入主题内问答并展示主题范围横幅', page.url().includes(`topic=${topicId}`), page.url());
 
   // 检索主题内候选，验证主题外干扰念头未混入
+  await setReactValue(page, 'input[aria-label="问题"]', '室内拍猫时快门速度如何影响清晰度？');
   await setReactValue(page, 'input[aria-label="关键词"]', '快门');
   await clickByText(page, 'button', '找相关记录');
   await waitText(page, '选作依据的记录');
@@ -652,7 +622,7 @@ try {
     () => (document.querySelector('textarea[aria-label="结果文本"]')?.value || '').includes('ISO 自动拉到了 3200'),
     { timeout: 15000 }
   );
-  await clickByText(page, 'a.v2-returnLink', '返回主题');
+  await clickByText(page, '[aria-label="来源页面返回导航"] a', '返回主题');
   await page.waitForFunction((tid) => location.pathname === `/topics/${tid}`, {}, topicId);
   check('③-5 问答回答点回原文并一键返回原主题，未丢失阅读上下文', true);
 
@@ -691,17 +661,11 @@ try {
   await page.waitForSelector('[data-testid="ask-open-graph"]');
   const askGraphHref = await page.$eval('[data-testid="ask-open-graph"]', (el) => el.getAttribute('href') || '');
   await page.click('[data-testid="ask-open-graph"]');
-  await page.waitForSelector('[data-testid="graph-focus-bar"]', { timeout: 15000 });
-  await page.waitForFunction(
-    (targetId) => {
-      const cy = window.__cy;
-      if (!cy) return false;
-      const el = cy.getElementById(targetId);
-      return el.length === 1 && el.selected();
-    },
-    { timeout: 15000 },
-    `attempt:${attempt1Id}`
-  );
+  await waitForGraphFocus(page, `attempt:${attempt1Id}`);
+  if (await page.$('[data-testid="graph-inspector-toggle"][aria-expanded="false"]')) {
+    await page.click('[data-testid="graph-inspector-toggle"]');
+  }
+  await page.waitForSelector('[data-testid="graph-open-record"]', { visible: true });
   const rightOpenBtn1 = await page.$('[data-testid="graph-open-record"]');
   check(
     '④-2 从问答（/graph?node=…）进入图谱：超范围目标节点可见、已选中且可打开原文',
@@ -720,17 +684,7 @@ try {
     return a?.getAttribute('href') || '';
   });
   await clickByText(page, 'a', '在局部图中查看');
-  await page.waitForSelector('[data-testid="graph-focus-bar"]', { timeout: 15000 });
-  await page.waitForFunction(
-    (targetId) => {
-      const cy = window.__cy;
-      if (!cy) return false;
-      const el = cy.getElementById(targetId);
-      return el.length === 1 && el.selected();
-    },
-    { timeout: 15000 },
-    `attempt:${attempt1Id}`
-  );
+  await waitForGraphFocus(page, `attempt:${attempt1Id}`);
   check('④-4 从经验来源（/graph?focus=…）进入图谱：超范围目标节点可见且已被选中', expFocusHref.includes('focus='), expFocusHref);
   // 点击「返回刚才阅读的位置」回到原经验详情页
   await page.click('[data-testid="graph-return-link"]');
@@ -843,6 +797,13 @@ try {
 
   // 去日程页确认出现该日程，点击进入同一条尝试详情并填结果
   await page.goto(BASE + '/schedule', { waitUntil: 'networkidle2' });
+  const scheduled = await apiInPage(page, `/attempts/${actionSchedId}/schedules`);
+  const scheduledRow = scheduled.data.schedules.find(s => s.status === 'active');
+  const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(scheduledRow.startsAt);
+  await page.waitForSelector('[data-testid="schedule-week-grid"]');
+  if (!await page.$(`[data-testid="schedule-day-col-${dayKey}"]`)) {
+    await page.click('[aria-label="下一周期"]');
+  }
   await waitText(page, '带日程行动：下午靠窗拍猫对比');
   await clickByText(page, 'a', '带日程行动：下午靠窗拍猫对比');
   await page.waitForFunction((aid) => location.pathname === `/attempt/${aid}`, {}, actionSchedId);
@@ -858,7 +819,7 @@ try {
   if (futureDialog) {
     await clickByText(page, '[data-testid="attempt-future-schedules"] button', '保留安排并保存');
   }
-  await waitText(page, '已保存');
+  await page.waitForFunction(() => document.querySelector('[data-testid="attempt-save-status"]')?.innerText.includes('已保存'));
   // 核对主题页、日程页、尝试详情指向同一条记录且结果已同步
   await page.goto(BASE + '/topics/' + topicId, { waitUntil: 'networkidle2' });
   const topicTextAfter = await page.evaluate(() => document.body.innerText);
@@ -976,28 +937,28 @@ try {
   const mobileModalGeo = await page.evaluate(() => {
     const btn = document.querySelector('[data-testid="experience-save"]');
     const r = btn?.getBoundingClientRect();
-    return { inViewport: Boolean(r && r.bottom <= window.innerHeight && r.top >= 0), r, vh: window.innerHeight };
+    const hit = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      inViewport: Boolean(r && r.bottom <= window.innerHeight && r.top >= 0 && btn.contains(hit)),
+      top: r?.top, bottom: r?.bottom, vh: window.innerHeight,
+    };
   });
   check('⑤-7 390px 手机视口下「整理成经验」弹窗底部保存按钮粘性可达、不跑出屏幕', mobileModalGeo.inViewport, JSON.stringify(mobileModalGeo));
 
   check('全程无未捕获前端运行时异常 (pageerror)', pageErrors.length === 0, pageErrors.join(' | '));
 } catch (err) {
+  if (page && !page.isClosed()) {
+    console.error('最后页面', page.url(), await page.evaluate(() => document.body.innerText.slice(-1300)).catch(() => ''));
+    if (pageErrors.length) console.error('页面异常', pageErrors);
+  }
   failed += 1;
   failures.push('未捕获异常: ' + (err?.stack || String(err)));
   console.error('FATAL:', err);
 } finally {
   if (browser) await browser.close().catch(() => {});
-  if (appHandle?.child) appHandle.child.kill();
+  await appHandle?.close();
   if (mockServer) mockServer.close();
-  // 等待短暂释放文件锁后清理隔离临时测试库
-  await sleep(300);
-  for (const f of [DB_PATH, DB_PATH + '-wal', DB_PATH + '-shm', KEY_PATH]) {
-    try {
-      if (fs.existsSync(f)) fs.rmSync(f, { force: true });
-    } catch {
-      /* ignore */
-    }
-  }
+
 }
 
 console.log(`\n============================================================`);

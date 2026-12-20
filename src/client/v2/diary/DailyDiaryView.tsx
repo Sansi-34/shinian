@@ -53,6 +53,7 @@ interface DailyDiaryViewProps {
   onReloadWorkspace: () => Promise<void>;
   onOpenSourcesPanel: () => void;
   onSyncCaptureCreated?: () => void;
+  aiReady?: boolean;
 }
 
 function describeDiaryApiError(err: unknown, fallback: string): string {
@@ -65,7 +66,7 @@ function describeDiaryApiError(err: unknown, fallback: string): string {
     case 'diary_empty':
       return msg || '正文与个人反思不能同时为空。';
     case 'diary_no_day_sources':
-      return msg || '这一天在本地库中还没有可依据的念头、实践、资料或计划记录，AI 不会凭空编造经历。';
+      return msg || '这一天在本地库中还没有可依据的念头、行动、资料或计划记录，AI 不会凭空编造经历。';
     case 'ai_not_configured':
       return '尚未配置 AI 模型。你仍可纯手动书写日记，或在「设置 → AI 模型」中按需配置。';
     case 'ai_disabled':
@@ -77,7 +78,7 @@ function describeDiaryApiError(err: unknown, fallback: string): string {
     case 'outbound_memory_denied':
     case 'outbound_grant_violation':
     case 'outbound_grant_missing':
-      return '出站安全门禁已拦截本次请求（0 字节外发），请检查长期记忆授权设置后重试。';
+      return '出站安全门禁已拦截本次请求（0 字节外发），请检查个人记忆授权设置后重试。';
     case 'cancelled':
       return '已中止本次 AI 草稿生成。';
     default:
@@ -130,6 +131,7 @@ export default function DailyDiaryView({
   onReloadWorkspace,
   onOpenSourcesPanel,
   onSyncCaptureCreated,
+  aiReady,
 }: DailyDiaryViewProps) {
   const heading = useMemo(() => formatDateHeading(dateKey, todayKey), [dateKey, todayKey]);
   const [longTermMemoryEnabled] = useLongTermMemoryEnabled();
@@ -164,13 +166,15 @@ export default function DailyDiaryView({
       reflectionDraft !== (diary?.userReflection ?? ''));
   useUnsavedWarning(hasUnsavedDiary);
 
+  // 换日时清掉上一天的提示。同一天提交成功后，版本变化不能清掉刚返回的反馈。
+  useEffect(() => { setNotice(null); }, [dateKey]);
+
   useEffect(() => {
     setBodyDraft(diary?.bodyMarkdown ?? '');
     setReflectionDraft(diary?.userReflection ?? '');
     setOriginDraft(diary?.origin === 'ai_assisted_edited' ? 'ai_assisted_edited' : 'manual');
     setRevisionNote('');
     setConfirmDelete(false);
-    setNotice(null);
     setLastDisclosure(null);
     setEditing(!diary || diary.status === 'user_editing');
   }, [dateKey, diary?.id, diary?.revision, diary?.status]);
@@ -295,7 +299,7 @@ export default function DailyDiaryView({
       setReflectionDraft('');
       setLastDisclosure(null);
       setEditing(true);
-      setNotice({ tone: 'ok', text: '已删除此篇成长日记（关联的原始念头、实践与资料均原样保留）。' });
+      setNotice({ tone: 'ok', text: '已删除此篇成长日记（关联的原始念头、行动与资料均原样保留）。' });
     } catch (err) {
       setNotice({ tone: 'error', text: describeDiaryApiError(err, '删除日记失败，请稍后重试。') });
     } finally {
@@ -338,7 +342,7 @@ export default function DailyDiaryView({
 
   // 按需调用专用后端接口 POST /api/diaries/:dateKey/ai-draft 生成当日 AI 草稿（P0-01 显式 grant）
   async function handleGenerateAiDraft() {
-    if (aiBusy) return;
+    if (aiBusy || aiReady === false) return;
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAiBusy(true);
@@ -551,7 +555,7 @@ export default function DailyDiaryView({
 
         {factEvents.length === 0 ? (
           <p className={styles.quietEmpty}>
-            这一天没有自动沉淀的念头、实践或学习资料。拾念不强制每日打卡——你可以保持留白，也可以在下方安静写下想记录的任何事。
+            这一天没有自动沉淀的念头、行动或学习资料。拾念不强制每日打卡——你可以保持留白，也可以在下方安静写下想记录的任何事。
           </p>
         ) : (
           <ol className={styles.factTimeline}>
@@ -785,19 +789,28 @@ export default function DailyDiaryView({
                 取消生成
               </button>
             ) : (
-              <button
-                type="button"
-                className={styles.quietBtn}
-                disabled={factEvents.length === 0}
-                onClick={() => void handleGenerateAiDraft()}
-                title={
-                  factEvents.length === 0
-                    ? '当天没有真实记录，AI 不会凭空起草'
-                    : '基于当天真实记录按需生成可溯源草稿'
-                }
-              >
-                {diary?.aiDraft && !diary.aiDraft.dismissed ? '重新起草 AI 草稿' : '基于当日记录起草 AI 草稿'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={styles.quietBtn}
+                  disabled={factEvents.length === 0 || aiReady === false}
+                  onClick={() => void handleGenerateAiDraft()}
+                  title={
+                    aiReady === false
+                      ? '尚未配置或启用 AI 模型，或当前处于离线模式'
+                      : factEvents.length === 0
+                        ? '当天没有真实记录，AI 不会凭空起草'
+                        : '基于当天真实记录按需生成可溯源草稿'
+                  }
+                >
+                  {diary?.aiDraft && !diary.aiDraft.dismissed ? '重新起草 AI 草稿' : '基于当日记录起草 AI 草稿'}
+                </button>
+                {aiReady === false && (
+                  <span className={styles.mutedCount}>
+                    未配置 AI · <Link to="/settings?section=ai" className={styles.textAction}>去设置</Link>
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>

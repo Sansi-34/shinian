@@ -462,8 +462,7 @@ export default function ResearchPage() {
     <div className="research-page">
       <header className="detail-header research-header">
         <div className="research-breadcrumb">
-          <Link to={`/capture/${run.captureId}`}>← 回到念头</Link>
-          <Link to="/research">全部研究</Link>
+          <Link to="/research">← 深度研究</Link>
         </div>
         <div className="research-title-row">
           <h2>{run.question}</h2>
@@ -506,7 +505,7 @@ export default function ResearchPage() {
                   : 'GitHub 公开读取额度有限。'}
                 {!hasGithubToken && (
                   <>
-                    {' '}可在 <Link to="/settings/ai">设置页</Link> 配置 GitHub Token；Token 只发送给 GitHub API。
+                    {' '}可在 <Link to="/settings?section=ai">设置页</Link> 配置 GitHub Token；Token 只发送给 GitHub API。
                   </>
                 )}
               </p>
@@ -837,7 +836,7 @@ export default function ResearchPage() {
                           )}
                           {adopted && (
                             <Link className="badge ok link-badge" to={`/attempt/${adopted.attemptId}`}>
-                              已采用为尝试
+                              已采用为行动
                             </Link>
                           )}
                         </header>
@@ -864,7 +863,7 @@ export default function ResearchPage() {
                             </button>
                             {adopted && (
                               <Link className="btn small ghost" to={`/attempt/${adopted.attemptId}`}>
-                                打开尝试
+                                打开行动
                               </Link>
                             )}
                           </div>
@@ -877,7 +876,7 @@ export default function ResearchPage() {
                             }}
                           >
                             <p className="hint">
-                              原始建议会保留在研究中；你编辑后的内容会成为实际采用的尝试。
+                              原始建议会保留在研究中；你编辑后的内容会成为实际采用的行动。
                             </p>
                             <label className="field">
                               <span>行动标题</span>
@@ -910,7 +909,7 @@ export default function ResearchPage() {
                             {adoptError && <p className="error-msg" role="alert">{adoptError}</p>}
                             <div className="row-actions">
                               <button className="btn primary" type="submit" disabled={adopting}>
-                                {adopting ? '正在创建尝试…' : '采用并创建尝试'}
+                                {adopting ? '正在创建行动…' : '采用并创建行动'}
                               </button>
                               <button
                                 className="btn ghost"
@@ -933,7 +932,7 @@ export default function ResearchPage() {
               )}
               {run.attempts.length > 0 && (
                 <div className="research-attempts">
-                  <h5>这次研究创建的尝试</h5>
+                  <h5>这次研究创建的行动</h5>
                   <ul className="plain-list">
                     {run.attempts.map((item) => (
                       <li key={item.attemptId}>
@@ -1011,7 +1010,7 @@ export default function ResearchPage() {
             </ul>
             {!aiEnabled && (
               <p className="hint">
-                模型未启用：资料仍可查看。<Link to="/settings/ai">去设置模型 →</Link>
+                模型未启用：资料仍可查看。<Link to="/settings?section=ai">去设置模型 →</Link>
               </p>
             )}
           </section>
@@ -1029,8 +1028,8 @@ export default function ResearchPage() {
           <div className="modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
             <h3>删除这次研究？</h3>
             <p>
-              将删除 {run.sources.length} 份已获取资料和对比结果。由这次研究创建的尝试会保留，
-              但尝试里的「来源研究」会显示已删除。
+              将删除 {run.sources.length} 份已获取资料和对比结果。由这次研究创建的行动会保留，
+              但行动里的「来源研究」会显示已删除。
             </p>
             <div className="row-actions">
               <button className="btn danger" onClick={remove} disabled={busy === 'delete'}>

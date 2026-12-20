@@ -3,7 +3,7 @@
  * 「今天」页面的可选右侧上下文面板：
  *  - 展示 AI 可用性真实状态（无配置/离线时如实说明，绝不模拟回复）；
  *  - 清晰区分长期记忆（服务端权威开关）、当前会话、当前主题、历史检索与用户主动选择；
- *  - 提供继续之前的探索（真实主题）、最近实践与经验、今日成长记录入口；
+ *  - 提供继续之前的探索（真实主题）、最近行动与经验、今日成长记录入口；
  *  - 不强制推荐下一步行动，不引入打分/打卡指标。
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -11,6 +11,7 @@ import { Link } from 'react-router-dom';
 import api from '../../api';
 import {
   OUTCOME_LABEL,
+  STATE_LABEL,
   TIME_BUCKET_LABEL,
   type ExperienceListItem,
   type RecentAttempt,
@@ -177,7 +178,7 @@ export default function TodayContextPanel({
           <Link
             to="/quick-capture"
             className={styles.briefBtn}
-            title="桌面端可在任意软件按 Alt+Shift+N 或 Ctrl+Shift+Space 全局秒开速记浮窗"
+            title="打开独立速记窗（无侧栏）；桌面端可在任意软件按 Alt+Shift+N 或 Ctrl+Shift+Space 全局秒开速记浮窗"
             data-testid="today-panel-quick-capture"
           >
             ⚡ 速记 (Alt+Shift+N)
@@ -185,10 +186,10 @@ export default function TodayContextPanel({
         </div>
       </section>
 
-      {/* 0. 今日时段优先级清单与日程（核心高频区） */}
+      {/* 0. 今日清单与日程（核心高频区） */}
       <section className={styles.block} data-testid="today-priority-checklist-section">
         <div className={styles.headRow}>
-          <h3>今日时段清单</h3>
+          <h3>今日清单</h3>
           <Link to="/schedule" className={styles.link}>
             日程表 →
           </Link>
@@ -215,7 +216,7 @@ export default function TodayContextPanel({
 
         {!todayOverview || todayOverview.todos.length === 0 ? (
           <p className={styles.note}>
-            今天还没有排优先级清单。和 AI 聊完后点「提炼今日时段规划」，即可一键加入这里。
+            在首页直接记下念头，或点击上方『+ 添加』放进今日清单；若已配置 AI，也可从对话提炼。
           </p>
         ) : (
           BUCKET_ORDER.map((bucket) => {
@@ -315,7 +316,7 @@ export default function TodayContextPanel({
         </div>
         <label className={styles.switchRow}>
           <div>
-            <strong>长期记忆参与对话</strong>
+            <strong>个人记忆参与对话</strong>
             <span>服务端权威开关 · 仅包含用户已确认条目</span>
           </div>
           <input
@@ -345,8 +346,8 @@ export default function TodayContextPanel({
                   : memoryConfirmationState === 'syncing'
                     ? '正在核实服务端状态…'
                     : longTermMemoryEnabled
-                      ? '后端已确认：允许使用长期记忆'
-                      : '后端已确认：长期记忆已关闭'}
+                      ? '后端已确认：允许使用个人记忆'
+                      : '后端已确认：个人记忆已关闭'}
           </span>
           {(memoryConfirmationState === 'failed' || memoryConfirmationState === 'unverified') &&
             onRefreshMemorySetting && (
@@ -361,7 +362,7 @@ export default function TodayContextPanel({
           </p>
         )}
         <dl className={styles.layerList}>
-          <dt>长期记忆</dt>
+          <dt>个人记忆</dt>
           <dd>
             {!longTermMemoryEnabled
               ? '账户级已关闭（不发送）'
@@ -422,16 +423,16 @@ export default function TodayContextPanel({
         )}
       </section>
 
-      {/* 4. 最近实践与经验（不强制推荐下一步） */}
+      {/* 4. 最近行动与经验（不强制推荐下一步） */}
       <section className={styles.block}>
         <div className={styles.headRow}>
-          <h3>最近实践与经验</h3>
+          <h3>最近行动与经验</h3>
           <Link to="/experiences" className={styles.link}>
             经验库
           </Link>
         </div>
         {attempts.length === 0 && experiences.length === 0 ? (
-          <p className={styles.note}>尚无实践或经验记录。</p>
+          <p className={styles.note}>尚无行动或经验记录。</p>
         ) : (
           <ul className={styles.itemList}>
             {attempts.slice(0, 3).map((a) => (
@@ -439,7 +440,7 @@ export default function TodayContextPanel({
                 <Link to={withReturnTo(`/attempt/${a.id}`, '/')} className={styles.itemLink}>
                   <span className={styles.itemTitle}>{a.step}</span>
                   <span className={styles.itemMeta}>
-                    实践 · {a.outcome ? OUTCOME_LABEL[a.outcome] ?? a.outcome : a.state} ·{' '}
+                    行动 · {a.outcome ? OUTCOME_LABEL[a.outcome] ?? a.outcome : STATE_LABEL[a.state] ?? a.state} ·{' '}
                     {dayLabel(a.updatedAt, tz, todayDateKey(tz))}
                   </span>
                 </Link>
@@ -449,7 +450,7 @@ export default function TodayContextPanel({
               <li key={e.id}>
                 <Link to={withReturnTo(`/experience/${e.id}`, '/')} className={styles.itemLink}>
                   <span className={styles.itemTitle}>{e.title}</span>
-                  <span className={styles.itemMeta}>经验沉淀 · {dayLabel(e.updatedAt, tz, todayDateKey(tz))}</span>
+                  <span className={styles.itemMeta}>经验 · {dayLabel(e.updatedAt, tz, todayDateKey(tz))}</span>
                 </Link>
               </li>
             ))}
@@ -464,7 +465,7 @@ export default function TodayContextPanel({
         </div>
         <div className={styles.diaryLinks}>
           <Link to="/diary" className={styles.diaryBtn}>
-            <span>成长日记与认知演变</span>
+            <span>成长与认知演变</span>
             <span className={styles.tag}>打开 →</span>
           </Link>
           <Link to="/diary?view=review" className={styles.diaryBtn}>

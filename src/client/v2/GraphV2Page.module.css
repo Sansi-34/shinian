@@ -50,11 +50,73 @@
 
 /* ==================== 左侧探索与多维筛选 ==================== */
 
+.filterPanelWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.filterPanelBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.filterBarBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.filterBarBtn:hover {
+  background: var(--hover);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+.filterBarBtnActive {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+}
+
+.filterBarCaret {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.78;
+}
+
+.filterBarBadge {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.filterPanelWrap[data-advanced-open='false'] .filterBlock:nth-last-child(2) .filterList > :nth-child(n+3) {
+  display: none;
+}
+
 .filterBlock {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 11px 12px 13px;
+  gap: 6px;
+  padding: 7px 10px 8px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -71,8 +133,9 @@
 
 .sectionTitle {
   margin: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.25;
   letter-spacing: 0.05em;
   color: var(--ink-3);
 }
@@ -81,15 +144,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--sunk);
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
 }
 
 .resetLink {
@@ -119,9 +182,9 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 7px 0 9px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px 0 8px;
   border: 1px solid var(--line-2);
   border-radius: var(--r-1);
   background: var(--sunk);
@@ -176,14 +239,14 @@
 
 .searchSubmit {
   flex: none;
-  height: 32px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border: 1px solid transparent;
   border-radius: var(--r-1);
   background: var(--cta-bg);
   color: var(--cta-ink);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background 120ms var(--ease-out);
@@ -287,7 +350,7 @@
 .stackSm {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .selectField,
@@ -342,18 +405,18 @@
 .timePresetGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px;
 }
 
 .miniPillBtn {
-  height: 26px;
-  padding: 0 6.5px;
+  height: 23px;
+  padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: var(--r-1);
   background: transparent;
   color: var(--ink-2);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   white-space: nowrap;
   cursor: pointer;
   transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
@@ -441,9 +504,9 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 29px;
-  padding: 3px 7px;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 6px;
   border-radius: var(--r-1);
   background: transparent;
   cursor: pointer;
@@ -498,7 +561,7 @@
 .filterName {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -531,8 +594,8 @@
 .switchTrack {
   position: relative;
   flex: none;
-  width: 30px;
-  height: 17px;
+  width: 28px;
+  height: 16px;
   border-radius: 9999px;
   background: rgba(120, 120, 128, 0.28);
   transition: background 150ms var(--ease-native, var(--ease-out));
@@ -542,8 +605,8 @@
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.28);
@@ -555,7 +618,7 @@
 }
 
 .srInput:checked ~ .switchTrack .switchThumb {
-  transform: translateX(13px);
+  transform: translateX(12px);
 }
 
 .srInput:focus-visible ~ .switchTrack {
@@ -565,7 +628,7 @@
 
 .divider {
   height: 1px;
-  margin: 4px 2px;
+  margin: 2px 2px;
   background: var(--line);
 }
 
@@ -748,6 +811,10 @@
   pointer-events: none;
 }
 
+.stageShell[data-has-left-toggle='true'] .hoverCard {
+  top: 50px;
+}
+
 .hoverCardHead {
   display: flex;
   align-items: center;
@@ -847,6 +914,16 @@
   border-radius: 50%;
   background: var(--ink-3);
   opacity: 0.7;
+}
+
+.canvasTopLeft {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .canvasTopRight {
@@ -1515,6 +1592,7 @@
     overflow: visible;
   }
 
+  .canvasTopLeft,
   .canvasTopRight {
     display: none;
   }

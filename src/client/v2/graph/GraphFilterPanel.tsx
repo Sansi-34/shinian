@@ -21,8 +21,8 @@ const MATCH_FIELD_LABEL: Record<string, string> = {
   'capture.rawText': '念头正文',
   'experience.title': '经验标题',
   'experience.understanding': '经验理解',
-  'attempt.step': '实践步骤',
-  'attempt.resultText': '实践结果',
+  'attempt.step': '行动步骤',
+  'attempt.resultText': '行动结果',
   'research.question': '研究问题',
   'review.content': '回顾摘要',
   'schedule.note': '日程备注',
@@ -38,6 +38,8 @@ const TIME_PRESETS: Array<{ value: TimeRangePreset; label: string }> = [
   { value: 'year', label: '今年' },
   { value: 'custom', label: '自定义' },
 ];
+
+const nodeTypeLabel = (type: GraphNodeType): string => (type === 'attempt' ? '行动' : NODE_TYPE_LABEL[type]);
 
 export interface GraphFilterPanelProps {
   theme: V2Theme;
@@ -251,7 +253,7 @@ export default function GraphFilterPanel({
                     aria-hidden="true"
                   />
                   <span className={styles.hitTitle}>{h.node.label}</span>
-                  <span className={styles.hitType}>{NODE_TYPE_LABEL[h.node.type]}</span>
+                  <span className={styles.hitType}>{nodeTypeLabel(h.node.type)}</span>
                 </div>
                 {h.snippet && <p className={styles.hitSnippet}>{h.snippet}</p>}
                 <div className={styles.hitMetaRow}>
@@ -531,7 +533,7 @@ export default function GraphFilterPanel({
                     style={{ backgroundColor: pal.types[t] }}
                     aria-hidden="true"
                   />
-                  <span className={styles.filterName}>{NODE_TYPE_LABEL[t]}</span>
+                  <span className={styles.filterName}>{nodeTypeLabel(t)}</span>
                   <span
                     className={`${styles.filterCount}${count === 0 ? ' ' + styles.filterCountZero : ''}`}
                   >
@@ -546,7 +548,7 @@ export default function GraphFilterPanel({
                     type="button"
                     className={styles.soloBtn}
                     onClick={() => onSoloType(t)}
-                    title={`仅显示「${NODE_TYPE_LABEL[t]}」节点`}
+                    title={`仅显示「${nodeTypeLabel(t)}」节点`}
                   >
                     仅看
                   </button>

@@ -193,7 +193,7 @@ const MODE_LABEL: Record<ChatMode, string> = {
   discuss: '上下文对话',
   explore: '外部探索',
   plan: 'AI 共同规划',
-  practice: '记录实践',
+  practice: '记录行动',
   capture: '直记念头',
   ask: '问我的记录',
 };
@@ -417,6 +417,8 @@ export default function HomeV2Page() {
   const [quickTodoText, setQuickTodoText] = useState('');
   const [quickTodoBusy, setQuickTodoBusy] = useState(false);
   const [togglingTodoIds, setTogglingTodoIds] = useState<Record<string, boolean>>({});
+  const [recentCompletedTodo, setRecentCompletedTodo] = useState<{ id: string; title: string } | null>(null);
+  const capturesSeqRef = useRef(0);
   const [briefingModal, setBriefingModal] = useState<{ open: boolean; tab: BriefingTab }>({
     open: false,
     tab: 'morning',
@@ -872,7 +874,14 @@ export default function HomeV2Page() {
     }
   }, [offlineLocked, initialUrlMode, initialUrlTopicId]);
 
+  const refreshRecentCaptures = useCallback(async () => {
+    const seq = ++capturesSeqRef.current;
+    const capRes = await api.listCaptures(false).catch(() => null);
+    if (capRes && seq === capturesSeqRef.current) setCaptures(capRes.captures ?? []);
+  }, []);
+
   const loadSidebar = useCallback(async () => {
+    const capSeq = ++capturesSeqRef.current;
     const [capRes, attRes, askRes, topicRes, expRes, aiRes, planRes, draftRes, exploreRes, todayRes] =
       await Promise.all([
         api.listCaptures(false).catch(() => null),
@@ -888,7 +897,7 @@ export default function HomeV2Page() {
       ]);
 
     if (todayRes) setTodayOverview(todayRes);
-    if (capRes) setCaptures(capRes.captures ?? []);
+    if (capRes && capSeq === capturesSeqRef.current) setCaptures(capRes.captures ?? []);
     if (attRes) setAttempts(attRes.attempts ?? []);
     if (askRes) setAsks(askRes.queries ?? []);
     if (topicRes) {
@@ -1167,6 +1176,7 @@ export default function HomeV2Page() {
     clearDraft(vaultId, 'home-composer');
     setRestoredDraftNotice(false);
     void startNewBlankConversation(vaultId);
+    void refreshRecentCaptures();
     window.setTimeout(() => textareaRef.current?.focus(), 40);
   }
 
@@ -1457,7 +1467,7 @@ export default function HomeV2Page() {
           if (sessionToken !== chatSessionRef.current) return;
           const cats = new Set<string>();
           for (const s of ctx.sources ?? []) {
-            if (s.ref.startsWith('memory:')) cats.add('个人长期记忆');
+            if (s.ref.startsWith('memory:')) cats.add('个人记忆');
             else if (s.ref.startsWith('resource:')) cats.add('已收藏个人资料');
             else cats.add('相关个人记录');
           }
@@ -1803,7 +1813,7 @@ export default function HomeV2Page() {
           {
             ref: 'memory.search',
             section: 'memory',
-            reason: '本次请求已关闭长期记忆（useMemory=false），服务端不读取也不发送任何长期记忆。',
+            reason: '本次请求已关闭个人记忆（useMemory=false），服务端不读取也不发送任何个人记忆。',
           },
         ];
       }
@@ -2321,7 +2331,7 @@ export default function HomeV2Page() {
       setTurns((prev) =>
         prev.map((t) =>
           t.id === turn.id && t.kind === 'companion'
-            ? { ...t, candidateNote: '每条记忆必须关联真实来源记录，请先保存一条念头、实践或主题。' }
+            ? { ...t, candidateNote: '每条记忆必须关联真实来源记录，请先保存一条念头、行动或主题。' }
             : t
         )
       );
@@ -2434,7 +2444,7 @@ export default function HomeV2Page() {
                 ...t,
                 practiceSaving: false,
                 aiExpDraftLoading: false,
-                candidateNote: errText(e, '整理实践经验失败，请稍后重试。'),
+                candidateNote: errText(e, '整理行动经验失败，请稍后重试。'),
               }
             : t
         )
@@ -2458,6 +2468,8 @@ export default function HomeV2Page() {
             : t
         )
       );
+      setCaptures((prev) => [res.capture, ...prev.filter((c) => c.id !== res.capture.id)]);
+      void refreshRecentCaptures();
       void loadSidebar();
     } catch (e) {
       setTurns((prev) =>
@@ -2699,7 +2711,7 @@ export default function HomeV2Page() {
         );
         void loadSidebar();
       } catch (e) {
-        const msg = errText(e, '保存实践记录失败，原文仍已保留，可点击重试。');
+        const msg = errText(e, '保存行动记录失败，原文仍已保留，可点击重试。');
         setTurns((prev) =>
           prev.map((t) =>
             t.id === turnId && t.kind === 'practice' ? { ...t, saving: false, error: msg } : t
@@ -2735,8 +2747,9 @@ export default function HomeV2Page() {
             t.id === turnId && t.kind === 'capture' ? { ...t, capture: res.capture, error: null } : t
           )
         );
-        // 立即同步到左侧「最近念头」列表，再异步校准其余侧栏计数
+        // 立即同步到工作台「最近记录」，并发起独立刷新防并发覆盖与其余侧栏计数延迟
         setCaptures((prev) => [res.capture, ...prev.filter((c) => c.id !== res.capture.id)]);
+        void refreshRecentCaptures();
         void loadSidebar();
       } catch (e) {
         const msg = errText(e, '保存念头失败，原文仍已保留，可重试或放回输入框修改。');
@@ -3092,7 +3105,7 @@ export default function HomeV2Page() {
       setTurns((prev) =>
         prev.map((t) =>
           t.id === turn.id && t.kind === 'discuss'
-            ? { ...t, candidateNote: '每条记忆必须关联真实来源记录，请先保存一条念头、实践或主题。' }
+            ? { ...t, candidateNote: '每条记忆必须关联真实来源记录，请先保存一条念头、行动或主题。' }
             : t
         )
       );
@@ -3571,7 +3584,7 @@ export default function HomeV2Page() {
       const msg =
         e instanceof ApiError
           ? workspacePlanErrorText(code, e.body?.message || 'AI 经验整理失败，请稍后重试。')
-          : errText(e, '网络异常，未能整理经验，原始实践已安全保存。');
+          : errText(e, '网络异常，未能整理经验，原始行动已安全保存。');
       setTurns((prev) =>
         prev.map((t) =>
           t.id === turnId && t.kind === 'practice'
@@ -3599,6 +3612,7 @@ export default function HomeV2Page() {
         )
       );
       setCaptures((prev) => [res.capture, ...prev.filter((c) => c.id !== res.capture.id)]);
+      void refreshRecentCaptures();
       void loadSidebar();
     } catch (e) {
       const msg = errText(e, '保存念头失败，原文仍已保留，请重试。');
@@ -3839,6 +3853,8 @@ export default function HomeV2Page() {
             : t
         )
       );
+      setCaptures((prev) => [captureObj, ...prev.filter((c) => c.id !== captureObj.id)]);
+      void refreshRecentCaptures();
       void loadSidebar();
     } catch (e) {
       const msg = errText(e, '写入记录库失败，已保留你编辑的草案内容，重试不会重复创建已保存项。');
@@ -3880,7 +3896,7 @@ export default function HomeV2Page() {
       );
       void loadSidebar();
     } catch (e) {
-      const msg = errText(e, '添加尝试失败，请重试。');
+      const msg = errText(e, '添加行动失败，请重试。');
       setTurns((prev) =>
         prev.map((t) =>
           t.id === turn.id && t.kind === 'capture'
@@ -4024,6 +4040,7 @@ export default function HomeV2Page() {
   const todoAttempt = attempts.find((a) => a.state === 'todo' || a.state === 'in_progress');
 
   const activeCfg = aiSettings?.config ?? null;
+  const aiReady = !offlineLocked && Boolean(aiSettings?.configured && aiSettings?.config?.enabled);
   const mergedModels = Array.from(
     new Set([
       ...(activeCfg?.modelId ? [activeCfg.modelId] : []),
@@ -4056,7 +4073,7 @@ export default function HomeV2Page() {
     (next: boolean) => {
       if (!next && submitting) {
         setInflightRevocationNote(
-          '已向服务端提交关闭长期记忆：已发往模型的数据无法撤回；若当前为多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮请求一旦进入传输则在下一轮对话生效。'
+          '已向服务端提交关闭个人记忆：已发往模型的数据无法撤回；若当前为多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮请求一旦进入传输则在下一轮对话生效。'
         );
       } else if (next) {
         setInflightRevocationNote(null);
@@ -4418,11 +4435,11 @@ export default function HomeV2Page() {
                   : mode === 'discuss'
                     ? activeTopicState
                       ? `围绕主题「${activeTopicState.title}」继续讨论（服务端已恢复主题状态）…`
-                      : '上下文对话：结合你的长期记忆与历史记录自然对话…'
+                      : '上下文对话：结合你的个人记忆与历史记录自然对话…'
                     : mode === 'plan'
                       ? 'AI 共同规划：说说你想推进的目标或限制，生成可编辑步骤草案…'
                       : mode === 'practice'
-                        ? '记录一次真实实践：例如「今天调试了串口通信，调整波特率后正常收发」（无 AI 也可保存）…'
+                        ? '记录一次真实行动：例如「今天调试了串口通信，调整波特率后正常收发」（无 AI 也可保存）…'
                         : '问我的记录：输入你想检索并勾选依据回答的问题…'
         }
         aria-label={`${MODE_LABEL[mode]}输入框`}
@@ -4465,7 +4482,7 @@ export default function HomeV2Page() {
               data-testid="home-explore-personalized-privacy-note"
             >
               {!longTermMemoryEnabled
-                ? '账户级长期记忆已全局关闭：保留个性化研究侧重，但不会发送任何个人记忆（以服务端裁决为准）。'
+                ? '账户级个人记忆已全局关闭：保留个性化研究侧重，但不会发送任何个人记忆（以服务端裁决为准）。'
                 : '个人上下文开关已关闭：不会因个性化模式静默开启个人上下文，本次不发送个人记忆。'}
             </span>
           )}
@@ -4740,7 +4757,7 @@ export default function HomeV2Page() {
                 >
                   <span>
                     {activeTopicState ? `切换或退出主题（当前：${activeTopicState.title.slice(0, 12)}）` : '关联或恢复已有主题'}
-                    <span className={styles.smallMenuSub}>当前主题信息：计划进度、实践与未解问题（关记忆时不含已确认决定）</span>
+                    <span className={styles.smallMenuSub}>当前主题信息：计划进度、行动与未解问题（关记忆时不含已确认决定）</span>
                   </span>
                 </button>
                 <button
@@ -4772,8 +4789,8 @@ export default function HomeV2Page() {
                     }}
                   >
                     <span>
-                      本轮长期记忆授权：{useMemoryForTurn ? '开启' : '已关闭'}
-                      <span className={styles.smallMenuSub}>仅控制长期记忆与主题已确认决定；不影响当前会话、历史检索与主动资料</span>
+                      本轮个人记忆授权：{useMemoryForTurn ? '开启' : '已关闭'}
+                      <span className={styles.smallMenuSub}>仅控制个人记忆与主题已确认决定；不影响当前会话、历史检索与主动资料</span>
                     </span>
                   </button>
                 ) : (
@@ -4784,8 +4801,8 @@ export default function HomeV2Page() {
                     onClick={() => setPlusMenuOpen(false)}
                   >
                     <span>
-                      长期记忆：已全局关闭（前往管理） →
-                      <span className={styles.smallMenuSub}>服务端按请求强制拦截，本轮不发送任何长期记忆</span>
+                      个人记忆：已全局关闭（前往管理） →
+                      <span className={styles.smallMenuSub}>服务端按请求强制拦截，本轮不发送任何个人记忆</span>
                     </span>
                   </Link>
                 )}
@@ -4814,7 +4831,7 @@ export default function HomeV2Page() {
                     { intent: null, label: '自然交流（自动理解）', sub: '普通聊天不自动扩大到完整主题记录；由系统按需识别意图' },
                     { intent: 'discuss' as CompanionIntent, label: '上下文讨论', sub: '显式结合当前主题业务状态与历史记录深入讨论' },
                     { intent: 'plan' as CompanionIntent, label: '共同规划', sub: '围绕目标生成可编辑步骤草案' },
-                    { intent: 'recall' as CompanionIntent, label: '问记录', sub: '检索真实历史念头、实践与经验' },
+                    { intent: 'recall' as CompanionIntent, label: '问记录', sub: '检索真实历史念头、行动与经验' },
                     { intent: 'research' as CompanionIntent, label: '外部探索', sub: '查找开源仓库、文献与外部资料' },
                     { intent: 'schedule' as CompanionIntent, label: '日程协调', sub: '结合空闲时段提供排期建议' },
                   ] as const
@@ -4854,7 +4871,7 @@ export default function HomeV2Page() {
                   }}
                 >
                   <span>
-                    记录真实实践
+                    记录真实行动
                     <span className={styles.smallMenuSub}>直接保存行动与观察（无 AI 也可保存）</span>
                   </span>
                 </button>
@@ -4882,7 +4899,7 @@ export default function HomeV2Page() {
                     onClick={() => setPlusMenuOpen(false)}
                   >
                     <span>
-                      继续待办实践
+                      继续待办行动
                       <span className={styles.smallMenuSub}>{todoAttempt.step.slice(0, 18)}</span>
                     </span>
                   </Link>
@@ -4995,8 +5012,8 @@ export default function HomeV2Page() {
                 data-testid="home-memory-toggle"
                 title={
                   useMemoryForTurn
-                    ? '当前已授权使用长期记忆（含主题已确认决定）；点击可为本轮关闭（不影响当前会话、主题业务进度、历史记录检索与主动选中资料）'
-                    : '本轮已关闭长期记忆（发送 useMemory=false，服务端拦截所有长期记忆与主题已确认决定）；点击重新开启'
+                    ? '当前已授权使用个人记忆（含主题已确认决定）；点击可为本轮关闭（不影响当前会话、主题业务进度、历史记录检索与主动选中资料）'
+                    : '本轮已关闭个人记忆（发送 useMemory=false，服务端拦截所有个人记忆与主题已确认决定）；点击重新开启'
                 }
               >
                 <span className={styles.modeLabelText}>
@@ -5005,8 +5022,8 @@ export default function HomeV2Page() {
                       ? '结合个人记忆：开'
                       : '结合个人记忆：关'
                     : useMemoryForTurn
-                      ? '长期记忆：开'
-                      : '长期记忆：关'}
+                      ? '个人记忆：开'
+                      : '个人记忆：关'}
                 </span>
               </button>
             ) : (
@@ -5014,9 +5031,9 @@ export default function HomeV2Page() {
                 to="/memories"
                 className={styles.ghostSelectBtn}
                 data-testid="home-memory-global-off"
-                title="长期记忆已在全局关闭，服务端会按请求拒绝发送任何长期记忆；点击前往管理"
+                title="个人记忆已在全局关闭，服务端会按请求拒绝发送任何个人记忆；点击前往管理"
               >
-                <span className={styles.modeLabelText}>长期记忆：全局关闭</span>
+                <span className={styles.modeLabelText}>个人记忆：全局关闭</span>
               </Link>
             )
           )}
@@ -5074,7 +5091,7 @@ export default function HomeV2Page() {
                 onClick={() => setPrivacyPopOpen((v) => !v)}
                 aria-expanded={privacyPopOpen}
                 aria-label="查看本轮上下文与隐私授权状态"
-                title="点击查看本轮长期记忆、历史对话、主题与主动资料授权透明状态"
+                title="点击查看本轮个人记忆、历史对话、主题与主动资料授权透明状态"
                 data-testid="home-context-privacy-pill"
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -5111,7 +5128,7 @@ export default function HomeV2Page() {
                     }`}
                     data-testid="home-context-status-memory"
                   >
-                    长期记忆：
+                    个人记忆：
                     {!longTermMemoryEnabled
                       ? memorySettingMeta.confirmationState === 'pending_confirm'
                         ? '关闭中（待后端确认）'
@@ -5196,7 +5213,7 @@ export default function HomeV2Page() {
                     <p className="v2-groupNote">
                       尚未配置 AI 模型时，你随时可使用「直记念头」快速记录；填入一次地址与密钥后即可开启统一 AI 伙伴。
                     </p>
-                    <Link to="/settings/ai" className={styles.botLink} onClick={() => setModelPopOpen(false)}>
+                    <Link to="/settings?section=ai" className={styles.botLink} onClick={() => setModelPopOpen(false)}>
                       去配置 AI 模型与工具 →
                     </Link>
                   </>
@@ -5280,7 +5297,7 @@ export default function HomeV2Page() {
 
                     <div className={styles.modelPopFoot}>
                       <span>{activeCfg.enabled ? '模型已就绪' : '当前已停用'}</span>
-                      <Link to="/settings/ai" className={styles.botLink} onClick={() => setModelPopOpen(false)}>
+                      <Link to="/settings?section=ai" className={styles.botLink} onClick={() => setModelPopOpen(false)}>
                         模型、记忆与工具设置 →
                       </Link>
                     </div>
@@ -5330,7 +5347,7 @@ export default function HomeV2Page() {
         <div style={{ padding: '0 6px 6px' }} data-testid="home-pending-candidate-wrap">
           <MemorySuggestionBanner
             candidateMemory={pendingCandidateBanner}
-            promptText="有一条待你确认的候选记忆建议（确认后才会进入长期记忆上下文）"
+            promptText="有一条待你确认的候选记忆建议（确认后才会进入个人记忆上下文）"
             onSaved={() => {
               setDismissedPendingCandIds((prev) => new Set(prev).add(pendingCandidateBanner.id));
               setPendingCandidateBanner(null);
@@ -5401,6 +5418,12 @@ export default function HomeV2Page() {
         revision: currentRevision,
         futureScheduleAction: 'keep',
       });
+      if (nextCompleted) {
+        const title = todo.cleanTitle.length > 20 ? `${todo.cleanTitle.slice(0, 20)}…` : todo.cleanTitle;
+        setRecentCompletedTodo({ id: todo.id, title });
+      } else {
+        setRecentCompletedTodo((prev) => (prev?.id === todo.id ? null : prev));
+      }
       const fresh = await api.getTodayOverview(timezone).catch(() => null);
       if (fresh) setTodayOverview(fresh);
       setTodayRefreshKey((k) => k + 1);
@@ -5502,7 +5525,7 @@ export default function HomeV2Page() {
             >
               <path d="m9 6 6 6-6 6" />
             </svg>
-            <span className={styles.macTodayTitle}>今日时段安排</span>
+            <span className={styles.macTodayTitle}>今日清单</span>
             {totalTodayCount > 0 && (
               <span className={styles.macTodayProgress} data-testid="home-today-progress-badge">
                 {doneTodayCount === totalTodayCount
@@ -5518,7 +5541,7 @@ export default function HomeV2Page() {
           </button>
           <div className={styles.macTodayHeadRight}>
             {todayCardExpanded && totalTodayCount > 0 && (
-              <span className={styles.macTodayHint}>点击任务即可勾选划去</span>
+              <span className={styles.macTodayHint}>勾选圆圈完成，点标题看详情</span>
             )}
             <button
               type="button"
@@ -5577,46 +5600,39 @@ export default function HomeV2Page() {
                 : BUCKET_SHORT_LABEL[todo.bucket];
               const isTimed = Boolean(todo.scheduledStartTime);
               return (
-                <div
-                  key={todo.id}
-                  role="checkbox"
-                  aria-checked={isDone}
-                  tabIndex={0}
-                  className={`${styles.macTodoRow}${isDone ? ' ' + styles.macTodoRowDone : ''}`}
-                  onClick={() => void handleToggleTodayTodo(todo)}
-                  onKeyDown={(e) => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleToggleTodayTodo(todo);
-                    }
-                  }}
-                  data-testid={`home-today-todo-row-${todo.id}`}
-                >
-                  <div className={styles.macTodoLeft}>
-                    <span className={styles.macTodoCheck} aria-hidden="true">
-                      <svg
-                        width="9.5"
-                        height="9.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M20 6 9 17l-5-5" />
-                      </svg>
-                    </span>
-                    <span className={styles.macTodoText}>{todo.cleanTitle}</span>
-                  </div>
-                  <span
-                    className={`${styles.macTodoTime}${isTimed && !isDone ? ' ' + styles.macTodoTimeAccent : ''}`}
+                <div key={todo.id} className={`${styles.macTodoRow}${isDone ? ' ' + styles.macTodoRowDone : ''}`} data-testid={`home-today-todo-row-${todo.id}`}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isDone}
+                    aria-label={`${isDone ? '取消完成' : '标记完成'}：${todo.cleanTitle}`}
+                    disabled={Boolean(togglingTodoIds[todo.id])}
+                    className={styles.macTodoCheckBtn}
+                    onClick={() => void handleToggleTodayTodo(todo)}
+                    data-testid={`home-today-todo-check-${todo.id}`}
                   >
-                    {timeLabel}
-                  </span>
+                    <span className={styles.macTodoCheck} aria-hidden="true">
+                      <svg width="9.5" height="9.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+                    </span>
+                  </button>
+                  <Link to={`/attempt/${todo.id}`} className={styles.macTodoTitleLink} data-testid={`home-today-todo-link-${todo.id}`}>
+                    <span className={styles.macTodoText}>{todo.cleanTitle}</span>
+                  </Link>
+                  <div className={styles.macTodoRight}>
+                    <span className={`${styles.macTodoTime}${isTimed && !isDone ? ' ' + styles.macTodoTimeAccent : ''}`}>{timeLabel}</span>
+                    <Link to={`/attempt/${todo.id}`} className={styles.macTodoDetailHint} aria-label={`查看「${todo.cleanTitle}」详情`}>详情 →</Link>
+                  </div>
                 </div>
               );
             })}
+          </div>
+        )}
+        {recentCompletedTodo && (
+          <div className={styles.macTodoDoneToast} role="status" data-testid="home-today-done-guide">
+            <span className={styles.macTodoDoneToastText}>
+              已完成「{recentCompletedTodo.title}」 · <Link to={`/attempt/${recentCompletedTodo.id}`} className={styles.macTodoDoneToastLink}>记一句结果 →</Link>
+            </span>
+            <button type="button" className={styles.macTodoDoneToastClose} aria-label="关闭提示" onClick={() => setRecentCompletedTodo(null)}>×</button>
           </div>
         )}
       </section>
@@ -5625,56 +5641,22 @@ export default function HomeV2Page() {
   const legacyLeftPlaceholder = false ? (
         <>
           <div className={styles.sideTop}>
-            <button
-              type="button"
-              className={styles.newChatBtn}
-              onClick={startNewChat}
-              data-close-drawer="true"
-              data-testid="home-new-chat-btn"
-            >
-              <span>+ 开启新对话</span>
-              <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>保留历史</span>
+            <button type="button" className={styles.newChatBtn} onClick={startNewChat} data-close-drawer="true" data-testid="home-new-chat-btn">
+              <span>+ 开启新对话</span><span style={{ fontSize: 11, color: 'var(--ink-3)' }}>保留历史</span>
             </button>
           </div>
-
           <div className={styles.convSectionHead}>
-            <h3 className={styles.sideSectionTitle}>
-              {convSnap.showArchived ? '已归档对话' : '最近对话'}
-            </h3>
-            <button
-              type="button"
-              className={styles.convArchiveToggle}
-              data-testid="home-conv-archive-toggle"
-              onClick={() =>
-                void refreshConversationList(vaultId, { showArchived: !convSnap.showArchived })
-              }
-            >
+            <h3 className={styles.sideSectionTitle}>{convSnap.showArchived ? '已归档对话' : '最近对话'}</h3>
+            <button type="button" className={styles.convArchiveToggle} data-testid="home-conv-archive-toggle" onClick={() => void refreshConversationList(vaultId, { showArchived: !convSnap.showArchived })}>
               {convSnap.showArchived ? '返回活跃' : '查看归档'}
             </button>
           </div>
           <div className={styles.convSearchWrap}>
-            <input
-              type="search"
-              className={styles.convSearchInput}
-              value={convSearchInput}
-              onChange={(e) => setConvSearchInput(e.target.value)}
-              placeholder="搜索对话标题或内容…"
-              aria-label="搜索历史对话"
-              data-testid="home-conv-search-input"
-              maxLength={120}
-            />
+            <input type="search" className={styles.convSearchInput} value={convSearchInput} onChange={(e) => setConvSearchInput(e.target.value)} placeholder="搜索对话标题或内容…" aria-label="搜索历史对话" data-testid="home-conv-search-input" maxLength={120} />
           </div>
           {convSnap.conversations.length === 0 ? (
-            <p
-              className="v2-groupNote"
-              style={{ padding: '4px 14px 8px' }}
-              data-testid="home-sidebar-conversations-empty"
-            >
-              {convSearchInput.trim()
-                ? '没有匹配的对话记录。'
-                : convSnap.showArchived
-                  ? '暂无已归档对话。'
-                  : '发送消息后会自动保存在此，切页或重启均可继续。'}
+            <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }} data-testid="home-sidebar-conversations-empty">
+              {convSearchInput.trim() ? '没有匹配的对话记录。' : convSnap.showArchived ? '暂无已归档对话。' : '发送消息后会自动保存在此，切页或重启均可继续。'}
             </p>
           ) : (
             convSnap.conversations.slice(0, 12).map((conv: Conversation, i: number) => {
@@ -5831,107 +5813,52 @@ export default function HomeV2Page() {
           )}
 
           <h3 className={styles.sideSectionTitle}>最近念头</h3>
-          {captures.length === 0 && (
-            <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }} data-testid="home-sidebar-captures-empty">
-              还没有记录过念头。
-            </p>
-          )}
+          {captures.length === 0 && <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }} data-testid="home-sidebar-captures-empty">还没有记录过念头。</p>}
           {captures.slice(0, 6).map((c, i) => (
-            <Link
-              key={c.id}
-              to={'/capture/' + c.id}
-              className="v2-leftItem"
-              data-testid="home-sidebar-capture-item"
-              data-capture-id={c.id}
-              style={{ '--i': Math.min(i, 6) } as React.CSSProperties}
-            >
+            <Link key={c.id} to={'/capture/' + c.id} className="v2-leftItem" data-testid="home-sidebar-capture-item" data-capture-id={c.id} style={{ '--i': Math.min(i, 6) } as React.CSSProperties}>
               <span className="v2-leftTitle">{c.rawText}</span>
               <span className="v2-leftMeta">{dayLabel(c.createdAt, timezone, todayDateKey(timezone))}</span>
             </Link>
           ))}
-          <Link to="/search" className="v2-leftMore" data-testid="home-sidebar-captures-all">
-            查看全部念头（{captures.length}） →
-          </Link>
+          <Link to="/search" className="v2-leftMore" data-testid="home-sidebar-captures-all">查看全部念头（{captures.length}） →</Link>
 
           <h3 className={styles.sideSectionTitle}>规划与草案</h3>
           {pendingPlanDrafts.slice(0, 3).map((d, i) => (
-            <Link
-              key={d.id}
-              to={`/plans?draft=${encodeURIComponent(d.id)}`}
-              className="v2-leftItem"
-              style={{ '--i': Math.min(i, 6) } as React.CSSProperties}
-            >
+            <Link key={d.id} to={`/plans?draft=${encodeURIComponent(d.id)}`} className="v2-leftItem" style={{ '--i': Math.min(i, 6) } as React.CSSProperties}>
               <span className="v2-leftTitle">{d.content.title}</span>
-              <span className="v2-leftMeta">
-                草案 · {PLAN_DRAFT_STATUS_LABEL[d.status]} · {d.content.steps.length} 步
-              </span>
+              <span className="v2-leftMeta">草案 · {PLAN_DRAFT_STATUS_LABEL[d.status]} · {d.content.steps.length} 步</span>
             </Link>
           ))}
           {recentPlans.slice(0, 3).map((p, i) => (
-            <Link
-              key={p.id}
-              to={`/plans/${p.id}`}
-              className="v2-leftItem"
-              style={{ '--i': Math.min(i + 3, 8) } as React.CSSProperties}
-            >
+            <Link key={p.id} to={`/plans/${p.id}`} className="v2-leftItem" style={{ '--i': Math.min(i + 3, 8) } as React.CSSProperties}>
               <span className="v2-leftTitle">{p.content.title}</span>
-              <span className="v2-leftMeta">
-                {PLAN_STATUS_LABEL[p.status]} · {p.content.steps.length} 步
-              </span>
+              <span className="v2-leftMeta">{PLAN_STATUS_LABEL[p.status]} · {p.content.steps.length} 步</span>
             </Link>
           ))}
-          {pendingPlanDrafts.length === 0 && recentPlans.length === 0 && (
-            <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }}>
-              还没有规划草案或正式计划。
-            </p>
-          )}
-          <Link to="/plans" className="v2-leftMore">
-            全部规划与草案 →
-          </Link>
+          {pendingPlanDrafts.length === 0 && recentPlans.length === 0 && <p className="v2-groupNote" style={{ padding: '4px 14px 8px' }}>还没有规划草案或正式计划。</p>}
+          <Link to="/plans" className="v2-leftMore">全部规划与草案 →</Link>
 
           {recentExplores.length > 0 && (
             <>
               <h3 className={styles.sideSectionTitle}>外部研究记录</h3>
               {recentExplores.slice(0, 4).map((ex, i) => (
-                <Link
-                  key={ex.id}
-                  to={`/research/explore/${encodeURIComponent(ex.id)}`}
-                  className="v2-leftItem"
-                  style={{ '--i': Math.min(i, 4) } as React.CSSProperties}
-                >
+                <Link key={ex.id} to={`/research/explore/${encodeURIComponent(ex.id)}`} className="v2-leftItem" style={{ '--i': Math.min(i, 4) } as React.CSSProperties}>
                   <span className="v2-leftTitle">{ex.question}</span>
-                  <span className="v2-leftMeta">
-                    {EXPLORE_MODE_LABEL[ex.mode as ExploreMode] ?? ex.mode} · {EXPLORE_STATUS_LABEL[ex.status]}
-                  </span>
+                  <span className="v2-leftMeta">{EXPLORE_MODE_LABEL[ex.mode as ExploreMode] ?? ex.mode} · {EXPLORE_STATUS_LABEL[ex.status]}</span>
                 </Link>
               ))}
-              <Link to="/research" className="v2-leftMore">
-                全部外部探索与研究 →
-              </Link>
+              <Link to="/research" className="v2-leftMore">全部外部探索与研究 →</Link>
             </>
           )}
 
           {asks.length > 0 && (
             <>
               <h3 className={styles.sideSectionTitle}>历史问答</h3>
-              {loadingHistory && (
-                <p className="v2-state">
-                  <Spinner />
-                </p>
-              )}
+              {loadingHistory && <p className="v2-state"><Spinner /></p>}
               {asks.slice(0, 4).map((q, i) => (
-                <button
-                  key={q.id}
-                  type="button"
-                  className="v2-leftItem v2-leftBtn"
-                  aria-current={activeAskId === q.id ? 'page' : undefined}
-                  style={{ '--i': Math.min(i, 6) } as React.CSSProperties}
-                  onClick={() => void openHistoryAsk(q)}
-                >
+                <button key={q.id} type="button" className="v2-leftItem v2-leftBtn" aria-current={activeAskId === q.id ? 'page' : undefined} style={{ '--i': Math.min(i, 6) } as React.CSSProperties} onClick={() => void openHistoryAsk(q)}>
                   <span className="v2-leftTitle">{q.question}</span>
-                  <span className="v2-leftMeta">
-                    {dayLabel(q.createdAt, timezone, todayDateKey(timezone))} · {ASK_STATUS_PILL[q.status]?.label ?? q.status}
-                  </span>
+                  <span className="v2-leftMeta">{dayLabel(q.createdAt, timezone, todayDateKey(timezone))} · {ASK_STATUS_PILL[q.status]?.label ?? q.status}</span>
                 </button>
               ))}
             </>
@@ -6115,68 +6042,56 @@ export default function HomeV2Page() {
 
         {turns.length === 0 ? (
           <div className={styles.welcomeWrap} data-testid="home-welcome-stage">
-            {todayScheduleCardNode}
-            <div className={styles.welcomeCenterBlock}>
-              <h1 className={styles.welcomeTitle}>
-                {mode === 'capture'
-                  ? '随手记下一个念头'
-                  : todayOverview
-                    ? `${TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}好，今天想先理清什么？`
-                    : '今天想先理清什么？'}
-              </h1>
-              {!offlineLocked && aiSettings && (!aiSettings.configured || !aiSettings.config?.enabled) && (
-                <p className={styles.welcomeSub}>
-                  无需配置模型即可直接记念头与排今日事项
-                  <Link to="/settings?section=ai">配置 AI 模型 →</Link>
-                </p>
+            <div className={styles.welcomeHero}>
+              <div className={styles.welcomeCenterBlock}>
+                <h1 className={styles.welcomeTitle}>{mode === 'capture' ? '随手记下一个念头' : todayOverview ? `${TIME_BUCKET_LABEL[todayOverview.currentBucket].slice(0, 2)}好，今天想先理清什么？` : '今天想先理清什么？'}</h1>
+                {!offlineLocked && aiSettings && (!aiSettings.configured || !aiSettings.config?.enabled) && (
+                  <p className={styles.welcomeSub}>无需配置模型即可直接记念头与排今日事项<Link to="/settings?section=ai">配置 AI 模型 →</Link></p>
+                )}
+              </div>
+              <div className={styles.composerOuter}>{composerNode}</div>
+              {mode !== 'capture' && !offlineLocked && aiSettings?.configured && aiSettings.config?.enabled && (
+                <div className={styles.starterGrid} data-testid="home-starter-prompts">
+                  {[
+                    { label: '梳理今天需求与优先级', text: '帮我分析今天手头的几件事，拆解一下核心需求并按上午/下午/晚上排个优先级：' },
+                    { label: '理清一个复杂想法', text: '我有个想法现在有点乱，帮我梳理出核心目标、关键取舍和最轻的第一步：' },
+                    { label: '结合现有待办排今天重点', text: '结合我今天已有的安排和未完成待办，帮我看看接下来最该先推进哪 1–2 件事？' },
+                  ].map((starter) => (
+                    <button key={starter.label} type="button" className={styles.starterChip} onClick={() => { selectMode('companion'); setInput(starter.text); window.setTimeout(() => { if (textareaRef.current) { textareaRef.current.focus(); textareaRef.current.setSelectionRange(starter.text.length, starter.text.length); } }, 15); }}>{starter.label}</button>
+                  ))}
+                </div>
               )}
             </div>
-            <div className={styles.composerOuter}>{composerNode}</div>
-            {mode !== 'capture' && !offlineLocked && aiSettings?.configured && aiSettings.config?.enabled && (
-              <div className={styles.starterGrid} data-testid="home-starter-prompts">
-                {[
-                  {
-                    label: '梳理今天需求与优先级',
-                    text: '帮我分析今天手头的几件事，拆解一下核心需求并按上午/下午/晚上排个优先级：',
-                  },
-                  {
-                    label: '理清一个复杂想法',
-                    text: '我有个想法现在有点乱，帮我梳理出核心目标、关键取舍和最轻的第一步：',
-                  },
-                  {
-                    label: '结合现有待办排今天重点',
-                    text: '结合我今天已有的安排和未完成待办，帮我看看接下来最该先推进哪 1–2 件事？',
-                  },
-                ].map((starter) => (
-                  <button
-                    key={starter.label}
-                    type="button"
-                    className={styles.starterChip}
-                    onClick={() => {
-                      selectMode('companion');
-                      setInput(starter.text);
-                      window.setTimeout(() => {
-                        if (textareaRef.current) {
-                          textareaRef.current.focus();
-                          textareaRef.current.setSelectionRange(starter.text.length, starter.text.length);
-                        }
-                      }, 15);
-                    }}
-                  >
-                    {starter.label}
-                  </button>
-                ))}
+            <div className={styles.deskStatsRow} aria-label="工作台概览">
+              <Link to="/search" className={styles.deskStatCard}><span className={styles.deskStatLabel}>念头</span><strong className={styles.deskStatValue}>{captures.length}</strong><span className={styles.deskStatHint}>浏览全部 →</span></Link>
+              <Link to="/topics" className={styles.deskStatCard}><span className={styles.deskStatLabel}>活跃主题</span><strong className={styles.deskStatValue}>{topicsTotal}</strong><span className={styles.deskStatHint}>管理主题 →</span></Link>
+              <Link to="/activity" className={styles.deskStatCard}><span className={styles.deskStatLabel}>近期行动</span><strong className={styles.deskStatValue}>{attempts.length}</strong><span className={styles.deskStatHint}>动态曲线 →</span></Link>
+              <Link to="/experiences" className={styles.deskStatCard}><span className={styles.deskStatLabel}>经验</span><strong className={styles.deskStatValue}>{experiencesTotal}</strong><span className={styles.deskStatHint}>查看经验 →</span></Link>
+            </div>
+            <div className={styles.deskGrid} data-testid="home-today-desk">
+              <div className={styles.deskCol}>
+                <section className={styles.deskCard}>
+                  <div className={styles.deskCardHead}><h2>最近记录</h2><Link to="/search" className={styles.deskMore}>全部 →</Link></div>
+                  {captures.length === 0 ? <p className={styles.deskEmpty}>还没有记录，在上方输入框随手写下一句回车即存。</p> : <div className={styles.deskList}>{captures.slice(0, 8).map((cap) => <Link key={cap.id} to={`/capture/${cap.id}`} className={styles.deskRow}><span className={styles.deskRowTitle}>{cap.rawText.trim().split(/\r?\n/)[0] || '无标题念头'}</span><span className={styles.deskRowMeta}>{dayTimeLabel(cap.createdAt, timezone)}</span></Link>)}</div>}
+                </section>
+                <section className={styles.deskCard}>
+                  <div className={styles.deskCardHead}><h2>近期行动</h2><Link to="/activity" className={styles.deskMore}>动态曲线 →</Link></div>
+                  {attempts.length === 0 ? <p className={styles.deskEmpty}>从念头里拆一个小步行动，这里会自动跟踪进展。</p> : <div className={styles.deskList}>{attempts.slice(0, 4).map((att) => <Link key={att.id} to={`/attempt/${att.id}`} className={styles.deskRow}><span className={styles.deskRowTitle}>{att.step.replace(/^\[(?:优先|上午|下午|晚上|备选)[^\]]*\]\s*/, '') || att.step}</span><span className={styles.deskBadge}>{{ todo: '待办', in_progress: '进行中', done: '已完成', interrupted: '已中断', cancelled: '已放弃' }[att.state]}</span></Link>)}</div>}
+                </section>
               </div>
-            )}
-            <OnboardingGuideCard
-              isEmptyWorkspace={captures.length === 0}
-              timezone={timezone}
-              onMutated={loadSidebar}
-              onStartCapture={() => {
-                setMode('capture');
-                window.setTimeout(() => textareaRef.current?.focus(), 20);
-              }}
-            />
+              <div className={styles.deskCol}>
+                {todayScheduleCardNode}
+                <section className={styles.deskCard}>
+                  <div className={styles.deskCardHead}><h2>活跃主题</h2><Link to="/topics" className={styles.deskMore}>全部 →</Link></div>
+                  {allTopics.length === 0 ? <p className={styles.deskEmpty}>将相关念头归入主题，方便长期梳理与推进。</p> : <div className={styles.deskList}>{allTopics.slice(0, 4).map((tp) => <Link key={tp.id} to={`/topics/${tp.id}`} className={styles.deskRow}><span className={styles.deskRowTitle}>{tp.name}</span><span className={styles.deskRowMeta}>{tp.recordCount ?? tp.memberCount ?? 0} 条</span></Link>)}</div>}
+                </section>
+                <section className={styles.deskCard}>
+                  <div className={styles.deskCardHead}><h2>常用空间</h2></div>
+                  <div className={styles.deskQuickGrid}><Link to="/activity" className={styles.deskQuickBtn}>动态曲线</Link><Link to="/graph" className={styles.deskQuickBtn}>知识大脑</Link><Link to="/diary" className={styles.deskQuickBtn}>成长日记</Link><Link to="/schedule" className={styles.deskQuickBtn}>日程</Link></div>
+                </section>
+              </div>
+            </div>
+            {captures.length === 0 && <OnboardingGuideCard isEmptyWorkspace={true} timezone={timezone} onMutated={loadSidebar} onStartCapture={() => { setMode('capture'); window.setTimeout(() => textareaRef.current?.focus(), 20); }} />}
           </div>
         ) : (
           <>
@@ -6427,7 +6342,7 @@ export default function HomeV2Page() {
                                   </Link>
                                 )}
                                 {(turn.errorCode === 'ai_not_configured' || turn.errorCode === 'ai_disabled') && (
-                                  <Link to="/settings/ai" className={styles.botLink}>
+                                  <Link to="/settings?section=ai" className={styles.botLink}>
                                     前往「AI 模型设置」 →
                                   </Link>
                                 )}
@@ -6473,7 +6388,7 @@ export default function HomeV2Page() {
                                     <>
                                       <Pill kind="done">
                                         已存为念头
-                                        {turn.savedAttemptsCount > 0 ? `（含 ${turn.savedAttemptsCount} 条尝试）` : ''}
+                                        {turn.savedAttemptsCount > 0 ? `（含 ${turn.savedAttemptsCount} 条行动）` : ''}
                                       </Pill>
                                       <Link to={'/capture/' + turn.savedCapture.id} className={styles.botLink}>
                                         打开念头详情 →
@@ -6491,7 +6406,7 @@ export default function HomeV2Page() {
                                           ? '保存中…'
                                           : `一键存为念头${
                                               turn.draftAttempts.filter((a) => a.checked).length > 0
-                                                ? `（含 ${turn.draftAttempts.filter((a) => a.checked).length} 条尝试）`
+                                                ? `（含 ${turn.draftAttempts.filter((a) => a.checked).length} 条行动）`
                                                 : ''
                                             }`}
                                       </button>
@@ -6518,7 +6433,7 @@ export default function HomeV2Page() {
                                       className={styles.primaryTinyBtn}
                                       onClick={() => openManualDraft(turn)}
                                     >
-                                      存为念头 / 尝试
+                                      存为念头 / 行动
                                     </button>
                                   )}
 
@@ -6577,12 +6492,12 @@ export default function HomeV2Page() {
                                 <div className={styles.draftBox}>
                                   <div className={styles.botCardHead}>
                                     <span className="v2-fieldLabel" style={{ margin: 0 }}>
-                                      整理为念头与尝试（可微调后再存）
+                                      整理为念头与行动（可微调后再存）
                                     </span>
                                     {turn.savedCapture ? (
                                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                                         <Pill kind="done">
-                                          已存{turn.savedAttemptsCount > 0 ? `（含 ${turn.savedAttemptsCount} 条尝试）` : ''}
+                                          已存{turn.savedAttemptsCount > 0 ? `（含 ${turn.savedAttemptsCount} 条行动）` : ''}
                                         </Pill>
                                         <Link to={'/capture/' + turn.savedCapture.id} className={styles.botLink}>
                                           打开念头详情 →
@@ -6640,7 +6555,7 @@ export default function HomeV2Page() {
                                   {turn.draftAttempts.length > 0 && (
                                     <div className={styles.draftAttemptList}>
                                       <span className={styles.draftFieldLabel}>
-                                        建议的尝试步骤（可直接编辑，保存为「待尝试」，结果留待你亲自执行后填写）
+                                        建议的行动步骤（可直接编辑，保存为「待办」，结果留待你亲自执行后填写）
                                       </span>
                                       {turn.draftAttempts.map((att, idx) => (
                                         <div key={att.opId} className={styles.draftAttemptItem}>
@@ -6689,7 +6604,7 @@ export default function HomeV2Page() {
                                                 );
                                               }}
                                             />
-                                            <span className="v2-hint">待尝试 · 结果需亲自实测后填写</span>
+                                            <span className="v2-hint">待办 · 结果需亲自实测后填写</span>
                                           </div>
                                         </div>
                                       ))}
@@ -6721,7 +6636,7 @@ export default function HomeV2Page() {
                                             }
                                           }}
                                           placeholder="可补充一条想顺手去试的步骤（回车添加）…"
-                                          aria-label="补充尝试步骤"
+                                          aria-label="补充行动步骤"
                                           maxLength={500}
                                         />
                                         <Button
@@ -6742,7 +6657,7 @@ export default function HomeV2Page() {
                                             ? '保存中…'
                                             : `一键保存到记录库${
                                                 turn.draftAttempts.filter((a) => a.checked).length > 0
-                                                  ? `（含 ${turn.draftAttempts.filter((a) => a.checked).length} 条尝试）`
+                                                  ? `（含 ${turn.draftAttempts.filter((a) => a.checked).length} 条行动）`
                                                   : ''
                                               }`}
                                         </Button>
@@ -6962,7 +6877,7 @@ export default function HomeV2Page() {
                                   重试
                                 </Button>
                                 {(turn.errorCode === 'ai_not_configured' || turn.errorCode === 'ai_disabled') && (
-                                  <Link to="/settings/ai" className={styles.botLink}>
+                                  <Link to="/settings?section=ai" className={styles.botLink}>
                                     前往「AI 模型设置」 →
                                   </Link>
                                 )}
@@ -7024,7 +6939,7 @@ export default function HomeV2Page() {
                                 </Button>
                                 {(turn.errorCode === 'ai_not_configured' ||
                                   turn.errorCode === 'ai_disabled') && (
-                                  <Link to="/settings/ai" className={styles.botLink}>
+                                  <Link to="/settings?section=ai" className={styles.botLink}>
                                     前往「AI 模型设置」 →
                                   </Link>
                                 )}
@@ -7195,7 +7110,7 @@ export default function HomeV2Page() {
                                   前往规划页手动新建计划 →
                                 </Link>
                                 {(turn.errorCode === 'ai_not_configured' || turn.errorCode === 'ai_disabled') && (
-                                  <Link to="/settings/ai" className={styles.botLink}>
+                                  <Link to="/settings?section=ai" className={styles.botLink}>
                                     前往「AI 模型设置」 →
                                   </Link>
                                 )}
@@ -7221,7 +7136,7 @@ export default function HomeV2Page() {
                               <p className={styles.botLead} style={{ margin: 0 }}>
                                 已采纳 {turn.confirmedPlan.content.steps.length} 个步骤
                                 {turn.scheduledCount > 0 ? `，并独立安排了 ${turn.scheduledCount} 条日程` : ''}
-                                。你可以随时在计划页开始实践、暂停、调整或放弃。
+                                。你可以随时在计划页开始行动、暂停、调整或放弃。
                               </p>
                             </div>
                           )}
@@ -7262,7 +7177,7 @@ export default function HomeV2Page() {
                         <div className={styles.botCard} data-testid="home-practice-turn">
                           {turn.saving && (
                             <p className={styles.botLead}>
-                              <Spinner label="正在保存真实实践记录…" />
+                              <Spinner label="正在保存真实行动记录…" />
                             </p>
                           )}
 
@@ -7286,12 +7201,12 @@ export default function HomeV2Page() {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                               <div className={styles.botCardHead}>
                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <Pill kind="done">已保存真实实践</Pill>
+                                  <Pill kind="done">已保存真实行动</Pill>
                                   {turn.topicName && <Pill kind="idle">主题：{turn.topicName}</Pill>}
                                   {turn.planStepLabel && <Pill kind="active">{turn.planStepLabel}</Pill>}
                                 </div>
                                 <Link to={`/attempt/${turn.practice.id}`} className={styles.botLink}>
-                                  打开实践详情 →
+                                  打开行动详情 →
                                 </Link>
                               </div>
 
@@ -7309,7 +7224,8 @@ export default function HomeV2Page() {
                                 <button
                                   type="button"
                                   className={styles.primaryTinyBtn}
-                                  disabled={turn.aiDraftLoading}
+                                  disabled={turn.aiDraftLoading || !aiReady}
+                                  title={!aiReady ? '需先配置并启用 AI 模型' : undefined}
                                   onClick={() =>
                                     void requestPracticeExperienceDraft(turn.id, turn.practice!.id)
                                   }
@@ -7317,6 +7233,11 @@ export default function HomeV2Page() {
                                 >
                                   {turn.aiDraftLoading ? 'AI 正在整理经验…' : '请 AI 整理经验'}
                                 </button>
+                                {!aiReady && (
+                                  <span className={styles.aiHintInline} data-testid="home-practice-ai-hint">
+                                    需配置 AI · <Link to="/settings?section=ai" className={styles.botLink}>前往设置 →</Link>
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   className={styles.ghostActionBtn}
@@ -7357,7 +7278,7 @@ export default function HomeV2Page() {
                                   initialContent={turn.practice.resultText || turn.practice.step}
                                   sourceRef={`attempt:${turn.practice.id}`}
                                   sourceTitle={turn.practice.step}
-                                  promptText="这条实践记录可能对未来的学习规划或排查有帮助，是否保存为个人记忆？"
+                                  promptText="这条行动记录可能对未来的学习规划或排查有帮助，是否保存为个人记忆？"
                                   onDismiss={() =>
                                     setTurns((prev) =>
                                       prev.map((t) =>
@@ -7432,7 +7353,7 @@ export default function HomeV2Page() {
 
                               {turn.aiDraftLoading && (
                                 <p className={styles.botLead}>
-                                  <Spinner label="AI 正在基于你的真实实践整理可编辑经验建议…" />
+                                  <Spinner label="AI 正在基于你的真实行动整理可编辑经验建议…" />
                                 </p>
                               )}
 
@@ -7443,7 +7364,7 @@ export default function HomeV2Page() {
                                   </p>
                                   {(turn.aiDraftErrorCode === 'ai_not_configured' ||
                                     turn.aiDraftErrorCode === 'ai_disabled') && (
-                                    <Link to="/settings/ai" className={styles.botLink}>
+                                    <Link to="/settings?section=ai" className={styles.botLink}>
                                       前往「AI 模型设置」配置或启用 →
                                     </Link>
                                   )}
@@ -7561,7 +7482,7 @@ export default function HomeV2Page() {
                                     className={styles.botLink}
                                     data-testid="home-capture-open-detail"
                                   >
-                                    打开念头详情 →
+                                    打开编辑 →
                                   </Link>
                                 </div>
                               </div>
@@ -7594,7 +7515,7 @@ export default function HomeV2Page() {
                                       className={styles.addedAttemptItem}
                                     >
                                       <span>试一步：{a.step}</span>
-                                      <Pill kind="idle">未开始</Pill>
+                                      <Pill kind="idle">待办</Pill>
                                     </Link>
                                   ))}
                                 </div>
@@ -7619,7 +7540,7 @@ export default function HomeV2Page() {
                                     if (e.key === 'Enter' && !composing) void addInlineAttempt(turn);
                                   }}
                                   placeholder="例如：先做一次 10 分钟对照小测试…"
-                                  aria-label="追加下一步尝试"
+                                  aria-label="追加行动"
                                   maxLength={500}
                                 />
                                 <Button
@@ -7639,7 +7560,7 @@ export default function HomeV2Page() {
                         <div className={styles.botCard}>
                           {turn.searching && (
                             <p className={styles.botLead}>
-                              <Spinner label="正在检索本机相关念头与尝试记录…" />
+                              <Spinner label="正在检索本机相关念头与行动记录…" />
                             </p>
                           )}
 
@@ -7673,7 +7594,7 @@ export default function HomeV2Page() {
                                       <span className={styles.pickText}>
                                         <span className={styles.pickTitle}>{c.title}</span>
                                         <span className={styles.pickSub}>
-                                          {c.type === 'attempt' ? '尝试' : '念头'} · {c.snippet}
+                                          {c.type === 'attempt' ? '行动' : '念头'} · {c.snippet}
                                         </span>
                                       </span>
                                     </label>
@@ -7688,7 +7609,7 @@ export default function HomeV2Page() {
                                   </p>
                                   {turn.preview && (!turn.preview.ai.configured || !turn.preview.ai.enabled) && (
                                     <div>
-                                      <Link to="/settings/ai" className={styles.botLink}>
+                                      <Link to="/settings?section=ai" className={styles.botLink}>
                                         前往「AI 模型设置」配置或启用 →
                                       </Link>
                                     </div>
@@ -7904,7 +7825,7 @@ export default function HomeV2Page() {
         open={briefingModal.open}
         initialTab={briefingModal.tab}
         timezone={timezone}
-        aiReady={!offlineLocked && Boolean(aiSettings?.configured && aiSettings?.config?.enabled)}
+        aiReady={aiReady}
         useMemory={effectiveUseMemory}
         onClose={() => setBriefingModal((prev) => ({ ...prev, open: false }))}
         onDataChanged={() => {

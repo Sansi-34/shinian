@@ -8,16 +8,7 @@
  *  - 布局节点坐标与缩放/平移状态按工作空间和视图范围自动持久化与恢复；
  *  - 大规模节点按需渲染（视口降载、事件驱动静态底纹零空转 RAF、局部弹簧牵引）。
  */
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties } from 'react';
 import cytoscape from 'cytoscape';
 import fcose from 'cytoscape-fcose';
 import type { GraphNodeType } from '../../types';
@@ -25,22 +16,9 @@ import { todayDateKey, useDisplayTimezone } from '../../scheduleTime';
 import { dayLabel } from '../format';
 import { prefersReducedMotionNow } from '../preferences';
 import type { V2Theme } from '../theme';
-import {
-  clearGraphViewport,
-  readGraphViewport,
-  saveGraphViewport,
-  type GraphLayoutMode,
-  type GraphVisualPrefs,
-} from '../desktop/graphPrefs';
+import { clearGraphViewport, readGraphViewport, saveGraphViewport, type GraphLayoutMode, type GraphVisualPrefs } from '../desktop/graphPrefs';
 import { buildOrganicLayoutOptions, computeMultiHopExploration } from './graphModel';
-import {
-  edgeColorForSemantic,
-  getBrainPalette,
-  NODE_TYPE_LABEL,
-  ORIGIN_LABEL,
-  STATUS_LABEL,
-  withAlpha,
-} from './palette';
+import { edgeColorForSemantic, getBrainPalette, NODE_TYPE_LABEL, ORIGIN_LABEL, STATUS_LABEL, withAlpha } from './palette';
 import type { BrainEdge, BrainNode, FilteredBrainView } from './types';
 import styles from '../GraphV2Page.module.css';
 
@@ -80,6 +58,8 @@ interface GraphCanvasProps {
   rightPanelOpen?: boolean;
   onToggleRightPanel?: () => void;
   inspectorTitle?: string;
+  leftPanelOpen?: boolean;
+  onToggleLeftPanel?: () => void;
 }
 
 function shortLabel(text: string, max: number): string {
@@ -91,9 +71,7 @@ function animMs(ms: number): number {
   return prefersReducedMotionNow() ? 0 : ms;
 }
 
-/**
- * 计算让图谱稳居画布视觉正中央的舒适视口（自动避让底部 HUD，并钳制少节点时的最大自动放大倍率）
- */
+/** 自适应缩放节点群以充分利用画布空间，少节点放宽自动放大上限并避让顶部按钮与底部 HUD */
 function computeComfortableViewport(cy: cytoscape.Core): {
   zoom: number;
   pan: { x: number; y: number };
@@ -109,88 +87,143 @@ function computeComfortableViewport(cy: cytoscape.Core): {
   const cyModel = (bb.y1 + bb.y2) / 2;
 
   if (nodes.length === 1 || (bb.w < 4 && bb.h < 4)) {
-    const zoom = 1.22;
-    return {
-      zoom,
-      pan: {
-        x: w / 2 - cx * zoom,
-        y: (h - 14) / 2 - cyModel * zoom,
-      },
-    };
+    const zoom = 1.32;
+    return { zoom, pan: { x: w / 2 - cx * zoom, y: (h - 14) / 2 - cyModel * zoom } };
   }
 
-  const padX = Math.min(88, w * 0.16);
-  const padTop = Math.min(68, h * 0.13);
-  const padBottom = Math.min(88, h * 0.16);
+  const padX = Math.min(104, Math.max(68, w * 0.13));
+  const padTop = Math.min(78, Math.max(58, h * 0.11));
+  const padBottom = Math.min(92, Math.max(68, h * 0.13));
   const availW = Math.max(64, w - padX * 2);
   const availH = Math.max(64, h - padTop - padBottom);
   const rawZoom = Math.min(availW / Math.max(1, bb.w), availH / Math.max(1, bb.h));
-  const maxAutoZoom = nodes.length <= 8 ? 1.28 : 1.38;
+  const maxAutoZoom = nodes.length <= 6 ? 1.68 : nodes.length <= 16 ? 1.52 : nodes.length <= 32 ? 1.42 : 1.35;
   const zoom = Math.max(0.22, Math.min(maxAutoZoom, rawZoom));
-  const targetScreenX = w / 2;
-  const targetScreenY = padTop + availH / 2;
-
   return {
     zoom,
-    pan: {
-      x: targetScreenX - cx * zoom,
-      y: targetScreenY - cyModel * zoom,
-    },
+    pan: { x: w / 2 - cx * zoom, y: padTop + availH / 2 - cyModel * zoom },
   };
 }
 
-/**
- * 检测恢复缓存或窗口缩放后的节点群是否掉到视口边缘外或严重偏离画布中心
- */
+/** 针对少量节点自适应提高斥力、理想边长与画布边距，避免挤成中央小团簇 */
+function buildAdaptiveLayoutOptions(
+  mode: GraphLayoutMode,
+  nodeCount: number,
+  largeGraphMode: boolean,
+  w: number,
+  h: number
+): cytoscape.LayoutOptions {
+  const base = buildOrganicLayoutOptions(mode, nodeCount, largeGraphMode) as unknown as Record<string, unknown>;
+  if (largeGraphMode || nodeCount > 60) return base as unknown as cytoscape.LayoutOptions;
+  const isSparse = nodeCount <= 12;
+  const isSmall = nodeCount > 12 && nodeCount <= 28;
+  const minDim = Math.max(320, Math.min(w || 900, h || 700));
+  const pad = Math.max(56, Math.round(minDim * (isSparse ? 0.1 : 0.08)));
+
+  if (mode === 'concentric') {
+    return {
+      ...base,
+      padding: pad,
+      minNodeSpacing: isSparse ? 112 : isSmall ? 84 : 54,
+      spacingFactor: isSparse ? 1.45 : isSmall ? 1.25 : 1.05,
+    } as unknown as cytoscape.LayoutOptions;
+  }
+  if (mode === 'circle') {
+    return {
+      ...base,
+      padding: pad,
+      spacingFactor: isSparse ? 1.4 : isSmall ? 1.2 : 1.05,
+      radius: isSparse ? Math.min(260, Math.max(150, minDim * 0.34)) : undefined,
+      avoidOverlap: true,
+    } as unknown as cytoscape.LayoutOptions;
+  }
+
+  const isCluster = mode === 'cluster';
+  const idealEdgeLength = isSparse ? (isCluster ? 132 : 168) : isSmall ? (isCluster ? 102 : 128) : isCluster ? 76 : 94;
+  const nodeRepulsion = isSparse ? (isCluster ? 16000 : 24000) : isSmall ? (isCluster ? 11000 : 15500) : isCluster ? 7200 : 9800;
+  const nodeSeparation = isSparse ? (isCluster ? 110 : 140) : isSmall ? (isCluster ? 84 : 108) : isCluster ? 60 : 76;
+  const gravity = isSparse ? (isCluster ? 0.18 : 0.11) : isSmall ? (isCluster ? 0.24 : 0.16) : isCluster ? 0.34 : 0.24;
+  return {
+    ...base,
+    padding: pad,
+    idealEdgeLength,
+    nodeRepulsion,
+    nodeSeparation,
+    edgeElasticity: isCluster ? 0.42 : 0.36,
+    gravity,
+    gravityRange: isSparse ? 5.2 : isSmall ? 4.6 : 4.0,
+    numIter: isSparse ? 2600 : 2200,
+    tilingPaddingVertical: isSparse ? 68 : isSmall ? 48 : 32,
+    tilingPaddingHorizontal: isSparse ? 88 : isSmall ? 64 : 40,
+  } as unknown as cytoscape.LayoutOptions;
+}
+
+/** 稀疏图布局兜底：若任意两节点模型间距过小，以质心柔和等比拉开（不破坏拓扑） */
+function spreadSparseLayoutIfNeeded(cy: cytoscape.Core): void {
+  const nodes = cy.nodes();
+  const n = nodes.length;
+  if (n < 2 || n > 28) return;
+  const pts = nodes.map((el) => el.position());
+  let minDist = Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i += 1) {
+    sumX += pts[i].x;
+    sumY += pts[i].y;
+    for (let j = i + 1; j < n; j += 1) {
+      const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+      if (d > 0.01 && d < minDist) minDist = d;
+    }
+  }
+  const targetMin = n <= 12 ? 124 : 96;
+  if (!Number.isFinite(minDist) || minDist >= targetMin) return;
+  const scale = Math.min(1.85, targetMin / minDist);
+  const cx = sumX / n;
+  const cyM = sumY / n;
+  cy.batch(() => {
+    nodes.forEach((el, i) => {
+      el.position({ x: cx + (pts[i].x - cx) * scale, y: cyM + (pts[i].y - cyM) * scale });
+    });
+  });
+}
+
+function zoomAtCenter(cy: cytoscape.Core, factor: number, animate = true): void {
+  if (cy.destroyed()) return;
+  const next = Math.max(0.2, Math.min(3.5, cy.zoom() * factor));
+  const dur = animate ? animMs(160) : 0;
+  const target = { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } };
+  if (dur === 0) cy.zoom(target);
+  else cy.animate({ zoom: target, duration: dur });
+}
+
 function isViewportOffCenterOrClipped(cy: cytoscape.Core): boolean {
   const w = cy.width();
   const h = cy.height();
-  if (w <= 40 || h <= 40 || cy.nodes().length === 0) return false;
+  const count = cy.nodes().length;
+  if (w <= 40 || h <= 40 || count === 0) return false;
   const rbb = cy.nodes().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
   if (!Number.isFinite(rbb.x1) || !Number.isFinite(rbb.y1)) return true;
-
   const clipped = rbb.x1 < 22 || rbb.y1 < 22 || rbb.x2 > w - 22 || rbb.y2 > h - 54;
   if (clipped) {
     if (rbb.w <= w - 56 && rbb.h <= h - 84) return true;
     const interW = Math.min(rbb.x2, w - 16) - Math.max(rbb.x1, 16);
     const interH = Math.min(rbb.y2, h - 48) - Math.max(rbb.y1, 16);
-    if (interW < Math.min(80, rbb.w * 0.35) || interH < Math.min(80, rbb.h * 0.35)) {
-      return true;
-    }
+    if (interW < Math.min(80, rbb.w * 0.35) || interH < Math.min(80, rbb.h * 0.35)) return true;
   }
-
   const rcx = (rbb.x1 + rbb.x2) / 2;
   const rcy = (rbb.y1 + rbb.y2) / 2;
-  if (
+  return (
     rbb.w <= w * 0.85 &&
     rbb.h <= h * 0.85 &&
     (Math.abs(rcx - w / 2) > w * 0.1 || Math.abs(rcy - (h - 14) / 2) > h * 0.08)
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function GraphCanvas(
   {
-    view,
-    theme,
-    layout,
-    graphPrefs,
-    scopeKey,
-    focusNodeId,
-    selectedNodeId,
-    selectedEdgeId,
-    exploreDepth,
-    searchHitIds,
-    onSelectNode,
-    onSelectEdge,
-    onOpenNode,
-    onViewportSaved,
-    onZoomChange,
-    rightPanelOpen,
-    onToggleRightPanel,
-    inspectorTitle,
+    view, theme, layout, graphPrefs, scopeKey, focusNodeId, selectedNodeId, selectedEdgeId,
+    exploreDepth, searchHitIds, onSelectNode, onSelectEdge, onOpenNode, onViewportSaved,
+    onZoomChange, rightPanelOpen, onToggleRightPanel, inspectorTitle, leftPanelOpen, onToggleLeftPanel,
   },
   ref
 ) {
@@ -247,26 +280,11 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
     drawOverlayRef.current();
   }, [selectedNodeId, selectedEdgeId, exploreDepth, searchHitIds]);
 
-  useEffect(() => {
-    physicsEnabledRef.current = physicsEnabled;
-  }, [physicsEnabled]);
-
-  useEffect(() => {
-    themeRef.current = theme;
-  }, [theme]);
-
-  useEffect(() => {
-    layoutRef.current = layout;
-  }, [layout]);
-
-  useEffect(() => {
-    scopeKeyRef.current = scopeKey;
-  }, [scopeKey]);
-
-  useEffect(() => {
-    labelThresholdRef.current = graphPrefs.labelZoomThreshold;
-    syncVisualStateRef.current();
-  }, [graphPrefs.labelZoomThreshold]);
+  useEffect(() => { physicsEnabledRef.current = physicsEnabled; }, [physicsEnabled]);
+  useEffect(() => { themeRef.current = theme; }, [theme]);
+  useEffect(() => { layoutRef.current = layout; }, [layout]);
+  useEffect(() => { scopeKeyRef.current = scopeKey; }, [scopeKey]);
+  useEffect(() => { labelThresholdRef.current = graphPrefs.labelZoomThreshold; syncVisualStateRef.current(); }, [graphPrefs.labelZoomThreshold]);
 
   // 结构签名：只有节点/边实际集合或核心渲染开关变化时才重建 Cytoscape 实例，避免不必要的重算
   const structureKey = useMemo(() => {
@@ -441,7 +459,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             id: n.id,
             type: n.type,
             degree: deg,
-            label: shortLabel(n.label, 14),
+            label: shortLabel(n.label, 12),
             hoverLabel: shortLabel(n.label, 22),
             fill: n.contentWithheld ? withAlpha(pal.inkMuted, 0.7) : withAlpha(solid, 0.9),
             activeFill: solid,
@@ -514,8 +532,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             color: 'data(mutedLabelColor)',
             'text-valign': 'bottom',
             'text-halign': 'center',
-            'text-margin-y': 5,
-            'text-max-width': '136px',
+            'text-margin-y': 6,
+            'text-max-width': '116px',
             'text-wrap': 'none',
             'text-outline-width': 2.2,
             'text-outline-color': 'data(halo)',
@@ -526,22 +544,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             'transition-timing-function': 'ease-out',
           },
         },
-        {
-          selector: 'node[?hasContradiction]',
-          style: {
-            'border-width': 1.15,
-            'border-color': pal.edgeContradict,
-            'border-opacity': 0.9,
-          },
-        },
-        {
-          selector: 'node[?contentWithheld]',
-          style: {
-            'border-style': 'dashed',
-            'border-width': 1.1,
-            'border-color': pal.inkMuted,
-          },
-        },
+        { selector: 'node[?hasContradiction]', style: { 'border-width': 1.15, 'border-color': pal.edgeContradict, 'border-opacity': 0.9 } },
+        { selector: 'node[?contentWithheld]', style: { 'border-style': 'dashed', 'border-width': 1.1, 'border-color': pal.inkMuted } },
         {
           selector: 'edge',
           style: {
@@ -564,87 +568,17 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             'transition-timing-function': 'ease-out',
           },
         },
-        {
-          selector: 'edge[semanticType = "references"], edge[semanticType = "depends_on"]',
-          style: {
-            'line-style': 'dashed',
-            'line-dash-pattern': [4, 3],
-          },
-        },
-        {
-          selector: 'edge[semanticType = "supports"], edge[semanticType = "evidence"]',
-          style: {
-            width: 0.88,
-          },
-        },
-        {
-          selector: 'edge[semanticType = "contradicts"]',
-          style: {
-            width: 1.1,
-            'line-style': 'dashed',
-            'line-dash-pattern': [5, 3],
-            'curve-style': 'bezier',
-          },
-        },
-        {
-          selector: 'edge[status = "pending"]',
-          style: {
-            width: 0.98,
-            'line-style': 'dotted',
-            'curve-style': 'bezier',
-          },
-        },
-        {
-          selector: 'edge[status = "rejected"]',
-          style: {
-            width: 0.75,
-            'line-style': 'dotted',
-            opacity: 0.52,
-          },
-        },
-        {
-          selector: 'edge.hop1',
-          style: {
-            width: 1.35,
-            'line-color': 'data(activeColor)',
-            label: 'data(edgeLabel)',
-            opacity: 0.98,
-          },
-        },
-        {
-          selector: 'edge.hop2',
-          style: {
-            width: 1.0,
-            'line-color': 'data(activeColor)',
-            opacity: 0.62,
-          },
-        },
-        {
-          selector: 'edge.hop3',
-          style: {
-            width: 0.85,
-            'line-color': 'data(activeColor)',
-            opacity: 0.36,
-          },
-        },
-        {
-          selector: 'edge.selectedEdge',
-          style: {
-            width: 1.75,
-            'line-color': 'data(activeColor)',
-            label: 'data(edgeLabel)',
-            opacity: 1,
-            'z-index': 12,
-          },
-        },
-        {
-          selector: 'node.hop2',
-          style: { opacity: 0.72 },
-        },
-        {
-          selector: 'node.hop3',
-          style: { opacity: 0.46 },
-        },
+        { selector: 'edge[semanticType = "references"], edge[semanticType = "depends_on"]', style: { 'line-style': 'dashed', 'line-dash-pattern': [4, 3] } },
+        { selector: 'edge[semanticType = "supports"], edge[semanticType = "evidence"]', style: { width: 0.88 } },
+        { selector: 'edge[semanticType = "contradicts"]', style: { width: 1.1, 'line-style': 'dashed', 'line-dash-pattern': [5, 3], 'curve-style': 'bezier' } },
+        { selector: 'edge[status = "pending"]', style: { width: 0.98, 'line-style': 'dotted', 'curve-style': 'bezier' } },
+        { selector: 'edge[status = "rejected"]', style: { width: 0.75, 'line-style': 'dotted', opacity: 0.52 } },
+        { selector: 'edge.hop1', style: { width: 1.35, 'line-color': 'data(activeColor)', label: 'data(edgeLabel)', opacity: 0.98 } },
+        { selector: 'edge.hop2', style: { width: 1.0, 'line-color': 'data(activeColor)', opacity: 0.62 } },
+        { selector: 'edge.hop3', style: { width: 0.85, 'line-color': 'data(activeColor)', opacity: 0.36 } },
+        { selector: 'edge.selectedEdge', style: { width: 1.75, 'line-color': 'data(activeColor)', label: 'data(edgeLabel)', opacity: 1, 'z-index': 12 } },
+        { selector: 'node.hop2', style: { opacity: 0.72 } },
+        { selector: 'node.hop3', style: { opacity: 0.46 } },
         {
           selector: 'node.hover, node.selectedNode, node.searchHit',
           style: {
@@ -660,23 +594,15 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             'z-index': 10,
           },
         },
-        {
-          selector: 'node.dim',
-          style: { opacity: 0.11, 'text-opacity': 0 },
-        },
-        {
-          selector: 'edge.dim',
-          style: { opacity: 0.04, label: '' },
-        },
-        {
-          selector: 'node.hideLabel',
-          style: { 'text-opacity': 0 },
-        },
+        { selector: 'node.dim', style: { opacity: 0.11, 'text-opacity': 0 } },
+        { selector: 'edge.dim', style: { opacity: 0.04, label: '' } },
+        { selector: 'node.hideLabel', style: { 'text-opacity': 0 } },
       ],
       layout: { name: 'preset' },
     });
 
     // 统一管理：多层关联高亮 + 搜索高亮 + 视口缩放按需标签 LOD
+    let lastCompactZoom = 0;
     const syncVisualState = () => {
       if (cy.destroyed()) return;
       const latestView = viewRef.current;
@@ -807,8 +733,26 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         // 缩放 + 视口按需标签 LOD：节点较少（<=28）时默认展示精简标签，密集图谱按缩放配额按需显现
         const zoom = cy.zoom();
         const totalNodes = cy.nodes().length;
+        // 手机全景可缩到 30% 左右，避免标题、点击目标随网络一起缩成几像素。
+        const compact = totalNodes <= 28 && cy.width() < 620 && zoom < 1.1;
+        const compactZoom = compact ? Math.round(zoom * 100) / 100 : 0;
+        if (lastCompactZoom !== compactZoom) {
+          lastCompactZoom = compactZoom;
+          if (compact) {
+            cy.nodes().forEach((node) => {
+              const size = (10 + Math.min(6, Number(node.data('degree')) || 0)) / zoom;
+              node.style({
+                'font-size': 11 / zoom, 'text-margin-y': 5 / zoom, 'text-outline-width': 1.6 / zoom,
+                width: size, height: size, 'text-max-width': 112 / zoom, 'text-wrap': 'ellipsis',
+                color: node.data('labelColor'),
+              });
+            });
+          } else {
+            cy.nodes().removeStyle('font-size text-margin-y text-outline-width width height text-max-width text-wrap color');
+          }
+        }
         const showZoomedLabels =
-          zoom >= labelThresholdRef.current || (totalNodes <= 28 && zoom >= 0.72);
+          compact || zoom >= labelThresholdRef.current || (totalNodes <= 28 && zoom >= 0.72);
         cy.nodes().addClass('hideLabel');
 
         if (showZoomedLabels) {
@@ -834,8 +778,25 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
           });
           inViewport.sort((a, b) => b.score - a.score);
           const budget = zoom >= 1.9 ? latestView.viewportLabelBudget * 2 : latestView.viewportLabelBudget;
-          for (let i = 0; i < Math.min(inViewport.length, budget); i += 1) {
-            inViewport[i].el.removeClass('hideLabel');
+          const pan = cy.pan();
+          const placedRects: Array<[number, number, number, number]> = [];
+          const overlaps = (r: [number, number, number, number]) =>
+            placedRects.some((p) => r[0] < p[2] && r[2] > p[0] && r[1] < p[3] && r[3] > p[1]);
+          let shown = 0;
+          for (let i = 0; i < inViewport.length && shown < budget; i += 1) {
+            const el = inViewport[i].el;
+            const forced = revealLabelIds.has(el.id());
+            const mp = el.position();
+            const sx = mp.x * zoom + pan.x;
+            const sy = mp.y * zoom + pan.y;
+            const textLen = String(el.data('label') ?? '').length;
+            const lw = Math.min(126, Math.max(36, textLen * (compact ? 11 : 10.2 * zoom) + 12));
+            const top = sy + ((el.height() || 6) * zoom) / 2 + 4;
+            const rect: [number, number, number, number] = [sx - lw / 2, top, sx + lw / 2, top + 18];
+            if (!forced && overlaps(rect)) continue;
+            placedRects.push(rect);
+            el.removeClass('hideLabel');
+            shown += 1;
           }
         }
 
@@ -976,7 +937,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         forces.set(n.id(), { fx: 0, fy: 0 });
       });
 
-      const idealLen = 78;
+      const idealLen = count <= 12 ? 156 : count <= 28 ? 124 : 84;
       cy.edges().forEach((e) => {
         const sId = e.source().id();
         const tId = e.target().id();
@@ -1003,7 +964,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
       });
 
       const arr = targetNodes.toArray();
-      const minSep = grabbedId ? 54 : 68;
+      const minSep = count <= 12 ? (grabbedId ? 96 : 132) : count <= 28 ? (grabbedId ? 76 : 104) : grabbedId ? 54 : 68;
       for (let i = 0; i < arr.length; i += 1) {
         const idA = arr[i].id();
         const pA = positions.get(idA)!;
@@ -1223,11 +1184,12 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
       }
       layoutRunningRef.current = true;
       const l = cy.layout(
-        buildOrganicLayoutOptions(mode, cy.nodes().length, viewRef.current.largeGraphMode)
+        buildAdaptiveLayoutOptions(mode, cy.nodes().length, viewRef.current.largeGraphMode, cy.width(), cy.height())
       );
       l.one('layoutstop', () => {
         layoutRunningRef.current = false;
         if (cy.destroyed()) return;
+        spreadSparseLayoutIfNeeded(cy);
         applyComfortableCenter(cy, false);
         scheduleSaveViewport(cy);
       });
@@ -1240,7 +1202,13 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
 
     if (canRestorePositions && saved) {
       cy.viewport({ zoom: saved.zoom, pan: saved.pan });
-      if (isViewportOffCenterOrClipped(cy)) {
+      const n = cy.nodes().length;
+      const mbb = cy.nodes().boundingBox({ includeLabels: false, includeOverlays: false });
+      const crampedCache = n >= 2 && n <= 28 && Math.hypot(mbb.w, mbb.h) / Math.sqrt(n) < 72;
+      if (crampedCache) {
+        setRestoredFromCache(false);
+        runOrganicLayout(layoutRef.current, true);
+      } else if (isViewportOffCenterOrClipped(cy)) {
         applyComfortableCenter(cy, false);
         setRestoredFromCache(false);
         scheduleSaveViewport(cy);
@@ -1287,14 +1255,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
 
     return () => {
       stopPhysicsLoop();
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (lodTimerRef.current !== null) {
-        window.clearTimeout(lodTimerRef.current);
-        lodTimerRef.current = null;
-      }
+      if (saveTimerRef.current !== null) { window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
+      if (lodTimerRef.current !== null) { window.clearTimeout(lodTimerRef.current); lodTimerRef.current = null; }
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       ro.disconnect();
       cy.destroy();
@@ -1322,47 +1284,24 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
 
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        const next = Math.min(3.5, cy.zoom() * 1.22);
-        const dur = animMs(160);
-        if (dur === 0) {
-          cy.zoom({ level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
-        } else {
-          cy.animate({
-            zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-            duration: dur,
-          });
-        }
+        zoomAtCenter(cy, 1.22);
       } else if (e.key === '-' || e.key === '_') {
         e.preventDefault();
-        const next = Math.max(0.2, cy.zoom() * 0.82);
-        const dur = animMs(160);
-        if (dur === 0) {
-          cy.zoom({ level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
-        } else {
-          cy.animate({
-            zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-            duration: dur,
-          });
-        }
+        zoomAtCenter(cy, 0.82);
       } else if (e.key === '0') {
         e.preventDefault();
         const vp = computeComfortableViewport(cy);
         if (!vp) return;
         const dur = animMs(220);
-        if (dur === 0) {
-          cy.viewport(vp);
-        } else {
-          cy.animate({ zoom: vp.zoom, pan: vp.pan, duration: dur });
-        }
-      } else if (e.key === 'Escape') {
-        if (selectedNodeIdRef.current || selectedEdgeIdRef.current) {
-          selectedNodeIdRef.current = null;
-          selectedEdgeIdRef.current = null;
-          onSelectNode(null);
-          onSelectEdge(null);
-          syncVisualStateRef.current();
-          drawOverlayRef.current();
-        }
+        if (dur === 0) cy.viewport(vp);
+        else cy.animate({ zoom: vp.zoom, pan: vp.pan, duration: dur });
+      } else if (e.key === 'Escape' && (selectedNodeIdRef.current || selectedEdgeIdRef.current)) {
+        selectedNodeIdRef.current = null;
+        selectedEdgeIdRef.current = null;
+        onSelectNode(null);
+        onSelectEdge(null);
+        syncVisualStateRef.current();
+        drawOverlayRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1381,34 +1320,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         if (dur === 0) cy.viewport(vp);
         else cy.animate({ zoom: vp.zoom, pan: vp.pan, duration: dur });
       },
-      zoomIn() {
-        const cy = cyRef.current;
-        if (!cy || cy.destroyed()) return;
-        const next = Math.min(3.5, cy.zoom() * 1.22);
-        const dur = animMs(160);
-        if (dur === 0) {
-          cy.zoom({ level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
-        } else {
-          cy.animate({
-            zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-            duration: dur,
-          });
-        }
-      },
-      zoomOut() {
-        const cy = cyRef.current;
-        if (!cy || cy.destroyed()) return;
-        const next = Math.max(0.2, cy.zoom() * 0.82);
-        const dur = animMs(160);
-        if (dur === 0) {
-          cy.zoom({ level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
-        } else {
-          cy.animate({
-            zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-            duration: dur,
-          });
-        }
-      },
+      zoomIn() { if (cyRef.current) zoomAtCenter(cyRef.current, 1.22); },
+      zoomOut() { if (cyRef.current) zoomAtCenter(cyRef.current, 0.82); },
       focusNode(nodeId: string, selectNode = true) {
         const cy = cyRef.current;
         if (!cy || cy.destroyed()) return;
@@ -1483,7 +1396,11 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
   const selectedNode = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
 
   return (
-    <div className={`v2-graphWrap ${styles.stageShell}`} data-theme={theme}>
+    <div
+      className={`v2-graphWrap ${styles.stageShell}`}
+      data-theme={theme}
+      data-has-left-toggle={onToggleLeftPanel ? 'true' : undefined}
+    >
       <canvas ref={bgCanvasRef} className={styles.fxCanvas} aria-hidden="true" />
       <div
         ref={wrapRef}
@@ -1549,30 +1466,38 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         </div>
       )}
 
+      {/* 左上角「探索与筛选」折叠开关（与右上角检视栏按钮对称） */}
+      {onToggleLeftPanel && (
+        <div className={styles.canvasTopLeft}>
+          <button
+            type="button"
+            className={`${styles.inspectorPillBtn} ${leftPanelOpen ? styles.inspectorPillBtnActive : ''}`}
+            onClick={onToggleLeftPanel}
+            aria-expanded={Boolean(leftPanelOpen)}
+            title={leftPanelOpen ? '收起左侧探索与筛选栏' : '展开左侧探索与筛选栏'}
+            data-testid="graph-filter-toggle"
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <path d="M9 4v16" />
+            </svg>
+            <span>{leftPanelOpen ? '收起筛选' : '探索与筛选'}</span>
+          </button>
+        </div>
+      )}
+
       {/* 右上角 macOS 毛玻璃检视栏开关（延续拾念 1.75px 单色几何线性图标） */}
       {onToggleRightPanel && (
         <div className={styles.canvasTopRight}>
           <button
             type="button"
-            className={`${styles.inspectorPillBtn} ${
-              rightPanelOpen ? styles.inspectorPillBtnActive : ''
-            }`}
+            className={`${styles.inspectorPillBtn} ${rightPanelOpen ? styles.inspectorPillBtnActive : ''}`}
             onClick={onToggleRightPanel}
             aria-expanded={Boolean(rightPanelOpen)}
             title={rightPanelOpen ? '收起右侧检视面板' : '展开右侧检视面板'}
             data-testid="graph-inspector-toggle"
           >
-            <svg
-              width="13.5"
-              height="13.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="2.5" />
               <path d="M15 4v16" />
             </svg>
@@ -1621,15 +1546,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         <button
           type="button"
           className={styles.hudBtn}
-          onClick={() => {
-            const cy = cyRef.current;
-            if (!cy || cy.destroyed()) return;
-            const next = Math.max(0.2, cy.zoom() * 0.82);
-            cy.animate({
-              zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-              duration: 160,
-            });
-          }}
+          onClick={() => { if (cyRef.current) zoomAtCenter(cyRef.current, 0.82); }}
           aria-label="缩小画布"
           title="缩小 (-)"
         >
@@ -1642,8 +1559,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
             const cy = cyRef.current;
             if (!cy || cy.destroyed() || cy.elements().length === 0) return;
             const vp = computeComfortableViewport(cy);
-            if (!vp) return;
-            cy.animate({ zoom: vp.zoom, pan: vp.pan, duration: 220 });
+            if (vp) cy.animate({ zoom: vp.zoom, pan: vp.pan, duration: 220 });
           }}
           title="点击居中适应全景 (0)"
         >
@@ -1652,15 +1568,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function Gra
         <button
           type="button"
           className={styles.hudBtn}
-          onClick={() => {
-            const cy = cyRef.current;
-            if (!cy || cy.destroyed()) return;
-            const next = Math.min(3.5, cy.zoom() * 1.22);
-            cy.animate({
-              zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } },
-              duration: 160,
-            });
-          }}
+          onClick={() => { if (cyRef.current) zoomAtCenter(cyRef.current, 1.22); }}
           aria-label="放大画布"
           title="放大 (+)"
         >

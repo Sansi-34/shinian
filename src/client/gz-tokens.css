@@ -363,7 +363,7 @@ time,
   padding: 0 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm, 6px);
-  background: #ffffff;
+  background: var(--surface-2, var(--paper-card, #ffffff));
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--fs-small, 13.5px);
