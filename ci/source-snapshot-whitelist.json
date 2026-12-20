@@ -42,6 +42,7 @@
     {
       "id": "INC-05-root-manifests",
       "include": [
+        ".gitattributes",
         "package.json",
         "package-lock.json",
         "tsconfig.json",
@@ -51,7 +52,7 @@
         "electron-builder.yml",
         "index.html"
       ],
-      "reason": "依赖版本锁、TypeScript/Core/Vite/Drizzle/Electron 打包配置与前端入口。npm ci 与多端构建必须随快照进入构建阶段。"
+      "reason": "Git 字节保真属性、依赖版本锁、TypeScript/Core/Vite/Drizzle/Electron 打包配置与前端入口。npm ci、迁移保真校验与多端构建必须随快照进入构建阶段。"
     },
     {
       "id": "INC-06-public",
@@ -96,6 +97,13 @@
         "build-resources/**"
       ],
       "reason": "受 Git 跟踪的桌面打包资源（应用图标 icon.ico / icon.png），electron-builder 打包必需。"
+    },
+    {
+      "id": "INC-12-integrations",
+      "include": [
+        "integrations/**"
+      ],
+      "reason": "受 Git 跟踪的扩展集成桥接源码（被 archGraph SCAN_ROOTS 纳入架构扫描范围），确保快照内 check:architecture 与仓库口径一致。"
     }
   ],
   "denyGlobs": [

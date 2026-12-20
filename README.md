@@ -92,17 +92,20 @@ npm run pack:desktop
 
 ### 方式三：自部署 Web 模式（兼容保留）
 
-升级现有数据库前请先停机备份。首次运行需设置工作区管理员账号与 ≥12 位密码：
+升级前请停机备份。默认监听 `127.0.0.1`，本机直接访问可免密使用。对外监听、配置外部域名或使用安全 Cookie 时需要登录。反向代理部署请显式设置 `SHINIAN_REQUIRE_LOGIN=1`，即使代理只转发到本机也需要设置。Docker Compose 必须设置 `SHINIAN_OWNER_PASSWORD`。升级后受保护实例需重新登录。
+
+首次部署需登录的工作区时，设置管理员账号与至少 12 位密码
 
 ```powershell
 npm install
 npm run build
+$env:SHINIAN_REQUIRE_LOGIN = '1'
 $env:SHINIAN_OWNER_USERNAME = '你的用户名'
 $env:SHINIAN_OWNER_PASSWORD = Read-Host '工作区密码，至少 12 字符' -MaskInput
 npm run serve
 ```
 
-默认监听 `http://127.0.0.1:3000`。初始化成功后可移除上述环境变量；开发期可分别运行 `npm run dev` 与 `npm run serve`。
+默认监听 `http://127.0.0.1:3000`。使用命令行启动时，初始化后可以移除用户名与密码，保留登录开关。已用免密模式新建的默认账号为 `desktop-local`，转为受保护工作区时使用此账号并设置 `SHINIAN_RESET_OWNER_PASSWORD=1` 重设密码，重设后移除该变量。开发期可分别运行 `npm run dev` 与 `npm run serve`。
 
 ---
 
@@ -134,12 +137,12 @@ LICENSE           MIT 开源许可证
 # 三端严格类型检查
 npm run typecheck:all
 
-# 一键运行全部 351 项单元与安全门禁测试（含以下 5 套）
+# 运行 CI 中的全部单元、安全与架构回归套件
 npm run test:unit
 
-# 或分套件运行：
+# 可单独运行的部分套件
 npm run test:memory001  # P0-01 出站安全、调用点零豁免覆盖与记忆生命周期（192 项）
-npm run test:boot003d   # 桌面核心生命周期、锁所有权、受控迁移、停机灾备与恢复密钥（132 项）
+npm run test:boot003d   # 桌面核心生命周期、锁所有权、受控迁移、停机灾备与恢复密钥
 npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器、全 9 类来源核验与 AI 草稿门禁（10 项）
 npm run test:stage4     # 全库 Markdown Vault 导出、防泄露/防复活与可清除体验样本（7 项）
 npm run test:search:fts # 本地 SQLite FTS5 中英分词、BM25 排序、10 触发器防删残留与性能基准（10 项）
@@ -148,13 +151,17 @@ npm run test:search:fts # 本地 SQLite FTS5 中英分词、BM25 排序、10 触
 npm run build:release-candidate
 ```
 
-Web 自部署模式的隔离接口与脚本测试：
+浏览器回归使用临时工作区与合成数据。安装 Chrome 后执行下列命令，非默认安装路径可用 `SHINIAN_CHROME` 指定。
 
 ```powershell
-npm run test:all        # 顺序执行 scripts/ 下 Python 接口验收套件
-npm run test:backup     # Web CLI 灾备与恢复隔离演练
-npm run test:export     # JSON 开放导出隔离演练
+npm run build
+npm run check:v2            # 桌面侧栏、手机底栏与亮暗主题
+npm run test:e2e:schedule   # 登录、念头、跨午夜排期、冲突、行动结果、日记与个人记忆
 ```
+
+如设置了 `BASE`，`check:v2` 会使用该地址。只应指定独立的本机测试实例。未设置时脚本自动创建临时实例。
+
+旧版 Python 回归入口的可用范围由 [测试入口清单](scripts/test_whitelist.json) 控制。完整编排器 `test:all` 尚待独立复审，不应直接运行其中的子脚本。
 
 ---
 

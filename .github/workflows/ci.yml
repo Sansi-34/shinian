@@ -52,6 +52,11 @@ jobs:
       - name: Install dependencies (use bundled N-API prebuilds, skip unused postinstall scripts)
         run: npm ci --ignore-scripts
 
+      # ARCH-001H：直接核验 Git 检出后的迁移原始字节、HEAD 对象库 blob、.gitattributes 与单一事实源，
+      # 防止本地磁盘正确但 Git blob 漂移的问题混入仓库。
+      - name: Verify migration SSOT & Git blob fidelity
+        run: npm run check:migrations -- --strict-git-blobs
+
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
 
@@ -67,6 +72,9 @@ jobs:
 
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate
+
+      - name: Build standalone site bundle
+        run: npm run build:site
 
       - name: Verify CI source snapshot whitelist consistency
         run: |
@@ -99,6 +107,9 @@ jobs:
       - name: Install dependencies (use bundled N-API prebuilds)
         run: npm ci --ignore-scripts
 
+      - name: Verify migration SSOT & Git blob fidelity
+        run: npm run check:migrations -- --strict-git-blobs
+
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
 
@@ -120,5 +131,16 @@ jobs:
       - name: Run Multi-Device Sync Engine suite
         run: npm run test:sync
 
+      - name: Run architecture safety invariants & pending regression
+        run: |
+          npm run test:arch001
+          npm run test:arch001:pending
+
+      - name: Enforce architecture guardrails (six rules)
+        run: npm run check:architecture
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate
+
+      - name: Build standalone site bundle
+        run: npm run build:site
