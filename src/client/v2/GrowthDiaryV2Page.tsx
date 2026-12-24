@@ -442,6 +442,14 @@ export default function GrowthDiaryV2Page() {
     [savedReviews]
   );
 
+  const activeTopics = useMemo(
+    () =>
+      topics
+        .filter((t) => t.archivedAt === null)
+        .map((t) => ({ id: t.id, name: t.name })),
+    [topics]
+  );
+
   // 路由参数切换
   const navigateTab = useCallback(
     (tab: DiaryViewTab, extra?: { date?: string; reviewId?: string | null }) => {
@@ -1028,6 +1036,8 @@ export default function GrowthDiaryV2Page() {
               onReloadWorkspace={() => loadWorkspaceData(true)}
               onOpenSourcesPanel={ensureRightPanelOpen}
               onSyncCaptureCreated={() => void loadWorkspaceData(true)}
+              onMemoryCreated={() => void loadWorkspaceData(true)}
+              topics={activeTopics}
               aiReady={aiReady}
             />
           )}
