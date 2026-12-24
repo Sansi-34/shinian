@@ -1401,7 +1401,7 @@ function buildCoreRuntimeConfig(
   return {
     runtimeMode: 'desktop',
     host: '127.0.0.1',
-    port: 0, // 0 = 由 OS 动态分配，实际端口经 ready 握手回报
+    port: 0, // 0 = Core 动态绑定浏览器可用的本机端口，经 ready 握手回报
     // DS-BOOT-01：前端产物不完整时**拒绝启动 Core**（缺 dist/client/index.html 即 fail closed）。
     clientDir: requireClientDir(),
     offlineOnly: DESKTOP_OFFLINE_ONLY,

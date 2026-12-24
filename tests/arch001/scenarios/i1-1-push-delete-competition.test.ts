@@ -16,6 +16,7 @@
 import { NOW, attemptRow, captureRow, closeHarness, diaryRow, testRoot } from '../_harness.ts';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listenFastifyFixture } from '../../loopbackHttp.ts';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import Database from 'better-sqlite3';
@@ -86,7 +87,7 @@ async function createPair(label: string) {
     return payload;
   });
   registerSyncRoutes(host);
-  await host.listen({ port: 0, host: '127.0.0.1' });
+  await listenFastifyFixture(host);
   activeHosts.add(host);
   const addr = host.server.address();
   assert.ok(addr && typeof addr === 'object');

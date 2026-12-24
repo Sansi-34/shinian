@@ -14,6 +14,7 @@
 import { NOW, closeHarness, diaryRow, testRoot } from '../_harness.ts';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listenFixture } from '../../loopbackHttp.ts';
 import http from 'node:http';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -88,7 +89,7 @@ async function startDualTenantServer(
     res.end();
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  await listenFixture(server);
   activeServers.add(server);
   const addr = server.address();
   assert.ok(addr && typeof addr === 'object');

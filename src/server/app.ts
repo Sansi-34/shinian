@@ -42,6 +42,7 @@ import {
   validateRuntimeConfig,
   type RuntimeConfig,
 } from '../core/runtimeConfig';
+import { listenForHttp } from '../core/loopbackHttp';
 import {
   getRuntimeInstanceId,
   isLoopbackHostname,
@@ -1730,11 +1731,11 @@ export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
   let app: FastifyInstance | null = null;
   let actualPort = requestedPort;
   try {
-    app = await buildServer(config);
-    await app.listen({ host, port: requestedPort });
-    const address = app.server.address();
-    actualPort =
-      typeof address === 'object' && address !== null ? address.port : requestedPort;
+    const server = await buildServer(config);
+    app = server;
+    await listenForHttp(host, requestedPort, options => server.listen(options));
+    const address = server.server.address();
+    actualPort = typeof address === 'object' && address !== null ? address.port : requestedPort;
     // SYNC-ENGINE-001：开启轻量后台同步调度器（仅在用户配置并启用云端同步时发请求，停机自动释放）
     startSyncScheduler();
   } catch (error) {
@@ -1750,7 +1751,6 @@ export async function createApp(config: RuntimeConfig): Promise<RunningCore> {
     throw error;
   }
 
-  // 窄化：try 成功则已赋值，catch 已 rethrow，故此处必为实例。
   if (app === null) {
     throw new Error('[core] 装配失败：Fastify 实例缺失。');
   }
