@@ -113,6 +113,13 @@ jobs:
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
 
+      # Hosted runners start without electron-builder's cache. Resolve the same
+      # pinned NSIS, plugins and 7-Zip as the installer before the offline tests.
+      - name: Prepare Windows installer test tools
+        shell: pwsh
+        run: |
+          node -e "const w = require('app-builder-lib/out/toolsets/windows'); const z = require('app-builder-lib/out/toolsets/7zip'); Promise.all([w.getMakeNsisPath(), w.getNsisPluginsPath(), z.getPath7za()]).catch(error => { console.error(error); process.exitCode = 1 })"
+
       - name: Run Windows desktop lifecycle & backup/recovery suite (boot003d)
         run: npm run test:boot003d
 

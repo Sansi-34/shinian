@@ -146,6 +146,7 @@ import {
   resolveDesktopRuntimePaths,
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
+import { confirmStartupVault, planStartupVault, resolveStartupFailureAction } from './startupVault.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
@@ -236,7 +237,6 @@ let runtimePaths: DesktopRuntimePaths | null = null;
 let userDataDir = '';
 let keyStoreDir = '';
 let logFilePath = '';
-let defaultVaultDir = '';
 
 let appConfig: AppConfig | null = null;
 let vaultSession: ActiveVaultSession | null = null;
@@ -1878,7 +1878,7 @@ function isBootProbeMode(): boolean {
  * 目的：在**不启动 Core、不打开任何数据库、不读取 app-config、不接触任何 Vault** 的前提下，
  * 验证「Electron 主进程 + 窗口 + 会话安全基线」这一层是真的能跑起来的。
  *
- * 为什么需要它：正常启动路径是 `resolveStartupVaultPath()` → `activateInitialVault()` →
+ * 为什么需要它：正常启动路径是 `planStartupVault()` → `activateInitialVault()` →
  * `startCore()` → `createMainWindow(port)`，**窗口依赖 Core 端口**；启动失败时也不建窗。
  * 因此"只开窗口、不起 Core"在现有实现里没有天然入口 —— 这个函数就是那个入口，且被三重封条限制：
  *   1. 仅在 `!app.isPackaged`（开发态）生效；
@@ -3753,69 +3753,7 @@ function initRuntimePathsBeforeSingleInstanceLock(): DesktopRuntimePaths {
   userDataDir = resolved.userDataDir;
   keyStoreDir = resolved.keyStoreDir;
   logFilePath = resolved.logFilePath;
-  defaultVaultDir = resolved.defaultVaultDir;
   return resolved;
-}
-
-/** 读取某个目录中 `vault.json` 的 `vaultId`（只读、失败返回 null，用于检测一体式文件夹被复制搬家）。 */
-function readVaultIdQuietly(vaultPath: string): string | null {
-  try {
-    const raw = fs.readFileSync(vaultJsonPathOf(vaultPath), 'utf8');
-    const parsed = JSON.parse(raw) as { vaultId?: unknown };
-    return typeof parsed.vaultId === 'string' && parsed.vaultId.length > 0 ? parsed.vaultId.toLowerCase() : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 启动时选哪个数据目录（方案 B 开箱即用策略）：
- *  1. 一体式安装模式下，若本文件夹内的 `data/` 已有与 `activeVaultPath` 同源的 `vaultId`
- *     （整个安装文件夹被整体复制到新位置），优先打开本文件夹内的 `data/`，绝不误连旧副本；
- *  2. 其次使用上次打开且仍存在的 `activeVaultPath`；
- *  3. 其次使用最近打开列表中第一个仍存在的目录；
- *  4. 首次启动或历史目录已移走时，自动使用一体式默认目录 `defaultVaultDir`（如 `<安装目录>\data`），
- *     自动创建并初始化，无需弹出强制新建空目录的向导。
- */
-async function resolveStartupVaultPath(): Promise<string> {
-  const cfg = appConfig;
-  const fallbackDefault = defaultVaultDir.length > 0
-    ? defaultVaultDir
-    : path.join(userDataDir, 'data');
-
-  if (cfg !== null && cfg.activeVaultPath !== null && fs.existsSync(cfg.activeVaultPath)) {
-    const activePath = cfg.activeVaultPath;
-    if (
-      runtimePaths?.mode === 'portable-install-dir'
-      && dirGrantKey(activePath) !== dirGrantKey(fallbackDefault)
-      && fs.existsSync(vaultJsonPathOf(fallbackDefault))
-    ) {
-      const localId = readVaultIdQuietly(fallbackDefault);
-      const activeId = readVaultIdQuietly(activePath);
-      if (localId !== null && activeId !== null && localId === activeId) {
-        logLine('info', `检测到一体式安装目录已整体复制/移动，自动切换到当前目录的数据文件夹：${fallbackDefault}`);
-        return fallbackDefault;
-      }
-    }
-    return activePath;
-  }
-
-  if (cfg !== null && cfg.activeVaultPath !== null) {
-    logLine('warn', '上次的数据目录已不可用，检查当前安装目录与最近列表。');
-  }
-
-  // 一体式文件夹剪切/搬家后，当前目录的 data/ 下往往已经带有原数据，优先直接打开它。
-  if (fs.existsSync(vaultJsonPathOf(fallbackDefault))) {
-    return fallbackDefault;
-  }
-
-  if (cfg !== null) {
-    for (const entry of cfg.vaults) {
-      if (fs.existsSync(entry.vaultPath)) return entry.vaultPath;
-    }
-  }
-
-  return fallbackDefault;
 }
 
 /** 「该工作空间由更新版本写入」的统一拒绝文案（供菜单手动切换目录使用）。 */
@@ -3871,45 +3809,73 @@ async function bootstrap(): Promise<void> {
   }
   logLine('info', `已载入 app-config（已知工作空间 ${loaded.config.vaults.length} 个）`);
 
-  const vaultPath = await resolveStartupVaultPath();
-  // 方案 B 开箱即用：始终直接打开/创建/升级默认数据目录（如 `<安装目录>\data`），
-  // 启动阶段不再弹出工作空间选择向导。
+  const pickExistingVaultDirectory = async (): Promise<string | null> => {
+    const pick = await showOpenDialogToMain({
+      title: '选择已有的拾念工作空间', buttonLabel: '打开工作空间', properties: ['openDirectory'],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    grantApprovedDir(pick.filePaths[0]);
+    return pick.filePaths[0];
+  };
+
+  const target = await confirmStartupVault(
+    planStartupVault(paths, loaded),
+    async (detail, buttons) => (await showMessageBoxToMain({
+      type: 'warning', title: '拾念 SHINIAN', message: '请核对启动时使用的工作空间',
+      detail, buttons, defaultId: 0, cancelId: 0, noLink: true,
+    })).response,
+    pickExistingVaultDirectory,
+  );
+  if (target === null) return shutdown('startup-cancelled', 0);
+  let vaultPath = target.vaultPath;
+  let mode = target.mode;
   for (;;) {
     try {
       await runWorkspaceExclusive('bootstrap', async () => {
-        await activateInitialVault(vaultPath, 'auto');
+        await activateInitialVault(vaultPath, mode);
       });
       return;
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
       logLine('error', `启动默认数据目录失败（${vaultPath}）：${detail}`);
       const rejection = workspaceRejection;
-      const canRetry = !exitLatch
-        && core === null
-        && vaultSession === null
-        && (rejection === null || rejection.retryable);
-      let shouldRetry = false;
+      const canReselect = !exitLatch && core === null && vaultSession === null;
+      const canRetry = canReselect && (rejection === null || rejection.retryable);
+      let action: Awaited<ReturnType<typeof resolveStartupFailureAction>> = { kind: 'exit' };
       try {
-        const answer = await showMessageBoxToMain({
-          type: 'error',
-          title: '拾念 SHINIAN 启动失败',
-          message: rejection?.message ?? detail,
-          detail: [
-            `数据目录：${vaultPath}`,
-            ...(rejection?.detail ?? []),
-            '',
-            `日志：${logFilePath}`,
-          ].join('\n'),
-          buttons: canRetry ? ['重试', '退出'] : ['退出'],
-          defaultId: 0,
-          cancelId: canRetry ? 1 : 0,
-          noLink: true,
+        action = await resolveStartupFailureAction({
+          canRetry,
+          canReselect,
+          ask: async (buttons, cancelId) => (await showMessageBoxToMain({
+            type: 'error',
+            title: '拾念 SHINIAN 启动失败',
+            message: rejection?.message ?? detail,
+            detail: [
+              `数据目录：${vaultPath}`,
+              ...(rejection?.detail ?? []),
+              '',
+              `日志：${logFilePath}`,
+            ].join('\n'),
+            buttons,
+            defaultId: 0,
+            cancelId,
+            noLink: true,
+          })).response,
+          choose: pickExistingVaultDirectory,
         });
-        shouldRetry = canRetry && answer.response === 0;
       } catch {
-        shouldRetry = false;
+        action = { kind: 'exit' };
       }
-      if (shouldRetry) continue;
+      if (action.kind === 'retry') {
+        // 若本次初始化已落盘但 Core 启动失败，重试只能打开，不能再创建一把新钥匙。
+        if (mode === 'create' && fs.existsSync(vaultJsonPathOf(vaultPath))) mode = 'open';
+        continue;
+      }
+      if (action.kind === 'reselect') {
+        vaultPath = action.vaultPath;
+        mode = 'open';
+        continue;
+      }
       await shutdown('startup-failed', 1);
       return;
     }

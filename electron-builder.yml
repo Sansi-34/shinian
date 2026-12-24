@@ -40,8 +40,7 @@ asar: true
 #     一旦把 Core 产物解包到 `app.asar.unpacked/`，Node 的模块解析从该目录向上查找时
 #     **永远进不到 `app.asar` 内的 `node_modules/`**，`import 'fastify'`、`'better-sqlite3'`、
 #     `'drizzle-orm'` 会全部解析失败（BOOT-001 审计 B-C3）。留在 asar 内才能复用正常解析链。
-#     ⚠️ 该项**尚未用真实打包产物验证**（本轮不做打包）；下一阶段必须以 `release/win-unpacked`
-#     实跑一次 Core 启动来确认，不得仅凭静态路径声称已解决。
+#     发版时需用真实安装包和便携包分别核验启动与备份恢复。
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
   - "drizzle/**"
@@ -70,6 +69,13 @@ files:
   - "!node_modules/@esbuild/**"
   - "!node_modules/@esbuild-kit/**"
   - "!node_modules/get-tsconfig/**"
+  # better-sqlite3 仅保留 Windows x64 预编译二进制与 JS 加载器，剔除 C++ 源码（90 字符长路径）与非目标平台 prebuilds。
+  - "!node_modules/better-sqlite3/deps/**"
+  - "!node_modules/better-sqlite3/src/**"
+  - "!node_modules/better-sqlite3/binding.gyp"
+  - "!node_modules/better-sqlite3/prebuilds/darwin-*"
+  - "!node_modules/better-sqlite3/prebuilds/linux*"
+  - "!node_modules/better-sqlite3/prebuilds/win32-arm64.node"
   - "!build-resources/**"
   - "!output/**"
   - "!docs/**"
@@ -104,15 +110,18 @@ nsis:
   # 方案 B（一体式安装文件夹）：
   #  - oneClick=false + allowToChangeInstallationDirectory=true：安装向导允许用户自选路径并在其中建立 `Shinian` 文件夹；
   #  - perMachine=false + allowElevation=false：每用户安装、免管理员权限，确保安装目录默认可写，程序与 data/app-data 共存于同一目录；
-  #  - include=desktop/installer.nsh：安装时自动创建 data 与 app-data 目录；覆盖升级与卸载时保护 data / app-data 不被删除。
+  #  - 必须替换默认安装段。默认段会先调用旧的卸载器，等到 customInstall 时用户文件可能已被删除。
+  #  - 只支持 Windows x64、当前用户、离线 7z 包。运行逻辑见 desktop/installer/。
   oneClick: false
   perMachine: false
   allowElevation: false
+  packElevateHelper: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: 拾念 SHINIAN
   deleteAppDataOnUninstall: false
+  script: desktop/installer.nsi
   include: desktop/installer.nsh
   artifactName: "Shinian-${version}-win-${arch}-setup.${ext}"
 

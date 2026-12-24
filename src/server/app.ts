@@ -1503,7 +1503,7 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
 
     const payload = {
       schemaVersion: 8,
-      appVersion: '0.1.0',
+      appVersion: '0.1.1',
       exportedAt: new Date().toISOString(),
       data,
     };

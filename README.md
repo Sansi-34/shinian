@@ -64,14 +64,16 @@
 
 ### 方式一：Windows 桌面版（推荐）
 
-- 安装版：`release/Shinian-0.1.0-win-x64-setup.exe`（NSIS，支持自定义安装目录，数据默认随安装目录收纳，无需预先安装 Node.js）
-- 便携版：`release/Shinian-0.1.0-win-x64-portable.exe`（解压/免安装运行，数据写入可执行文件同级目录）
+- 安装版 `release/Shinian-0.1.1-win-x64-setup.exe` 支持当前用户安装和原目录升级，无需预装 Node.js。
+- 便携版 `release/Shinian-0.1.1-win-x64-portable.exe` 可在独立的可写文件夹内运行，数据写入可执行文件同级目录。
+
+**从 0.1.0 升级时，请先备份并完全退出拾念，直接运行新版安装包，保留原路径。** 旧版卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](docs/WINDOWS-UPGRADE.md)。
 
 > 说明：当前发行包尚未采购商业代码签名证书，Windows SmartScreen 首次运行可能出现未知发布者提示；请按 [真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md) 核验后使用。
 
 ### 方式二：从源码运行桌面端（开发 / 打包）
 
-要求：Node.js 22+（或 24）、npm。
+开发需要 Node.js 22+（或 24）和 npm。制作 Windows 安装包还需要 Windows x64 的 .NET Framework 4.x 编译器与 electron-builder 工具链（含内置 7-Zip）。
 
 ```powershell
 npm install
