@@ -78,7 +78,7 @@
     "build:release-candidate": "npm run clean:outputs && npm run build:core && npm run build && tsc -p desktop/tsconfig.json && node desktop/tools/verifyCoreBuild.mjs --out dist/core",
     "test:memory001": "node --import tsx --experimental-test-module-mocks --test tests/memory001/*.test.ts",
     "test:boot003d": "node --import tsx --experimental-test-module-mocks --test tests/boot003d/*.test.ts",
-    "test:diary": "node --import tsx --test tests/diary001/*.test.ts",
+    "test:diary": "node --import tsx --test tests/diary001/*.test.ts tests/diary001/*.test.mjs",
     "test:stage4": "node --import tsx --test tests/stage4/*.test.ts",
     "test:search:fts": "node --import tsx --test tests/search001/*.test.ts",
     "test:companion:v2": "node --import tsx --test tests/companion002/*.test.ts",
