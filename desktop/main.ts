@@ -146,7 +146,8 @@ import {
   resolveDesktopRuntimePaths,
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
-import { confirmStartupVault, planStartupVault, resolveStartupFailureAction } from './startupVault.js';
+import { confirmStartupVault, isKeyRecoveryErrorCode, planStartupVault, resolveStartupFailureAction } from './startupVault.js';
+import { runStartupRecoveryKeyImportDialog } from './startupRecoveryPrompt.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
@@ -3841,11 +3842,13 @@ async function bootstrap(): Promise<void> {
       const rejection = workspaceRejection;
       const canReselect = !exitLatch && core === null && vaultSession === null;
       const canRetry = canReselect && (rejection === null || rejection.retryable);
+      const canImportRecoveryKey = canReselect && isKeyRecoveryErrorCode(rejection?.code);
       let action: Awaited<ReturnType<typeof resolveStartupFailureAction>> = { kind: 'exit' };
       try {
         action = await resolveStartupFailureAction({
           canRetry,
           canReselect,
+          canImportRecoveryKey,
           ask: async (buttons, cancelId) => (await showMessageBoxToMain({
             type: 'error',
             title: '拾念 SHINIAN 启动失败',
@@ -3865,6 +3868,15 @@ async function bootstrap(): Promise<void> {
         });
       } catch {
         action = { kind: 'exit' };
+      }
+      if (action.kind === 'import-recovery-key') {
+        const imported = await runStartupRecoveryKeyImportDialog({
+          vaultPath,
+          keyStoreDir,
+          onImported: (res) => logLine('info', `启动前已通过恢复密钥重封主密钥：vaultId=${res.vaultId} backend=${res.backend}`),
+        });
+        if (imported) mode = 'open';
+        continue;
       }
       if (action.kind === 'retry') {
         // 若本次初始化已落盘但 Core 启动失败，重试只能打开，不能再创建一把新钥匙。

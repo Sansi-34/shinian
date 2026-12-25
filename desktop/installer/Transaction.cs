@@ -132,18 +132,36 @@ internal static partial class InstallGuard
 
     static void RemoveIndexFile(string folder, List<Change> changes)
     {
+        string tmpFile = Path.Combine(folder, "files.tsv.tmp");
+        if (Exists(tmpFile)) RemoveStagingFile(tmpFile);
         string indexFile = Path.Combine(folder, "files.tsv");
         string hash = Hash(indexFile);
         if (hash == null) return;
         string[] lines = File.ReadAllLines(indexFile, Encoding.UTF8);
         Change[] retained = changes.Where(c => c.Original != null).ToArray();
-        if (lines.Length != retained.Length + 1 || lines[0] != "Backup\tSHA256\tKind\tOriginal") return;
-        for (int i = 0; i < retained.Length; i++)
+        // Clean up empty or truncated files.tsv left by interrupted writes while preserving user-edited files.
+        if (lines.Length == 0)
+        {
+            RemoveKnownFile(indexFile, hash);
+            return;
+        }
+        const string header = "Backup\tSHA256\tKind\tOriginal";
+        if (lines.Length == 1 && header.StartsWith(lines[0], StringComparison.Ordinal))
+        {
+            RemoveKnownFile(indexFile, hash);
+            return;
+        }
+        if (lines.Length > retained.Length + 1 || lines[0] != header) return;
+        for (int i = 0; i < lines.Length - 1; i++)
         {
             Change c = retained[i];
-            string[] parts = lines[i + 1].Split('\t');
-            if (parts.Length != 4 || parts[0] != c.Index + ".bak" || parts[1] != c.Original ||
-                (parts[2] != "official" && parts[2] != "modified-or-legacy") || parts[3] != c.File.Name) return;
+            string expectedOfficial = c.Index + ".bak\t" + c.Original + "\tofficial\t" + c.File.Name;
+            string expectedModified = c.Index + ".bak\t" + c.Original + "\tmodified-or-legacy\t" + c.File.Name;
+            bool isLast = i == lines.Length - 2;
+            bool exact = lines[i + 1] == expectedOfficial || lines[i + 1] == expectedModified;
+            bool truncatedLast = isLast && (expectedOfficial.StartsWith(lines[i + 1], StringComparison.Ordinal) ||
+                expectedModified.StartsWith(lines[i + 1], StringComparison.Ordinal));
+            if (!exact && !truncatedLast) return;
         }
         RemoveKnownFile(indexFile, hash);
     }
@@ -310,10 +328,15 @@ internal static partial class InstallGuard
 
     static void Rollback(List<Change> changes)
     {
-        // Restore the executable last so it cannot start against mixed resources.
+        // Phase 1: Restore every entry that was actually moved/written (reverse order so the executable
+        // returns last and cannot start against mixed resources). Never let an untouched later entry block
+        // restoring already-moved backups such as shinian.exe.
+        var verifyUntouched = new List<Change>();
         foreach (Change c in changes.AsEnumerable().Reverse())
         {
-            if (Exists(c.Backup))
+            bool hadBackup = Exists(c.Backup);
+            bool hadStaged = !removing && Exists(c.Staged);
+            if (hadBackup)
             {
                 Require(c.Original != null && Hash(c.Backup) == c.Original, "原文件备份校验失败，请保留目录。\r\n" + work);
                 if (!removing) RemoveKnownFile(c.File.Target, c.File.Hash);
@@ -321,10 +344,19 @@ internal static partial class InstallGuard
             }
             else if (c.Original == null)
             {
-                if (!Exists(c.Staged)) RemoveKnownFile(c.File.Target, c.File.Hash);
+                if (!hadStaged) RemoveKnownFile(c.File.Target, c.File.Hash);
             }
-            else Require(Hash(c.File.Target) == c.Original, "原文件已发生变化，请保留目录。\r\n" + work);
-            if (!removing) RemoveKnownFile(c.Staged, c.File.Hash);
+            else if (!removing && !hadStaged)
+            {
+                // Neither backup nor staged file exists: defer verification until all backups (including
+                // shinian.exe) have been restored so a modified untouched file can never strand shinian.exe.
+                verifyUntouched.Add(c);
+            }
+            if (hadStaged) RemoveKnownFile(c.Staged, c.File.Hash);
+        }
+        foreach (Change c in verifyUntouched)
+        {
+            Require(Hash(c.File.Target) == c.Original, "原文件已发生变化，请保留目录。\r\n" + work);
         }
         if (!removing) RemoveIndexFile(work, changes);
         Set(Pending, null);
@@ -579,7 +611,9 @@ internal static partial class InstallGuard
                 var retained = changes.Where(c => c.Original != null).ToList();
                 if (retained.Count > 0)
                 {
-                    using (var stream = new FileStream(Path.Combine(work, "files.tsv"), FileMode.CreateNew))
+                    string indexPath = Path.Combine(work, "files.tsv");
+                    string tmpIndexPath = Path.Combine(work, "files.tsv.tmp");
+                    using (var stream = new FileStream(tmpIndexPath, FileMode.CreateNew))
                     using (var writer = new StreamWriter(stream, Encoding.UTF8))
                     {
                         writer.WriteLine("Backup\tSHA256\tKind\tOriginal");
@@ -589,6 +623,7 @@ internal static partial class InstallGuard
                             writer.WriteLine("{0}.bak\t{1}\t{2}\t{3}", c.Index, c.Original, kind, c.File.Name);
                         }
                     }
+                    RetryTransientIo(() => File.Move(tmpIndexPath, indexPath));
                 }
             }
             Set(Pending, Journal("complete", id, changes));
