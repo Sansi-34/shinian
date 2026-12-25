@@ -157,116 +157,120 @@ export default function QuickCapturePage() {
   }
 
   return (
-    <div className={styles.shell} data-v2-theme={theme} data-testid="quick-capture-window">
-      <header className={styles.titlebar}>
-        <div className={styles.brand}>
-          <span className={styles.brandMark}>拾</span>
-          <span className={styles.brandTitle}>拾念 · 速记浮窗</span>
-          <span className={styles.shortcutHint}>Alt+Shift+N / Ctrl+Shift+Space</span>
-        </div>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <Link
-            to="/"
-            className={styles.closeBtn}
-            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
-            title="返回今天主页"
-            data-testid="quick-capture-back-home"
-          >
-            ← 返回今天
-          </Link>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={dismissWindow}
-            title="隐藏浮窗（Esc）"
-            aria-label="关闭速记浮窗"
-          >
-            Esc ×
-          </button>
-        </div>
-      </header>
-
-      <div className={styles.body}>
-        <textarea
-          ref={textareaRef}
-          className={styles.textarea}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (error) setError(null);
-          }}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-              e.preventDefault();
-              void handleSaveCapture();
-            }
-          }}
-          placeholder="随手记下一个灵感、待办，或粘贴任意 GitHub / 文章链接…（Ctrl+Enter 秒存，Esc 收起）"
-          rows={5}
-          data-testid="quick-capture-input"
-        />
-
-        {detectedUrl && (
-          <div className={styles.urlBanner} data-testid="quick-capture-url-banner">
-            <span className={styles.urlTag}>识别到链接</span>
-            <span className={styles.urlText} title={detectedUrl}>
-              {detectedUrl}
-            </span>
+    <div className={`v2-root ${styles.shell}`} data-v2-theme={theme} data-testid="quick-capture-window">
+      <div className={styles.window}>
+        <header className={styles.titlebar}>
+          <div className={styles.brand}>
+            <span className={styles.brandMark}>拾</span>
+            <span className={styles.brandTitle}>拾念 · 速记浮窗</span>
+            <span className={styles.shortcutHint}>Alt+Shift+N / Ctrl+Shift+Space</span>
           </div>
-        )}
-
-        {error && (
-          <div className={styles.errorText} role="alert">
-            {error}
-          </div>
-        )}
-        {doneNotice && (
-          <div className={styles.doneText} role="status" data-testid="quick-capture-done">
-            {doneNotice}
-          </div>
-        )}
-      </div>
-
-      <footer className={styles.footer}>
-        <div className={styles.footerLeft}>
-          <select
-            className={styles.topicSelect}
-            value={topicId}
-            onChange={(e) => setTopicId(e.target.value)}
-            aria-label="关联主题（可选）"
-          >
-            <option value="">不关联主题</option>
-            {topics.map((t) => (
-              <option key={t.id} value={t.id}>
-                归入：{t.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className={styles.footerRight}>
-          {detectedUrl && (
+          <div className={styles.titleActions}>
+            <Link
+              to="/"
+              className={styles.closeBtn}
+              title="返回今天主页"
+              data-testid="quick-capture-back-home"
+            >
+              ← 返回今天
+            </Link>
             <button
               type="button"
-              className={styles.secondaryBtn}
-              disabled={savingMode !== null}
-              onClick={() => void handleSaveResource()}
-              data-testid="quick-capture-save-resource"
+              className={styles.closeBtn}
+              onClick={dismissWindow}
+              title="隐藏浮窗（Esc）"
+              aria-label="关闭速记浮窗"
             >
-              {savingMode === 'resource' ? '抓取存入中…' : '存为外部资料'}
+              Esc ×
             </button>
+          </div>
+        </header>
+
+        <div className={styles.body}>
+          <textarea
+            ref={textareaRef}
+            className={styles.textarea}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (error) setError(null);
+            }}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSaveCapture();
+              }
+            }}
+            placeholder="随手记下一个灵感、待办，或粘贴任意 GitHub / 文章链接…（Ctrl+Enter 秒存，Esc 收起）"
+            rows={5}
+            data-testid="quick-capture-input"
+          />
+
+          {detectedUrl && (
+            <div className={styles.urlBanner} data-testid="quick-capture-url-banner">
+              <span className={styles.urlTag}>识别到链接</span>
+              <span className={styles.urlText} title={detectedUrl}>
+                {detectedUrl}
+              </span>
+            </div>
           )}
-          <button
-            type="button"
-            className={styles.primaryBtn}
-            disabled={!text.trim() || savingMode !== null}
-            onClick={() => void handleSaveCapture()}
-            data-testid="quick-capture-submit"
-          >
-            {savingMode === 'capture' ? '保存中…' : '记成念头 (Ctrl+↵)'}
-          </button>
+
+          {error && (
+            <div className={styles.errorText} role="alert">
+              {error}
+            </div>
+          )}
+          {doneNotice && (
+            <div className={styles.doneText} role="status" data-testid="quick-capture-done">
+              {doneNotice}
+            </div>
+          )}
         </div>
-      </footer>
+
+        <footer className={styles.footer}>
+          <div className={styles.footerLeft}>
+            <select
+              className={styles.topicSelect}
+              value={topicId}
+              onChange={(e) => setTopicId(e.target.value)}
+              aria-label="关联主题（可选）"
+            >
+              <option value="">不关联主题</option>
+              {topics.map((t) => (
+                <option key={t.id} value={t.id}>
+                  归入：{t.name}
+                </option>
+              ))}
+            </select>
+            {text.trim().length > 0 && (
+              <span className={styles.charHint}>{text.trim().length} 字</span>
+            )}
+          </div>
+
+          <div className={styles.footerRight}>
+            {detectedUrl && (
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={savingMode !== null}
+                onClick={() => void handleSaveResource()}
+                data-testid="quick-capture-save-resource"
+              >
+                {savingMode === 'resource' ? '抓取存入中…' : '存为外部资料'}
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              disabled={!text.trim() || savingMode !== null}
+              onClick={() => void handleSaveCapture()}
+              data-testid="quick-capture-submit"
+            >
+              {savingMode === 'capture' ? '保存中…' : '记成念头 (Ctrl+↵)'}
+            </button>
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }

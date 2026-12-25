@@ -190,6 +190,7 @@ import type {
 import {
   API_BASE,
   ApiError,
+  consumeSseEventStream,
   isStandaloneMode,
   request,
   exportStamp,
@@ -2746,30 +2747,12 @@ export const api = {
       const payload = await response.json().catch(() => ({}));
       throw new ApiError(response.status, payload);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let index = buffer.indexOf('\n\n');
-      while (index >= 0) {
-        const chunk = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
-        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
-        if (eventLine && dataLine) {
-          const event = eventLine[1]!.trim();
-          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
-          if (event === 'status') handlers.onStatus?.(data as never);
-          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
-          else if (event === 'done') handlers.onDone?.(data as never);
-          else if (event === 'error') handlers.onError?.(data as never);
-        }
-        index = buffer.indexOf('\n\n');
-      }
-    }
+    await consumeSseEventStream(response.body, (event, data) => {
+      if (event === 'status') handlers.onStatus?.(data as never);
+      else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+      else if (event === 'done') handlers.onDone?.(data as never);
+      else if (event === 'error') handlers.onError?.(data as never);
+    });
   },
 
   /** 中断本轮：只有真在跑的那一轮能被中断；返回被中断的消息 id。 */
@@ -2841,31 +2824,12 @@ export const api = {
       const payload = await response.json().catch(() => ({}));
       throw new ApiError(response.status, payload);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      // SSE 以空行分隔事件。
-      let index = buffer.indexOf('\n\n');
-      while (index >= 0) {
-        const chunk = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
-        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
-        if (eventLine && dataLine) {
-          const event = eventLine[1]!.trim();
-          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
-          if (event === 'status') handlers.onStatus?.(data as never);
-          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
-          else if (event === 'done') handlers.onDone?.(data as never);
-          else if (event === 'error') handlers.onError?.(data as never);
-        }
-        index = buffer.indexOf('\n\n');
-      }
-    }
+    await consumeSseEventStream(response.body, (event, data) => {
+      if (event === 'status') handlers.onStatus?.(data as never);
+      else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+      else if (event === 'done') handlers.onDone?.(data as never);
+      else if (event === 'error') handlers.onError?.(data as never);
+    });
   },
 
   async getMemorySettings(signal?: AbortSignal): Promise<{

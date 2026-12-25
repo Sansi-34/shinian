@@ -26,6 +26,31 @@ import { newOperationId, workspacePlanErrorText } from '../../types';
 import type { CompanionTurn } from '../companion/CompanionTurnView';
 import type { ContextDeliveryState } from '../memory/ContextSourcesPanel';
 
+function resolveAssistantLiveState(
+  assistantId: string,
+  assistantStatus: 'pending' | 'streaming' | 'complete' | 'interrupted' | 'failed',
+  liveStatus?: ConversationStatusSnapshot | null,
+) {
+  const isLiveStreaming = liveStatus !== undefined && liveStatus !== null
+    ? Boolean(liveStatus.generating && liveStatus.activeMessageId === assistantId)
+    : Boolean(assistantStatus === 'pending' || assistantStatus === 'streaming');
+  const isFailed = !isLiveStreaming && assistantStatus === 'failed';
+  const isStale = !isLiveStreaming && (assistantStatus === 'pending' || assistantStatus === 'streaming');
+  const isInterrupted = !isLiveStreaming && (assistantStatus === 'interrupted' || isStale);
+  return { isLiveStreaming, isFailed, isInterrupted, persistedStatus: (isStale ? 'interrupted' : assistantStatus) as CompanionTurn['persistedStatus'] };
+}
+
+const clearLoadingFlagOnTurns = (turns: CompanionTurn[]) =>
+  turns.map((t) => (t.loading ? { ...t, loading: false, cancelled: true } : t));
+
+function reconcileAfterStreamEnd(store: StoreInternal, convId: string): void {
+  store.activeStreams.delete(convId);
+  if (store.snapshot.activeConversationId !== convId || store.pollTimers.has(convId)) return;
+  const hasLoading = store.snapshot.turns.some((t) => t.loading);
+  if (!hasLoading && store.snapshot.generating) emit(store, { generating: false });
+  else if (hasLoading) ensurePollingStatus(store, convId);
+}
+
 export type VaultConversationSnapshot = {
   vaultId: string;
   hydrated: boolean;
@@ -132,91 +157,56 @@ export function subscribeVaultConversations(
 function errorMessageFromCode(code: string | null | undefined, content: string): string {
   if (content.trim()) return content;
   if (!code) return '本轮未能生成有效回答，你的输入已保存，可直接点击重试。';
-  if (code === 'ai_not_configured') {
-    return '尚未配置 AI 模型，无法生成回答。你的输入已保存，配置模型后可点击重试。';
-  }
-  if (code === 'ai_disabled') {
-    return 'AI 模型当前处于停用状态。你的输入已保存，启用模型后可点击重试。';
-  }
+  if (code === 'ai_not_configured') return '尚未配置 AI 模型，无法生成回答。你的输入已保存，配置模型后可点击重试。';
+  if (code === 'ai_disabled') return 'AI 模型当前处于停用状态。你的输入已保存，启用模型后可点击重试。';
   if (code === 'outbound_denied' || code === 'outbound_memory_denied' || code === 'outbound_grant_violation') {
     return '本轮请求被服务端出站授权门禁拦截，未向外部模型发送内容。';
   }
-  if (code === 'cancelled') {
-    return '已中止本轮生成。';
-  }
+  if (code === 'cancelled') return '已中止本轮生成。';
   if (code === 'interrupted_by_restart' || code === 'interrupted_by_shutdown') {
     return '上次生成因应用重启或关闭而中断，已保留此前保存的内容，可直接重试继续。';
   }
   return workspacePlanErrorText(code, `本轮生成失败（${code}），你的输入已保存，可点击重试。`);
 }
 
-function disclosureToTurnFields(
-  msg: ConversationMessage,
-): Pick<
+function disclosureToTurnFields(msg: ConversationMessage): Pick<
   CompanionTurn,
-  | 'sentSources'
-  | 'disclosureCandidates'
-  | 'rejectedCitations'
-  | 'droppedCandidates'
-  | 'withheldNotes'
-  | 'contextScene'
-  | 'memoryUsed'
-  | 'deliveryState'
-  | 'deliveryNote'
-  | 'citationState'
-  | 'webSources'
+  'sentSources' | 'disclosureCandidates' | 'rejectedCitations' | 'droppedCandidates' | 'withheldNotes'
+  | 'contextScene' | 'memoryUsed' | 'deliveryState' | 'deliveryNote' | 'citationState' | 'webSources'
 > {
   const d = (msg.disclosure ?? null) as ContextDisclosure | null;
   if (!d) {
     const isDenied = msg.degraded === 'outbound_denied' || msg.errorCode === 'outbound_denied';
     return {
       sentSources: isDenied ? [] : undefined,
-      disclosureCandidates: [],
-      rejectedCitations: [],
-      droppedCandidates: [],
-      withheldNotes: [],
-      contextScene: null,
-      memoryUsed: msg.allowMemory,
+      disclosureCandidates: [], rejectedCitations: [], droppedCandidates: [], withheldNotes: [],
+      contextScene: null, memoryUsed: msg.allowMemory,
       deliveryState: isDenied ? 'denied_not_sent' : 'sent',
       deliveryNote: isDenied ? '服务端出站授权门禁拦截了本轮请求，该轮未向模型发送内容。' : null,
-      citationState: null,
-      webSources: [],
+      citationState: null, webSources: [],
     };
   }
   const sentSources: CompanionSentItem[] = (d.sent ?? []).map((ref) => {
     const cand = (d.candidates ?? []).find((c) => c.ref === ref);
-    return {
-      ref,
-      title: ref,
-      section: cand?.section ?? 'record',
-      basis: 'record',
-    };
+    return { ref, title: ref, section: cand?.section ?? 'record', basis: 'record' };
   });
-  const deliveryState: ContextDeliveryState =
-    msg.degraded === 'outbound_denied'
-      ? 'denied_not_sent'
-      : d.transport === 'uncertain'
-        ? 'uncertain_transport'
-        : msg.degraded === 'invalid_response'
-          ? 'upstream_error_sent'
-          : 'sent';
+  const deliveryState: ContextDeliveryState = msg.degraded === 'outbound_denied'
+    ? 'denied_not_sent'
+    : d.transport === 'uncertain'
+      ? 'uncertain_transport'
+      : msg.degraded === 'invalid_response'
+        ? 'upstream_error_sent'
+        : 'sent';
   return {
     sentSources: deliveryState === 'denied_not_sent' ? [] : deliveryState === 'uncertain_transport' ? undefined : sentSources,
     disclosureCandidates: d.candidates ?? [],
     rejectedCitations: d.rejectedCitations ?? [],
-    droppedCandidates: (d.dropped ?? []).map((item) => ({
-      ref: item.ref,
-      section: item.section,
-      reason: item.reason,
-    })),
+    droppedCandidates: (d.dropped ?? []).map((item) => ({ ref: item.ref, section: item.section, reason: item.reason })),
     withheldNotes: d.withheld ?? [],
     contextScene: d.scene ?? null,
     memoryUsed: d.allowMemory !== false,
     deliveryState,
-    deliveryNote:
-      deliveryState === 'uncertain_transport'
-        ? '连接失败或超时，无法确认外部模型是否收到该轮请求。'
-        : null,
+    deliveryNote: deliveryState === 'uncertain_transport' ? '连接失败或超时，无法确认外部模型是否收到该轮请求。' : null,
     citationState: d.citationState ?? null,
     webSources: Array.isArray(d.webSources) ? d.webSources : [],
   };
@@ -329,6 +319,7 @@ export function mergePersistedMessagesToTurns(
   messages: ConversationMessage[],
   existingTurns: CompanionTurn[],
   liveStatus?: ConversationStatusSnapshot | null,
+  options?: { keepOptimisticLoading?: boolean },
 ): CompanionTurn[] {
   const existingByUserMsg = new Map<string, CompanionTurn>();
   const existingByAssistantMsg = new Map<string, CompanionTurn>();
@@ -430,27 +421,19 @@ export function mergePersistedMessagesToTurns(
         continue;
       }
 
-      const isLiveStreaming = Boolean(
-        assistant.status === 'pending'
-        || assistant.status === 'streaming'
-        || (liveStatus?.generating && liveStatus.activeMessageId === assistant.id)
-      );
-      const liveText =
-        isLiveStreaming && liveStatus?.activeMessageId === assistant.id && liveStatus.content
-          ? liveStatus.content
-          : assistant.content;
-      const effectiveAnswer =
-        liveText || (isLiveStreaming && prev?.answer ? prev.answer : '');
+      const liveState = resolveAssistantLiveState(assistant.id, assistant.status, liveStatus);
+      const { isLiveStreaming, isFailed, isInterrupted } = liveState;
+      const liveText = isLiveStreaming && liveStatus?.activeMessageId === assistant.id && liveStatus.content
+        ? liveStatus.content : assistant.content;
+      const effectiveAnswer = liveText || (isLiveStreaming && prev?.answer ? prev.answer : '');
       const disclosureFields = disclosureToTurnFields(assistant);
-      const isFailed = !isLiveStreaming && assistant.status === 'failed';
-      const isInterrupted = !isLiveStreaming && assistant.status === 'interrupted';
 
       result.push(preserveLocalExtras({
         ...base,
         loading: isLiveStreaming,
-        stage: isLiveStreaming ? 'generating_reply' : 'generating_reply',
+        stage: 'generating_reply',
         cancelled: isInterrupted,
-        persistedStatus: assistant.status,
+        persistedStatus: liveState.persistedStatus,
         resolvedIntent: assistant.intent ?? prev?.resolvedIntent ?? 'chat',
         status: isFailed ? null : 'answered',
         answer: effectiveAnswer || null,
@@ -458,27 +441,20 @@ export function mergePersistedMessagesToTurns(
         errorCode: assistant.errorCode,
         error: isFailed
           ? errorMessageFromCode(assistant.errorCode, effectiveAnswer)
-          : isInterrupted && !effectiveAnswer
-            ? errorMessageFromCode(assistant.errorCode, '')
-            : null,
+          : isInterrupted && !effectiveAnswer ? errorMessageFromCode(assistant.errorCode, '') : null,
         ...disclosureFields,
       }));
     } else {
-      // 罕见兜底：若出现没有前置 user 消息的独立 assistant 消息，也如实保留不丢弃
       const disclosureFields = disclosureToTurnFields(msg);
+      const liveState = resolveAssistantLiveState(msg.id, msg.status, liveStatus);
       result.push({
         ...createBaseCompanionTurn({
-          id: msg.id,
-          conversationId: conversation.id,
-          assistantMessageId: msg.id,
-          messageSeq: msg.seq,
-          userText: '（历史消息）',
-          createdAt: msg.createdAt,
-          modelId: msg.modelId ?? conversation.modelId,
+          id: msg.id, conversationId: conversation.id, assistantMessageId: msg.id, messageSeq: msg.seq,
+          userText: '（历史消息）', createdAt: msg.createdAt, modelId: msg.modelId ?? conversation.modelId,
         }),
-        loading: msg.status === 'pending' || msg.status === 'streaming',
-        cancelled: msg.status === 'interrupted',
-        persistedStatus: msg.status,
+        loading: liveState.isLiveStreaming,
+        cancelled: liveState.isInterrupted,
+        persistedStatus: liveState.persistedStatus,
         status: msg.status === 'failed' ? null : 'answered',
         answer: msg.content || null,
         degraded: msg.degraded ?? 'none',
@@ -489,17 +465,14 @@ export function mergePersistedMessagesToTurns(
     }
   }
 
-  // 若本地正有刚刚发起、服务端尚未在本次 GET 中出现的新乐观轮次，保留在末尾不闪烁消失
-  const activeStream = getStore(undefined); // unused; caller passes existingTurns directly
-  void activeStream;
-  for (const prev of existingTurns) {
-    if (
-      prev.loading
-      && prev.conversationId === conversation.id
-      && !prev.userMessageId
-      && !result.some((item) => item.id === prev.id || (prev.operationId && item.operationId === prev.operationId))
-    ) {
-      result.push(prev);
+  if (options?.keepOptimisticLoading ?? Boolean(liveStatus?.generating)) {
+    for (const prev of existingTurns) {
+      if (
+        prev.loading && prev.conversationId === conversation.id && !prev.userMessageId
+        && !result.some((item) => item.id === prev.id || (prev.operationId && item.operationId === prev.operationId))
+      ) {
+        result.push(prev);
+      }
     }
   }
 
@@ -572,15 +545,17 @@ async function syncConversationDetail(
   limit = 100,
 ): Promise<void> {
   const detail = await api.getConversation(conversationId, { limit });
+  const hasActiveStream = store.activeStreams.has(conversationId);
   const merged = mergePersistedMessagesToTurns(
     detail.conversation,
     detail.messages.items,
     store.snapshot.activeConversationId === conversationId ? store.snapshot.turns : [],
     detail.status ?? null,
+    { keepOptimisticLoading: hasActiveStream },
   );
   const isGenerating =
     detail.status?.generating === true
-    || store.activeStreams.has(conversationId)
+    || hasActiveStream
     || merged.some((t) => t.loading);
 
   emit(store, {
@@ -677,13 +652,15 @@ export async function hydrateVaultConversations(
           api.getConversation(requestedId, { limit: 100 }),
           listPromise,
         ]);
+        const hasActiveStream = store.activeStreams.has(requestedId);
         const merged = mergePersistedMessagesToTurns(
           detail.conversation,
           detail.messages.items,
           store.snapshot.activeConversationId === requestedId ? store.snapshot.turns : [],
           detail.status ?? null,
+          { keepOptimisticLoading: hasActiveStream },
         );
-        const generating = detail.status?.generating === true || store.activeStreams.has(requestedId);
+        const generating = detail.status?.generating === true || hasActiveStream;
         emit(store, {
           hydrated: true,
           hydrating: false,
@@ -728,15 +705,17 @@ export async function hydrateVaultConversations(
       }
 
       const conv = activeRes.conversation;
+      const hasActiveStream = store.activeStreams.has(conv.id);
       const merged = mergePersistedMessagesToTurns(
         conv,
         activeRes.messages.items,
         store.snapshot.activeConversationId === conv.id ? store.snapshot.turns : [],
         activeRes.status ?? null,
+        { keepOptimisticLoading: hasActiveStream },
       );
       const generating =
         activeRes.status?.generating === true
-        || store.activeStreams.has(conv.id)
+        || hasActiveStream
         || merged.some((t) => t.loading);
 
       emit(store, {
@@ -1388,15 +1367,17 @@ export async function sendPersistedTurn(
       };
     }
 
-    // SSE 收到 error 事件或连接异常关闭：从服务端同步真实落库状态（保留用户原话与中断/失败态）
+    // SSE 收到 error 事件或连接异常关闭：先释放本地活跃流标记，再从服务端对账（确保能正常复位或自动启动轮询）
     if (streamError) {
+      store.activeStreams.delete(ensuredConvId);
       const errObj = streamError as { error: string; status: number; message: string };
       await syncConversationDetail(store, ensuredConvId).catch(() => {});
       void refreshConversationList(vaultId);
       throw new ApiError(errObj.status, { error: errObj.error, message: errObj.message });
     }
 
-    // 极端情形：流正常结束但未收到 done（例如中间网络断开），拉取服务端最新状态接续
+    // 极端情形：流正常结束但未收到 done（例如中间网络断开），先释放本地流标记，再拉取服务端最新状态接续/收敛
+    store.activeStreams.delete(ensuredConvId);
     await syncConversationDetail(store, ensuredConvId).catch(() => {});
     const latestTurn = store.snapshot.turns.find((t) => t.id === params.turnId || t.operationId === turnOpId);
     return {
@@ -1411,6 +1392,7 @@ export async function sendPersistedTurn(
       errorCode: latestTurn?.errorCode ?? null,
     };
   } catch (error) {
+    store.activeStreams.delete(ensuredConvId);
     if (store.snapshot.activeConversationId === ensuredConvId) {
       // 从 SQLite 对账，确保用户原话与真实的 interrupted/failed 状态准确呈现
       await syncConversationDetail(store, ensuredConvId).catch(() => {
@@ -1433,13 +1415,7 @@ export async function sendPersistedTurn(
     }
     throw error;
   } finally {
-    store.activeStreams.delete(ensuredConvId);
-    if (store.snapshot.activeConversationId === ensuredConvId) {
-      const stillLoading = store.snapshot.turns.some((t) => t.loading);
-      if (!stillLoading && store.snapshot.generating) {
-        emit(store, { generating: false });
-      }
-    }
+    reconcileAfterStreamEnd(store, ensuredConvId);
   }
 }
 
@@ -1592,20 +1568,20 @@ export async function retryPersistedTurn(
     }
 
     if (streamError) {
+      store.activeStreams.delete(convId);
       const errObj = streamError as { error: string; status: number; message: string };
       await syncConversationDetail(store, convId).catch(() => {});
       throw new ApiError(errObj.status, { error: errObj.error, message: errObj.message });
     }
+    store.activeStreams.delete(convId);
     await syncConversationDetail(store, convId).catch(() => {});
     return null;
   } catch (error) {
+    store.activeStreams.delete(convId);
     await syncConversationDetail(store, convId).catch(() => {});
     throw error;
   } finally {
-    store.activeStreams.delete(convId);
-    if (store.snapshot.activeConversationId === convId && !store.snapshot.turns.some((t) => t.loading)) {
-      emit(store, { generating: false });
-    }
+    reconcileAfterStreamEnd(store, convId);
   }
 }
 
@@ -1616,15 +1592,21 @@ export async function cancelPersistedTurn(
 ): Promise<{ cancelled: boolean; messageId: string | null }> {
   const store = getStore(vaultId);
   const targetId = conversationId ?? store.snapshot.activeConversationId;
-  if (!targetId) return { cancelled: false, messageId: null };
+  if (!targetId) {
+    emit(store, { generating: false, turns: clearLoadingFlagOnTurns(store.snapshot.turns) });
+    return { cancelled: false, messageId: null };
+  }
   stopPolling(store, targetId);
+  store.activeStreams.delete(targetId);
   const res = await api.cancelConversationTurn(targetId).catch(() => ({ cancelled: false, messageId: null }));
-  // 给服务端 catch 分支一点时间完成 interrupted 落库后再对账
-  await new Promise((r) => window.setTimeout(r, 120));
+  await new Promise((r) => window.setTimeout(r, res.cancelled ? 140 : 40));
   if (store.snapshot.activeConversationId === targetId) {
     await syncConversationDetail(store, targetId).catch(() => {
-      emit(store, { generating: false });
+      emit(store, { generating: false, turns: clearLoadingFlagOnTurns(store.snapshot.turns) });
     });
+    if (!res.cancelled && store.snapshot.generating) {
+      emit(store, { generating: false, turns: clearLoadingFlagOnTurns(store.snapshot.turns) });
+    }
   }
   return res;
 }

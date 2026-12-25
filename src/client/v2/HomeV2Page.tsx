@@ -1041,10 +1041,10 @@ export default function HomeV2Page() {
     const el = threadContainerRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist <= 96) {
+    if (dist <= 120) {
       stickToBottomRef.current = true;
       if (showScrollBottomBtn) setShowScrollBottomBtn(false);
-    } else if (dist > 140) {
+    } else if (dist > 240) {
       stickToBottomRef.current = false;
       if (!showScrollBottomBtn) setShowScrollBottomBtn(true);
     }
@@ -1129,7 +1129,7 @@ export default function HomeV2Page() {
 
   function stopAssistGeneration() {
     // 持久化会话生成必须显式通知服务端 /cancel，以保留已流式落库的部分回答并标为 interrupted
-    if (convSnap.generating && convSnap.activeConversationId) {
+    if (convSnap.generating) {
       void cancelPersistedTurn(vaultId, convSnap.activeConversationId);
     }
     assistAbortRef.current?.abort();
@@ -1138,9 +1138,16 @@ export default function HomeV2Page() {
     setTurns((prev) =>
       prev.map((t) => {
         if (t.kind === 'companion' && t.draftLoading) {
+          // 仅中止草案生成，不误将已完成的主回答标成 cancelled
           return {
             ...t,
             draftLoading: false,
+          };
+        }
+        if (t.kind === 'companion' && t.loading && !t.userMessageId && !t.assistantMessageId) {
+          return {
+            ...t,
+            loading: false,
             cancelled: true,
           };
         }
@@ -1958,28 +1965,51 @@ export default function HomeV2Page() {
 
       // 8) 若后端策略允许主动提出规划草案（intent === 'plan'），紧接着调用真实 POST /api/ai/plan-drafts 生成可编辑草案
       if (shouldProposePlan) {
-        const draftRes = await api.generatePlanDraft({
-          prompt: promptText,
-          topicId: topicIdForTurn ?? undefined,
-          conversationId: persisted.conversation?.id ?? convSnap.activeConversationId ?? undefined,
-          refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 6) : undefined,
-          operationId: currentDraftOpId,
-          promptSource: 'user',
-        });
-        replaceVaultTurns(vaultId, (prev) =>
-          prev.map((t) =>
-            t.id === turnId
-              ? {
-                  ...t,
-                  draftLoading: false,
-                  planDraft: draftRes.draft,
-                  error: null,
-                  errorCode: null,
-                }
-              : t
-          )
-        );
-        void loadSidebar();
+        const draftController = new AbortController();
+        assistAbortRef.current = draftController;
+        try {
+          const draftRes = await api.generatePlanDraft(
+            {
+              prompt: promptText,
+              topicId: topicIdForTurn ?? undefined,
+              conversationId: persisted.conversation?.id ?? convSnap.activeConversationId ?? undefined,
+              refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 6) : undefined,
+              operationId: currentDraftOpId,
+              promptSource: 'user',
+            },
+            draftController.signal
+          );
+          if (draftController.signal.aborted) return;
+          replaceVaultTurns(vaultId, (prev) =>
+            prev.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    draftLoading: false,
+                    planDraft: draftRes.draft,
+                    error: null,
+                    errorCode: null,
+                  }
+                : t
+            )
+          );
+          void loadSidebar();
+        } catch (draftErr) {
+          const aborted =
+            draftController.signal.aborted ||
+            (draftErr as { name?: string })?.name === 'AbortError';
+          if (aborted) {
+            replaceVaultTurns(vaultId, (prev) =>
+              prev.map((t) => (t.id === turnId ? { ...t, draftLoading: false } : t))
+            );
+            return;
+          }
+          throw draftErr;
+        } finally {
+          if (assistAbortRef.current === draftController) {
+            assistAbortRef.current = null;
+          }
+        }
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -2112,6 +2142,14 @@ export default function HomeV2Page() {
       void loadSidebar();
     } catch (e) {
       if (sessionToken !== chatSessionRef.current) return;
+      const aborted =
+        controller.signal.aborted || (e as { name?: string })?.name === 'AbortError';
+      if (aborted) {
+        replaceVaultTurns(vaultId, (prev) =>
+          prev.map((t) => (t.id === turn.id ? { ...t, draftLoading: false } : t))
+        );
+        return;
+      }
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
       const msg =
         e instanceof ApiError

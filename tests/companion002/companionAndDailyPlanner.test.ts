@@ -505,3 +505,195 @@ test('C11 Markdown 规划零编造兜底解析（规划草案 + 今日时段规�
   assert.equal(dailyFromMd.items[0]?.priority, 'P0');
   assert.equal(dailyFromMd.items[1]?.bucket, 'afternoon');
 });
+
+test('C12 今日规划增强解析（多围栏/注释/裸换行/分桶对象/截断抢救/GFM 表格 + 废话仍 fail-closed）', () => {
+  const meta = {
+    dateKey: '2026-12-24',
+    weekday: '周四',
+    timezone: 'Asia/Shanghai',
+    modelId: 'cn:deepseek-v4.1-flash',
+    durationMs: 650,
+  };
+
+  // 1) 前面出现非 JSON 代码块 + 杂文含花括号 + JSON 含注释与网址 + 字符串内裸换行
+  const noisy = [
+    '<think>先看下用户提到的 {vmhgfs-fuse} 配置</think>',
+    '参考命令（非规划）：',
+    '```bash',
+    'echo "{hello}"',
+    '```',
+    '根据 {today} 安排，规划如下：',
+    '```json',
+    '{',
+    '  // 核心判断（注意保留 URL 中的双斜杠）',
+    '  "summary": "先打通 SSH 与挂载配置，\n再整理三份笔记并参考 https://example.com/docs",',
+    '  "plan": {',
+    '    "morning": [{"title": "打通 VMware 共享目录与 SSH", "priority": "P0", "estimatedMinutes": 30}],',
+    '    "afternoon": [{"title": "创建三份核心笔记模板", "priority": "P1", "estimatedMinutes": 45}]',
+    '  }',
+    '}',
+    '```',
+  ].join('\n');
+  const parsedNoisy = dailyMod.parseDailyPlanOutput(noisy, meta);
+  assert.equal(parsedNoisy.items.length, 2);
+  assert.match(parsedNoisy.summary, /https:\/\/example\.com\/docs/);
+  assert.equal(parsedNoisy.items[0]?.bucket, 'morning');
+  assert.equal(parsedNoisy.items[0]?.priority, 'P0');
+  assert.equal(parsedNoisy.items[1]?.bucket, 'afternoon');
+
+  // 2) 被 maxOutputTokens 截断的半截 JSON：无损抢救已完整闭合的条目，绝不编造残缺条目
+  const truncated = [
+    '```json',
+    '{',
+    '  "summary": "聚焦两个核心动作。",',
+    '  "requirements": [{"title": "环境联通", "detail": "完成挂载", "priority": "P0"}],',
+    '  "items": [',
+    '    {"title": "配置 fstab 自动挂载", "bucket": "afternoon", "priority": "P0", "estimatedMinutes": 20, "why": "基础依赖", "suggestedStartTime": "14:00", "suggestedEndTime": "14:20"},',
+    '    {"title": "建立三份本地笔记", "bucket": "evening", "priority": "P1", "estimatedMinutes": 30, "why": "晚间收尾"},',
+    '    {"title": "写到一半被截断的任务',
+  ].join('\n');
+  const parsedTrunc = dailyMod.parseDailyPlanOutput(truncated, meta);
+  assert.equal(parsedTrunc.summary, '聚焦两个核心动作。');
+  assert.equal(parsedTrunc.requirements.length, 1);
+  assert.equal(parsedTrunc.items.length, 2);
+  assert.equal(parsedTrunc.items[0]?.suggestedStartTime, '14:00');
+  assert.equal(parsedTrunc.items[1]?.bucket, 'evening');
+
+  // 3) GFM Markdown 表格输出兜底
+  const mdTable = [
+    '| 时段 | 优先级 | 事项 | 耗时 | 说明 |',
+    '| --- | --- | --- | --- | --- |',
+    '| 下午推进 | P0 | 打通虚拟机 SSH 与共享目录 | 30分钟 | 先通环境再干活 |',
+    '| 晚上收尾 | P1 | 新建三个主题笔记并整理目录 | 45分钟 | 收口沉淀 |',
+  ].join('\n');
+  const parsedTable = dailyMod.parseDailyPlanOutput(mdTable, meta);
+  assert.equal(parsedTable.items.length, 2);
+  assert.equal(parsedTable.items[0]?.bucket, 'afternoon');
+  assert.equal(parsedTable.items[0]?.priority, 'P0');
+  assert.equal(parsedTable.items[0]?.estimatedMinutes, 30);
+  assert.equal(parsedTable.items[1]?.bucket, 'evening');
+  assert.equal(parsedTable.items[1]?.estimatedMinutes, 45);
+
+  // 4) 纯废话无任何真实行动项仍严格 fail-closed
+  assert.throws(
+    () => dailyMod.parseDailyPlanOutput('好的，我理解你的想法了，随时可以开始聊。', meta),
+    (err: unknown) => (err as { error?: string })?.error === 'daily_plan_invalid_json',
+  );
+});
+
+test('C13 会话僵死状态自愈与暗黑模式代码块防污染护栏', async () => {
+  const convSvc = await import('../../src/server/conversationService.ts');
+  const convStore = await import('../../src/client/v2/home/conversationStore.ts');
+
+  // 1) 服务端无在途任务但 SQLite 残留 streaming 消息时，cancelTurn 保持返回 cancelled=false 并自愈为 interrupted（保留已落库内容）
+  withDb(() => {
+    const conv = convSvc.createConversation({ title: '自愈回归测试会话' });
+    convSvc.appendUserMessage(conv.id, '帮我看看 SSH 配置');
+    const asst = convSvc.beginAssistantMessage({
+      conversationId: conv.id,
+      partnerMode: 'free',
+      intent: 'chat',
+      modelId: 'cn:deepseek-v4.1-flash',
+      promptVersion: 'companion/v2',
+      requestId: 'req-stale-c13',
+      policy: null,
+    });
+    convSvc.saveAssistantStreamProgress(asst.id, '建好那三个笔记文件就能开工了。');
+
+    const res = convSvc.cancelTurn(conv.id);
+    assert.equal(res.cancelled, false);
+    const healed = convSvc.getMessage(asst.id);
+    assert.equal(healed?.status, 'interrupted');
+    assert.equal(healed?.content, '建好那三个笔记文件就能开工了。');
+  });
+
+  // 2) 前端 mergePersistedMessagesToTurns 在 liveStatus.generating=false 时，绝不被残留 streaming 行或幽灵乐观轮次锁死 loading=true
+  const fakeConv = {
+    id: 'conv_c13',
+    title: '测试会话',
+    titleSource: 'auto' as const,
+    status: 'active' as const,
+    topicId: null,
+    partnerMode: 'auto' as const,
+    modelId: 'cn:deepseek-v4.1-flash',
+    messageCount: 2,
+    lastMessageAt: Date.now(),
+    archivedAt: null,
+    revision: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const merged = convStore.mergePersistedMessagesToTurns(
+    fakeConv,
+    [
+      {
+        id: 'm_u1', conversationId: 'conv_c13', seq: 1, role: 'user', content: '问题',
+        status: 'complete', intent: null, partnerMode: 'auto', policy: null, disclosure: null,
+        sentRefs: [], citedRefs: [], memoryDerived: false, allowMemory: true, sentItems: 0,
+        modelId: null, promptVersion: null, requestId: null, degraded: null, errorCode: null,
+        createdAt: 1, updatedAt: 1,
+      },
+      {
+        id: 'm_a1', conversationId: 'conv_c13', seq: 2, role: 'assistant', content: '已完成文本',
+        status: 'streaming', intent: 'chat', partnerMode: 'free', policy: null, disclosure: null,
+        sentRefs: [], citedRefs: [], memoryDerived: false, allowMemory: true, sentItems: 0,
+        modelId: 'cn:deepseek-v4.1-flash', promptVersion: 'companion/v2', requestId: null,
+        degraded: null, errorCode: null, createdAt: 2, updatedAt: 2,
+      },
+    ],
+    [
+      convStore.createBaseCompanionTurn({
+        id: 'ghost_optimistic',
+        conversationId: 'conv_c13',
+        userText: '幽灵占位',
+      }),
+    ],
+    {
+      conversationId: 'conv_c13',
+      generating: false,
+      activeMessageId: null,
+      userMessageId: null,
+      status: 'idle',
+      content: '已完成文本',
+      startedAt: null,
+      errorCode: null,
+      degraded: null,
+      lastMessage: null,
+      summary: null,
+    },
+    { keepOptimisticLoading: false },
+  );
+  assert.equal(merged.length, 1, '不应保留僵死的本地乐观 loading 占位');
+  assert.equal(merged[0]?.loading, false, '服务端已非生成态时不应继续卡在 loading=true');
+  assert.equal(merged[0]?.answer, '已完成文本');
+
+  // 3) 暗黑模式代码块防污染 CSS 护栏
+  const gzTokens = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'gz-tokens.css'), 'utf8');
+  assert.match(gzTokens, /pre:not\(\.v2-root \*\):not\(\.v2-chrome \*\)/, '全局 pre 必须排除 V2 暗黑画布避免变白底');
+  assert.match(gzTokens, /pre code\s*\{[\s\S]*background:\s*transparent;/, 'pre code 必须清除行内 code 背景块');
+
+  const richCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'ui', 'RichReplyText.module.css'),
+    'utf8',
+  );
+  assert.match(richCss, /\.codePre\s*\{[\s\S]*background:\s*transparent;/, '.codePre 必须显式透明承接 .codeBlock 背景');
+  assert.match(richCss, /\.codePre code\s*\{[\s\S]*background:\s*transparent;/, '.codePre code 必须显式清除内层背景块');
+
+  // 4) MCP 设置卡片与速记浮窗防布局回归护栏
+  const mcpSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'companion', 'ToolsMcpSettingsSection.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(mcpSrc, /className="section info-section"/, 'MCP 设置卡片不得复用无左右内边距的 legacy info-section');
+
+  const quickCaptureSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.tsx'),
+    'utf8',
+  );
+  assert.match(quickCaptureSrc, /className=\{`v2-root \$\{styles\.shell\}`\}/, '速记浮窗根节点必须携带 v2-root 避免被旧版粗白 focus 框污染');
+  const quickCaptureCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.module.css'),
+    'utf8',
+  );
+  assert.match(quickCaptureCss, /\.shell\s*\{[\s\S]*position:\s*fixed;/, '速记浮窗外层必须 fixed 满屏确保底栏不溢出');
+});

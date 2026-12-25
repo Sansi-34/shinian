@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
 import {
-  callModel, extractJsonText, OutboundDenied, stripThinkTags,
+  callModel, extractJsonText, OutboundDenied, sanitizeJsonCandidate, stripThinkTags,
   filterHistoryByProvenance, historySourcesForDeclaration,
   issueHistoryProvenance, HISTORY_PROVENANCE_FORMAT,
 } from './aiProvider';
@@ -200,8 +200,8 @@ async function generate<Output>(options: {
       try {
         parsedJson = JSON.parse(rawJson);
       } catch {
-        // 兼容模型在对象/数组末项误加尾逗号
-        parsedJson = JSON.parse(rawJson.replace(/,\s*([}\]])/g, '$1'));
+        // 兼容模型在 JSON 中夹带注释、字符串内裸换行或尾逗号
+        parsedJson = JSON.parse(sanitizeJsonCandidate(rawJson));
       }
       jsonOk = true;
     } catch (jsonErr) {

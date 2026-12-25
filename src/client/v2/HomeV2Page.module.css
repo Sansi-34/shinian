@@ -793,22 +793,25 @@
 
 .scrollBottomPill {
   position: absolute;
-  top: -38px;
+  top: -44px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 18;
+  z-index: 25;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 5px 13px;
   border-radius: 999px;
   border: 1px solid var(--line-2);
-  background: var(--raise);
+  background: var(--raise-2, var(--raise));
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
   box-shadow: var(--shadow-float);
   color: var(--ink);
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     transform 160ms var(--ease-native, var(--ease-out)),
@@ -830,7 +833,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: 24px;
+    padding-bottom: 48px;
   }
   .bottomDock {
     position: relative;
