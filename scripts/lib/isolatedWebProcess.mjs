@@ -1,7 +1,13 @@
-// 本地浏览器回归隔离启动器 · 进程存活核验、PID 复用防护停止与回环端口动态分配。
+// 本地浏览器回归隔离启动器 · 进程存活核验、PID 复用防护停止与回环端口安全管理。
 import net from 'node:net';
+import { randomInt } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { buildIsolatedCleanupEnv } from './isolatedWebEnv.mjs';
+
+/** IANA 动态端口区间（49152..65535），全区间高于 WHATWG/Chrome 封禁端口上限（10080）。 */
+export const DYNAMIC_LOOPBACK_PORT_MIN = 49_152;
+export const DYNAMIC_LOOPBACK_PORT_MAX = 65_535;
+export const SERVER_READY_LINE_PREFIX = 'SHINIAN_TEST_READY ';
 
 export function sleep(ms, signal = null) {
   return new Promise((resolve) => {
@@ -193,12 +199,39 @@ export async function stopChildTree(child, options = {}) {
   return { stopped: true, alreadyExited: false, pid };
 }
 
-export async function allocateLoopbackPort() {
+/**
+ * 解析隔离测试服务在 stdout 输出的结构化就绪通知（零磁盘写入），
+ * 供 `PORT=0` 由服务端直接绑定（src/core/loopbackHttp.ts）后无 TOCTOU 竞态地获知实际监听端口。
+ */
+export function parseServerReadyLine(line, { expectedInstanceId = null, expectedPid = null } = {}) {
+  if (typeof line !== 'string') return null;
+  const idx = line.indexOf(SERVER_READY_LINE_PREFIX);
+  if (idx === -1) return null;
+  const payload = line.slice(idx + SERVER_READY_LINE_PREFIX.length).trim();
+  if (!payload) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (!Number.isInteger(parsed.port) || parsed.port <= 0 || parsed.port > 65535) return null;
+  if (expectedInstanceId !== null && parsed.instanceId !== expectedInstanceId) return null;
+  if (expectedPid !== null && parsed.pid !== expectedPid) return null;
+  return {
+    port: parsed.port,
+    pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
+    instanceId: typeof parsed.instanceId === 'string' ? parsed.instanceId : null,
+  };
+}
+
+function tryProbeLoopbackPortOnce(candidatePort) {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.unref();
     probe.once('error', reject);
-    probe.listen({ host: '127.0.0.1', port: 0 }, () => {
+    probe.listen({ host: '127.0.0.1', port: candidatePort }, () => {
       const addr = probe.address();
       const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
       probe.close((err) => {
@@ -208,6 +241,29 @@ export async function allocateLoopbackPort() {
       });
     });
   });
+}
+
+/**
+ * 在 IANA 动态区间（49152..65535）内探测空闲回环端口，绝不落入 Chrome/Fetch 封禁端口。
+ * 注意：正常隔离服务启动默认走 `PORT=0` 子进程直接绑定（src/core/loopbackHttp.ts），不经过探测-释放窗口。
+ */
+export async function allocateLoopbackPort({
+  minPort = DYNAMIC_LOOPBACK_PORT_MIN,
+  maxPort = DYNAMIC_LOOPBACK_PORT_MAX,
+  maxAttempts = 16,
+} = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const candidate = randomInt(minPort, maxPort + 1);
+    try {
+      return await tryProbeLoopbackPortOnce(candidate);
+    } catch (err) {
+      lastError = err;
+      const code = err?.code;
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw err;
+    }
+  }
+  throw lastError ?? new Error('未能分配 IANA 动态区间内的空闲本地回环端口。');
 }
 
 export function normalizeRequestedPort(port) {

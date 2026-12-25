@@ -37,15 +37,20 @@ import {
   buildIsolatedBrowserEnv,
   buildIsolatedCleanupEnv,
   buildIsolatedServerEnv,
+  resolveApprovedScreenshotDir,
   resolveApprovedTempBase,
   validateExtraEnv,
 } from './isolatedWebEnv.mjs';
 import {
+  DYNAMIC_LOOPBACK_PORT_MAX,
+  DYNAMIC_LOOPBACK_PORT_MIN,
+  SERVER_READY_LINE_PREFIX,
   allocateLoopbackPort,
   isHandleExited,
   isPidAlive,
   killProcessTreeSync,
   normalizeRequestedPort,
+  parseServerReadyLine,
   sleep,
   stopChildTree,
 } from './isolatedWebProcess.mjs';
@@ -53,7 +58,10 @@ import {
 export {
   ALLOWED_EXTRA_ENV_KEYS,
   DEFAULT_REQUIRED_SOURCE_ANCHORS,
+  DYNAMIC_LOOPBACK_PORT_MAX,
+  DYNAMIC_LOOPBACK_PORT_MIN,
   NODE_MODULES_LINK_BOUNDARY,
+  SERVER_READY_LINE_PREFIX,
   allocateLoopbackPort,
   approvedTempAnchorPaths,
   assertNoInheritedExternalTestRoot,
@@ -65,6 +73,8 @@ export {
   createPureSourceCopy,
   isPidAlive,
   killProcessTreeSync,
+  parseServerReadyLine,
+  resolveApprovedScreenshotDir,
   resolveApprovedTempBase,
   resolveRepoNodeModulesDir,
   stopChildTree,
@@ -111,6 +121,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
   let envIsolationReport = null;
 
   const activeChildren = new Set();
+  const externalChildren = new Set();
   const stoppingPromises = new WeakMap();
   let currentChild = null;
   let closed = false;
@@ -154,6 +165,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
           verifyTimeoutMs,
         });
         activeChildren.delete(targetChild);
+        externalChildren.delete(targetChild);
         if (currentChild === targetChild) currentChild = null;
         return res;
       } finally {
@@ -165,8 +177,10 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     return task;
   }
 
-  async function stopAllTrackedChildren() {
-    const snapshot = Array.from(activeChildren);
+  async function stopAllTrackedChildren({ includeExternal = false } = {}) {
+    const snapshot = includeExternal
+      ? [...activeChildren, ...externalChildren]
+      : Array.from(activeChildren);
     const errors = [];
     for (const target of snapshot) {
       try {
@@ -179,8 +193,11 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     if (errors.length > 1) throw new AggregateError(errors, '未能确认全部隔离测试服务子进程退出');
   }
 
-  function hasAnyLiveTrackedChildSync() {
-    for (const target of activeChildren) {
+  function hasAnyLiveTrackedChildSync({ includeExternal = false } = {}) {
+    const targets = includeExternal
+      ? [...activeChildren, ...externalChildren]
+      : Array.from(activeChildren);
+    for (const target of targets) {
       const pid = Number.isInteger(target?.pid) && target.pid > 0 ? target.pid : null;
       if (!isHandleExited(target) || (pid !== null && isPidAliveFn(pid))) {
         return true;
@@ -189,9 +206,28 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     return false;
   }
 
+  function trackExternalChild(child) {
+    if (!child || typeof child !== 'object') return;
+    const pid = Number.isInteger(child?.pid) && child.pid > 0 ? child.pid : null;
+    if (isHandleExited(child) && (pid === null || !isPidAliveFn(pid))) return;
+    externalChildren.add(child);
+    child.once?.('exit', () => {
+      const currentPid = Number.isInteger(child?.pid) && child.pid > 0 ? child.pid : null;
+      if (currentPid === null || !isPidAliveFn(currentPid)) {
+        externalChildren.delete(child);
+      }
+    });
+    child.once?.('error', () => {
+      const currentPid = Number.isInteger(child?.pid) && child.pid > 0 ? child.pid : null;
+      if (currentPid === null || !isPidAliveFn(currentPid)) {
+        externalChildren.delete(child);
+      }
+    });
+  }
+
   function cleanupDirsSync() {
-    if (activeChildren.size > 0 || hasAnyLiveTrackedChildSync()) {
-      throw new Error('仍有未确认退出的测试服务子进程，禁止删除仍在使用的临时目录。');
+    if (activeChildren.size > 0 || externalChildren.size > 0 || hasAnyLiveTrackedChildSync({ includeExternal: true })) {
+      throw new Error('仍有未确认退出的测试服务或关联浏览器子进程，禁止删除仍在使用的临时目录。');
     }
     const errors = [];
     if (nodeModulesLinkInfo) {
@@ -228,10 +264,10 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
   function onProcessExit() {
     let cleanEnv = null;
-    for (const target of Array.from(activeChildren)) {
+    for (const target of [...activeChildren, ...externalChildren]) {
       const pid = Number.isInteger(target?.pid) && target.pid > 0 ? target.pid : null;
       // 仅在句柄尚未退出时允许按 PID 强杀进程树；
-      // 句柄已退出但原 PID 仍存活时可能已发生 PID 复用，禁止仅凭 PID 强杀，且保留在 activeChildren 中阻止删除目录。
+      // 句柄已退出但原 PID 仍存活时可能已发生 PID 复用，禁止仅凭 PID 强杀，且保留在跟踪集合中阻止删除目录。
       if (!isHandleExited(target) && pid !== null) {
         if (!cleanEnv) {
           try {
@@ -244,10 +280,11 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       }
       if (isHandleExited(target) && (pid === null || !isPidAliveFn(pid))) {
         activeChildren.delete(target);
+        externalChildren.delete(target);
       }
     }
     // 仅在确认所有跟踪子进程均已不再存活时才尝试清理目录，绝不删除仍在使用的目录或归属未明的目录
-    if (activeChildren.size > 0 || hasAnyLiveTrackedChildSync()) {
+    if (activeChildren.size > 0 || externalChildren.size > 0 || hasAnyLiveTrackedChildSync({ includeExternal: true })) {
       return;
     }
     try {
@@ -279,12 +316,20 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       throw new Error('旧测试服务子进程尚未确认退出，禁止启动下一实例。');
     }
 
-    const targetPort = requestedPort === 0 ? await allocatePortFn() : requestedPort;
+    // 默认 requestedPort === 0 且未注入自定义 allocatePortFn 时，传 PORT=0 由服务端内部
+    // src/core/loopbackHttp.ts 直接在 IANA 动态区间 [49152, 65535] 绑定（零 TOCTOU 端口释放竞态），
+    // 就绪后通过 stdout SHINIAN_TEST_READY 上报真实监听端口。
+    const useChildDirectBind = requestedPort === 0 && typeof hooks.allocatePortFn !== 'function';
+    let targetPort = useChildDirectBind
+      ? null
+      : requestedPort === 0
+        ? await allocatePortFn()
+        : requestedPort;
     if (closed || closing || lifecycleAbort.signal.aborted) {
       throw new Error('隔离测试服务在分配端口后已进入关闭流程，中止启动新实例。');
     }
 
-    const targetBase = `http://127.0.0.1:${targetPort}`;
+    const envPort = useChildDirectBind ? 0 : targetPort;
     const instanceId = randomUUID();
     const rootHash = createHash('sha256').update(dataRoot, 'utf8').digest('hex');
     const dbPath = resolveVerifiedChildPath('SHINIAN_TENANT_DB', dataRoot, 'tenant.sqlite', {
@@ -319,7 +364,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       extraEnv,
       tmpDir: serverTmpDir,
       dataRoot,
-      port: targetPort,
+      port: envPort,
       instanceId,
       dbPath,
       controlDbPath,
@@ -331,6 +376,9 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
     let instanceLogs = '';
     latestLogs = '';
+    let stdoutRemainder = '';
+    let spawnError = null;
+    let readyProtocolError = null;
     const spawned = spawnFn(process.execPath, ['--import', 'tsx', serverEntry], {
       cwd: sourceRoot,
       windowsHide: true,
@@ -338,9 +386,17 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-    // 立即注册句柄到统一跟踪集合，防止并发 close() 丢失句柄
+    // 立即注册句柄到统一跟踪集合，防止并发 close() 丢失句柄；并监听 'error' 避免未捕获异常
     activeChildren.add(spawned);
     currentChild = spawned;
+    spawned.once?.('error', (err) => {
+      spawnError = err;
+      const pid = Number.isInteger(spawned?.pid) && spawned.pid > 0 ? spawned.pid : null;
+      if (pid === null || !isPidAliveFn(pid)) {
+        activeChildren.delete(spawned);
+        if (currentChild === spawned) currentChild = null;
+      }
+    });
     spawned.once?.('exit', () => {
       const pid = Number.isInteger(spawned?.pid) && spawned.pid > 0 ? spawned.pid : null;
       if (pid === null || !isPidAliveFn(pid)) {
@@ -349,10 +405,33 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       }
     });
 
+    const consumeReadyLine = (line) => {
+      if (!useChildDirectBind || targetPort !== null || readyProtocolError !== null) return;
+      const parsed = parseServerReadyLine(line, {
+        expectedInstanceId: instanceId,
+        expectedPid: spawned.pid ?? null,
+      });
+      if (!parsed) return;
+      if (parsed.port < DYNAMIC_LOOPBACK_PORT_MIN || parsed.port > DYNAMIC_LOOPBACK_PORT_MAX) {
+        readyProtocolError = new Error(
+          `测试服务上报端口不在 IANA 安全动态区间 [${DYNAMIC_LOOPBACK_PORT_MIN}, ${DYNAMIC_LOOPBACK_PORT_MAX}] 内（port=${parsed.port}），拒绝继续。`,
+        );
+        return;
+      }
+      targetPort = parsed.port;
+    };
+
     spawned.stdout?.on('data', (chunk) => {
       const text = chunk.toString();
       instanceLogs += text;
       latestLogs = instanceLogs;
+      if (useChildDirectBind && targetPort === null) {
+        stdoutRemainder += text;
+        const lines = stdoutRemainder.split(/\r?\n/);
+        stdoutRemainder = lines.pop() ?? '';
+        for (const line of lines) consumeReadyLine(line);
+        if (stdoutRemainder) consumeReadyLine(stdoutRemainder);
+      }
     });
     spawned.stderr?.on('data', (chunk) => {
       const text = chunk.toString();
@@ -362,10 +441,17 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
     try {
       for (let i = 0; i < readyPollMaxAttempts; i += 1) {
+        if (spawnError) throw spawnError;
+        if (readyProtocolError) throw readyProtocolError;
         if (closed || closing || lifecycleAbort.signal.aborted) {
           throw new Error('隔离测试服务在启动校验期间已进入关闭流程，中止启动。');
         }
         if (isHandleExited(spawned)) break;
+        if (targetPort === null) {
+          await sleep(readyPollIntervalMs, lifecycleAbort.signal);
+          continue;
+        }
+        const targetBase = `http://127.0.0.1:${targetPort}`;
         let res;
         try {
           const timeoutSignal = AbortSignal.timeout(1000);
@@ -378,6 +464,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
             signal: combinedSignal,
           });
         } catch {
+          if (spawnError) throw spawnError;
           if (closed || closing || lifecycleAbort.signal.aborted) {
             throw new Error('隔离测试服务在启动等待期间已进入关闭流程，中止启动。');
           }
@@ -414,8 +501,15 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
         };
         return;
       }
-      throw new Error(`测试服务启动失败（port=${targetPort}）：\n${instanceLogs}`);
+      if (spawnError) throw spawnError;
+      if (readyProtocolError) throw readyProtocolError;
+      throw new Error(`测试服务启动失败（port=${String(targetPort ?? envPort)}）：\n${instanceLogs}`);
     } catch (err) {
+      if (spawnError && (!Number.isInteger(spawned?.pid) || spawned.pid <= 0)) {
+        activeChildren.delete(spawned);
+        if (currentChild === spawned) currentChild = null;
+        throw err;
+      }
       try {
         await stopSingleTrackedChild(spawned);
       } catch (stopErr) {
@@ -449,7 +543,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
       let stopFailed = false;
       try {
-        await stopAllTrackedChildren();
+        await stopAllTrackedChildren({ includeExternal: true });
       } catch (err) {
         stopFailed = true;
         errors.push(err);
@@ -458,10 +552,12 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       state = { port: 0, base: '', pid: null, instanceId: null };
 
       // 停止失败或仍有活跃子进程时，严禁删除仍在使用的临时目录！
-      if (stopFailed || activeChildren.size > 0 || hasAnyLiveTrackedChildSync()) {
+      if (stopFailed || activeChildren.size > 0 || externalChildren.size > 0 || hasAnyLiveTrackedChildSync({ includeExternal: true })) {
         if (!stopFailed) {
           errors.push(
-            new Error(`仍有 ${activeChildren.size} 个测试服务子进程未确认退出，拒绝删除仍在使用的临时目录。`),
+            new Error(
+              `仍有 ${activeChildren.size + externalChildren.size} 个测试服务或关联子进程未确认退出，拒绝删除仍在使用的临时目录。`,
+            ),
           );
         }
         // 允许调用方后续重试 close()，但保持 closed=true 持续禁止 restart()
@@ -478,7 +574,15 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
           errors.push(err);
         }
       }
-      detachHandlers();
+
+      // 仅当全部子进程退出且全部目录已清理成功时移除兜底监听；
+      // 若目录清理失败或 preserveDirs=true，允许后续重试 close() 并保留退出兜底。
+      if (errors.length > 0 || preserveDirs) {
+        closing = false;
+        closePromise = null;
+      } else {
+        detachHandlers();
+      }
 
       if (errors.length === 1) throw errors[0];
       if (errors.length > 1) throw new AggregateError(errors, '关闭隔离测试服务并清理资源失败');
@@ -575,6 +679,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       get nodeModulesBoundary() { return nodeModulesLinkInfo ? { ...nodeModulesLinkInfo } : null; },
       getLogs: () => latestLogs,
       getBrowserLaunchOptions,
+      trackExternalChild,
       async restart() {
         if (closed || closing) {
           throw new Error('隔离测试服务已关闭或正在关闭，拒绝重启。');

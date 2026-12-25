@@ -3,23 +3,33 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { enforceEntryGate } from './lib/testCommandGate.mjs';
 
-// 使用仓库统一的测试入口清单，在加载浏览器或创建测试工作区之前检查。
-const gate = enforceEntryGate({ entryFile: 'scripts/e2e_schedule_diary.mjs', argv: process.argv.slice(2) });
+const SCRIPT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// 使用仓库统一的测试入口清单，在加载浏览器或创建测试工作区之前检查（显式绑定当前独立工作树）。
+const gate = enforceEntryGate({ entryFile: 'scripts/e2e_schedule_diary.mjs', argv: process.argv.slice(2), repoRoot: SCRIPT_REPO_ROOT });
 if (gate.exitCode !== 0) process.exit(gate.exitCode);
 const { default: puppeteer } = await import('puppeteer-core');
-const { startIsolatedWeb, stopChildTree } = await import('./lib/isolatedWeb.mjs');
+const { mkdirChainSafe } = await import('./lib/testIsolation.mjs');
+const {
+  DYNAMIC_LOOPBACK_PORT_MAX,
+  DYNAMIC_LOOPBACK_PORT_MIN,
+  resolveApprovedScreenshotDir,
+  startIsolatedWeb,
+  stopChildTree,
+} = await import('./lib/isolatedWeb.mjs');
 
 const tid = (name) => '[data-testid="' + name + '"]';
 const username = 'schedule-test';
 const password = randomUUID();
-const screenshotDir = process.env.SHINIAN_E2E_SCREENSHOT_DIR
-  ? path.resolve(process.env.SHINIAN_E2E_SCREENSHOT_DIR)
-  : null;
-if (screenshotDir) {
-  fs.mkdirSync(screenshotDir, { recursive: true });
-}
+// 仅做只读路径安全校验（必须在批准系统临时锚点内的独立子目录，避开仓库与符号链接），绝不在隔离服务启动前建目录。
+const screenshotSpec = resolveApprovedScreenshotDir(process.env.SHINIAN_E2E_SCREENSHOT_DIR, {
+  sourceEnv: process.env,
+  repoRoot: SCRIPT_REPO_ROOT,
+});
+let screenshotDir = null;
 
 let server;
 let browser;
@@ -39,15 +49,26 @@ const lifecycleEvidence = {
 };
 
 try {
-  // 动态分配本地回环端口，并使用纯源码临时副本、独占临时目录、合成数据库与独立密钥。
-  server = await startIsolatedWeb(0, {
-    SHINIAN_REQUIRE_LOGIN: '1',
-    SHINIAN_OWNER_USERNAME: username,
-    SHINIAN_OWNER_PASSWORD: password,
-  });
-  assert.equal(server.port > 0 && server.port <= 65535, true);
+  // 动态分配本地回环端口（服务端内部在 IANA [49152, 65535] 直接绑定，零 TOCTOU），
+  // 并使用纯源码临时副本、独占临时目录、合成数据库与独立密钥。
+  server = await startIsolatedWeb(
+    0,
+    {
+      SHINIAN_REQUIRE_LOGIN: '1',
+      SHINIAN_OWNER_USERNAME: username,
+      SHINIAN_OWNER_PASSWORD: password,
+    },
+    { repoRoot: SCRIPT_REPO_ROOT }
+  );
+  assert.equal(server.port >= DYNAMIC_LOOPBACK_PORT_MIN && server.port <= DYNAMIC_LOOPBACK_PORT_MAX, true);
   assert.equal(typeof server.instanceId === 'string' && server.instanceId.length >= 16, true);
   assert.equal(Number.isInteger(server.pid) && server.pid > 0, true);
+  if (screenshotSpec) {
+    screenshotDir = mkdirChainSafe('E2E 截图输出目录', screenshotSpec.dir, {
+      testRoot: screenshotSpec.anchor,
+      repoRoot: SCRIPT_REPO_ROOT,
+    });
+  }
   lifecycleEvidence.testRoot = server.testRoot;
   lifecycleEvidence.sourceDir = server.sourceDir;
   lifecycleEvidence.initialServerPid = server.pid;
@@ -58,6 +79,7 @@ try {
       headless: true,
     })
   );
+  server.trackExternalChild?.(browser.process?.());
   lifecycleEvidence.browserPid = browser.process?.()?.pid ?? null;
   page = await browser.newPage();
   page.setDefaultTimeout(9000);
@@ -768,7 +790,7 @@ try {
   lifecycleEvidence.restartedServerPid = server.pid;
   assert.notEqual(server.pid, beforeRestart.pid);
   assert.notEqual(server.instanceId, beforeRestart.instanceId);
-  assert.equal(server.port > 0 && server.port <= 65535, true);
+  assert.equal(server.port >= DYNAMIC_LOOPBACK_PORT_MIN && server.port <= DYNAMIC_LOOPBACK_PORT_MAX, true);
 
   await go('/memories');
   await page.waitForFunction(() => Boolean(
@@ -858,20 +880,21 @@ try {
     await browser?.close();
   } catch (err) {
     cleanupErrors.push(new Error('关闭浏览器失败: ' + (err?.message ?? String(err)), { cause: err }));
-    if (browserProc) {
-      try {
-        await stopChildTree(browserProc, {
-          tmpDir: server?.tmpDir ?? null,
-          testRoot: server?.testRoot ?? null,
-        });
-      } catch (stopErr) {
-        browserStillActive = true;
-        cleanupErrors.push(
-          new Error('强杀浏览器进程树失败，已禁止删除仍在使用的临时目录: ' + (stopErr?.message ?? String(stopErr)), {
-            cause: stopErr,
-          })
-        );
-      }
+  }
+  // 无论 browser.close() 是否抛出异常，均显式确认 Chrome 进程树已经退出，防止残留句柄锁死临时目录
+  if (browserProc) {
+    try {
+      await stopChildTree(browserProc, {
+        tmpDir: server?.tmpDir ?? null,
+        testRoot: server?.testRoot ?? null,
+      });
+    } catch (stopErr) {
+      browserStillActive = true;
+      cleanupErrors.push(
+        new Error('确认浏览器进程树退出失败，已禁止删除仍在使用的临时目录: ' + (stopErr?.message ?? String(stopErr)), {
+          cause: stopErr,
+        })
+      );
     }
   }
   try {

@@ -243,6 +243,77 @@ export function resolveApprovedTempBase({
   );
 }
 
+/**
+ * 校验 E2E 可选截图输出目录（纯只读、零目录创建副作用）：
+ *  - 未设置或空串返回 null；
+ *  - 禁止前后空白、控制字符、设备前缀、父目录穿越 ".."、符号链接/目录联接；
+ *  - 禁止指向仓库根目录、仓库内部路径或受保护默认路径；
+ *  - 必须严格位于当前平台批准系统临时锚点内的子目录（不得直接指向临时锚点根目录本身）。
+ */
+export function resolveApprovedScreenshotDir(
+  rawDir,
+  {
+    sourceEnv = process.env,
+    repoRoot = DEFAULT_REPO_ROOT,
+    platform = process.platform,
+  } = {},
+) {
+  if (rawDir === undefined || rawDir === null || rawDir === '') {
+    return null;
+  }
+  const label = 'SHINIAN_E2E_SCREENSHOT_DIR 截图目录';
+  const checked = assertUnambiguousRawPath(label, String(rawDir));
+  if (checked.split(/[\\/]/).includes('..')) {
+    throw new TestIsolationError(`${label} 不允许包含父目录穿越段 ".."（${JSON.stringify(rawDir)}）`);
+  }
+  const canonical = assertNoSymlinkOrJunctionInChain(label, path.resolve(checked));
+  if (path.dirname(canonical) === canonical) {
+    throw new TestIsolationError(`${label} 不能是文件系统根目录（${canonical}）`);
+  }
+  try {
+    const existing = fs.lstatSync(canonical);
+    if (existing.isSymbolicLink()) {
+      throw new TestIsolationError(`${label} 不能是符号链接或目录联接（${canonical}）`);
+    }
+    if (!existing.isDirectory()) {
+      throw new TestIsolationError(`${label} 已存在但不是目录（${canonical}）`);
+    }
+  } catch (err) {
+    if (err instanceof TestIsolationError) throw err;
+    if (err?.code !== 'ENOENT') {
+      throw new TestIsolationError(`${label} 无法检查路径状态（${canonical}，错误：${err?.code ?? String(err)}）`);
+    }
+  }
+
+  const repoReal = resolveAnchorBestEffort(repoRoot);
+  if (isInsidePath(repoReal, canonical)) {
+    throw new TestIsolationError(`${label} 不得落入源码仓库目录内部（${canonical}）`);
+  }
+  for (const [name, guardPath] of Object.entries(repoDefaultGuards(repoRoot))) {
+    const guardReal = resolveAnchorBestEffort(guardPath);
+    if (isInsidePath(guardReal, canonical)) {
+      throw new TestIsolationError(`${label} 不得指向受保护仓库路径 ${name}（${canonical}）`);
+    }
+  }
+
+  const anchors = approvedTempAnchorPaths(sourceEnv, platform);
+  if (anchors.length === 0) {
+    throw new TestIsolationError(`${label} 校验失败：当前平台没有可用的批准临时锚点集合。`);
+  }
+  const matchedAnchor = anchors.find((anchor) => isInsidePath(anchor, canonical));
+  if (!matchedAnchor) {
+    throw new TestIsolationError(
+      `${label} 解析后的目录 ${canonical} 不在当前平台批准系统临时锚点内（批准锚点：${anchors.join('；')}）`,
+    );
+  }
+  if (normalizeForCompare(canonical) === normalizeForCompare(matchedAnchor)) {
+    throw new TestIsolationError(
+      `${label} 必须是批准系统临时锚点下的独立子目录，不得直接指向临时根目录本身（${canonical}）`,
+    );
+  }
+  return { dir: canonical, anchor: matchedAnchor };
+}
+
 function assertIsolatedChildEnv(
   childEnv,
   { role, tmpDir = null, testRoot = null, allowShinian = false } = {},
