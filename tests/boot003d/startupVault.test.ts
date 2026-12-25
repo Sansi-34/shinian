@@ -67,7 +67,7 @@ test('升级后安装器补建了空 data，不能静默替换原工作空间，
   assert.equal(await confirmStartupVault(plan, async () => 2, async () => null), plan.target);
 });
 
-test('整体复制安装目录时，只有工作空间身份相同才会自动打开本地副本', () => {
+test('复制或移动后同一工作空间有两份路径时，保留上次选择，切换副本须先确认', () => {
   for (const moved of [false, true]) {
     const { paths, root, loaded } = inputs();
     const active = path.join(root, '旧版', 'data');
@@ -76,13 +76,31 @@ test('整体复制安装目录时，只有工作空间身份相同才会自动�
     loaded.config.vaults = [ref];
     workspace(paths.defaultVaultDir, ref.vaultId);
     const plan = planStartupVault(paths, loaded);
-    assert.equal(plan.warning, null);
-    assert.equal(plan.target?.vaultPath, paths.defaultVaultDir);
+    assert.ok(plan.warning?.includes(active));
+    assert.equal(plan.target?.vaultPath, moved ? paths.defaultVaultDir : active);
     workspace(paths.defaultVaultDir);
     const other = planStartupVault(paths, loaded);
     if (moved) assert.ok(other.warning?.includes(active));
     else assert.deepEqual(other, { target: { vaultPath: active, mode: 'open' }, warning: null });
   }
+});
+
+test('已明确切换到外部工作空间时，重启不被同 ID 的旧 data 副本抢占，外盘离线也不能静默切回', async () => {
+  const { paths, root, loaded } = inputs();
+  const local = workspace(paths.defaultVaultDir);
+  const chosen = workspace(path.join(root, '我的外部工作空间'), local.vaultId);
+  loaded.config.vaults = [chosen, local];
+  loaded.config.activeVaultPath = chosen.vaultPath;
+  const initial = structuredClone(loaded);
+  assert.deepEqual(planStartupVault(paths, loaded), {
+    target: { vaultPath: chosen.vaultPath, mode: 'open' }, warning: null,
+  });
+  fs.renameSync(chosen.vaultPath, chosen.vaultPath + '-离线');
+  const plan = planStartupVault(paths, loaded);
+  assert.ok(plan.warning?.includes(chosen.vaultPath));
+  assert.equal(plan.target?.vaultPath, local.vaultPath);
+  assert.equal(await confirmStartupVault(plan, async () => 0, async () => assert.fail()), null);
+  assert.deepEqual(loaded, initial);
 });
 
 test('同一路径被另一工作空间占用时先提示，另选的位置只能打开，不能自动新建', async () => {

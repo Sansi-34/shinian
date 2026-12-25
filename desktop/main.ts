@@ -41,6 +41,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createLocalMcpDiscovery } from './localMcpDiscovery.js';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron';
 import type {
@@ -123,7 +124,6 @@ import type {
 import {
   createRecoveryEnvelope,
   isRecoveryKeyError,
-  parseRecoveryEnvelopeJson,
   unlockWithRecoveryKey,
 } from './recoveryKey.js';
 import {
@@ -147,6 +147,8 @@ import {
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
 import { confirmStartupVault, planStartupVault, resolveStartupFailureAction } from './startupVault.js';
+import { canRecoverStartupKey, readRecoveryFile, RecoveryInputError } from './startupRecovery.js';
+import { hasRecoveryPrompt, offerStartupRecovery } from './window/recoveryPrompt.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
@@ -249,29 +251,7 @@ let corePort: number | null = null;
  * 供 `scripts/shinian-mcp-stdio.mjs`（如 Hob / Muse 等本机 Personal Agent）在桌面版重启换端口后
  * 自动无感重连。退出或停机时自动清理。
  */
-const MCP_DISCOVERY_FILE = path.join(os.homedir(), '.shinian-mcp-endpoint.json');
-
-function syncLocalMcpDiscovery(port: number | null): void {
-  try {
-    if (port === null) {
-      if (fs.existsSync(MCP_DISCOVERY_FILE)) {
-        fs.unlinkSync(MCP_DISCOVERY_FILE);
-      }
-      return;
-    }
-    const payload = {
-      mcpUrl: `http://127.0.0.1:${port}/mcp`,
-      restBaseUrl: `http://127.0.0.1:${port}/api/agent/v1`,
-      openApiUrl: `http://127.0.0.1:${port}/api/agent/v1/openapi.json`,
-      port,
-      pid: process.pid,
-      updatedAt: Date.now(),
-    };
-    fs.writeFileSync(MCP_DISCOVERY_FILE, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-  } catch {
-    /* 端口发现文件仅作便利功能，写失败绝不阻塞桌面运行 */
-  }
-}
+const syncLocalMcpDiscovery = createLocalMcpDiscovery(os.homedir());
 
 /** 桌面令牌：只在内存，只注入主窗口会话的请求头。绝不打日志、绝不落盘。 */
 let desktopToken: string | null = null;
@@ -831,6 +811,7 @@ async function handleOwnershipLost(detail: string, generation: number): Promise<
         } finally {
           core = null;
           corePort = null;
+          syncLocalMcpDiscovery(null);
           desktopToken = null;
         }
       }
@@ -2705,6 +2686,7 @@ async function withStoppedCoreForMaintenance<T>(
         };
         core = null;
         corePort = null;
+        syncLocalMcpDiscovery(null);
         desktopToken = null;
         setCoreLifecycle('stopped');
       }
@@ -3051,22 +3033,12 @@ async function handleImportRecoveryKey(
     };
   }
 
-  const filePath = path.resolve(openResult.filePaths[0]);
-  const stat = await fs.promises.lstat(filePath);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new IpcRejection('ipc_invalid_input', '所选路径不是有效的常规文件。');
+  let envelope;
+  try {
+    envelope = readRecoveryFile(openResult.filePaths[0]);
+  } catch (error) {
+    throw new IpcRejection('ipc_invalid_input', error instanceof RecoveryInputError ? error.message : '无法安全读取所选恢复密钥文件。');
   }
-  if (stat.size > 64 * 1024) {
-    throw new IpcRejection('ipc_invalid_input', '所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
-  }
-
-  const rawText = await fs.promises.readFile(filePath, 'utf8');
-  const parsed = parseRecoveryEnvelopeJson(rawText);
-  if (!parsed.ok) {
-    throw new IpcRejection('ipc_invalid_input', parsed.message);
-  }
-
-  const envelope = parsed.envelope;
   const active = vaultSession;
   const matchesActiveVault =
     active !== null && active.info.vaultId.toLowerCase() === envelope.vaultId.toLowerCase();
@@ -3637,6 +3609,7 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
       }
       if (stopConfirmed) core = null;
     }
+    syncLocalMcpDiscovery(null);
 
     // ④ 释放锁的三重前置：可信退出 + 会话与句柄 owner 一致 + 磁盘上仍是我们持有。
     /**
@@ -3841,23 +3814,28 @@ async function bootstrap(): Promise<void> {
       const rejection = workspaceRejection;
       const canReselect = !exitLatch && core === null && vaultSession === null;
       const canRetry = canReselect && (rejection === null || rejection.retryable);
+      const recover = canReselect && canRecoverStartupKey(mode, nativeErrorCodeOf(error))
+        ? () => offerStartupRecovery(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null)
+        : undefined;
       let action: Awaited<ReturnType<typeof resolveStartupFailureAction>> = { kind: 'exit' };
       try {
         action = await resolveStartupFailureAction({
           canRetry,
           canReselect,
-          ask: async (buttons, cancelId) => (await showMessageBoxToMain({
+          recover,
+          ask: async (buttons, cancelId) => exitLatch ? cancelId : (await showMessageBoxToMain({
             type: 'error',
             title: '拾念 SHINIAN 启动失败',
             message: rejection?.message ?? detail,
             detail: [
               `数据目录：${vaultPath}`,
+              ...(recover ? ['若有该工作空间导出的恢复密钥文件和口令，可直接导入后重试。'] : []),
               ...(rejection?.detail ?? []),
               '',
               `日志：${logFilePath}`,
             ].join('\n'),
             buttons,
-            defaultId: 0,
+            defaultId: recover ? cancelId : 0,
             cancelId,
             noLink: true,
           })).response,
@@ -3898,6 +3876,14 @@ function fatal(error: unknown): void {
  * ========================================================================== */
 
 function main(): void {
+  // 在目录探测、日志、单实例锁和密钥初始化之前拒绝继承的数据库或密钥配置。
+  try {
+    assertNoInheritedProductionEnv();
+  } catch (error) {
+    dialog.showErrorBox('拾念 SHINIAN 无法启动', error instanceof Error ? error.message : '请在干净环境中启动。');
+    app.exit(1);
+    return;
+  }
   // 必须在 requestSingleInstanceLock() 之前设定一体式 userData 目录，
   // 保证单实例锁、配置、密钥信封与日志都落在同一安装文件夹内。
   initRuntimePathsBeforeSingleInstanceLock();
@@ -3921,6 +3907,7 @@ function main(): void {
   });
 
   app.on('window-all-closed', () => {
+    if (hasRecoveryPrompt()) return;
     void shutdown('window-all-closed', 0);
   });
 

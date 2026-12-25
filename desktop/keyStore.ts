@@ -352,7 +352,7 @@ interface PassphraseEnvelope {
 type KeyEnvelope = SafeStorageEnvelope | PassphraseEnvelope;
 
 /** `<userData>/keystore/<vaultId>.key.enc` —— vaultId 必须严格是 UUID，防路径穿越。 */
-function keyFilePath(vaultId: string, keyStoreDir: string): string {
+export function keyFilePath(vaultId: string, keyStoreDir: string): string {
   if (typeof vaultId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(vaultId)) {
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, `vaultId 形状非法，拒绝派生密钥文件路径（${describeForLog(vaultId)}）`);
   }
@@ -764,6 +764,14 @@ export async function saveVaultMasterKey(
 export async function loadVaultMasterKey(vaultId: string, keyStoreDir: string): Promise<Buffer> {
   const dir = ensureKeyStoreDir('密钥托管目录', keyStoreDir);
   const file = keyFilePath(vaultId, dir);
+  try {
+    const entry = fs.lstatSync(file);
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, '密钥信封必须是独立的常规文件');
+    }
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
   const envelope = readEnvelope(file, vaultId);
 
   if (envelope.backend === 'safeStorage') {

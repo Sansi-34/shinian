@@ -688,21 +688,15 @@ export async function createVault(
   return toVaultInfo(document, paths.vaultRoot, sync);
 }
 
-/**
- * 打开既有 Vault（契约 §5.2）：`formatVersion` 版本语义 + 主密钥指纹一致性校验。
- *
- * 不做锁检查（锁由 SHELL 在 §5.4 序列里用 `acquireVaultLock` 处理），也不迁移数据库。
- */
-export async function openVault(vaultPath: string, opts: { keyStoreDir: string }): Promise<VaultInfo> {
+/** 打开与启动前恢复共用的只读检查。此时未校验本机密钥，不能凭该结果启动 Core。 */
+export async function inspectVaultForOpen(vaultPath: string, opts: { keyStoreDir: string }) {
   if (!isPlainObject(opts) || typeof opts.keyStoreDir !== 'string') {
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'openVault 需要显式的 keyStoreDir');
   }
   const paths = vaultPathsFor(vaultPath);
   const keyStoreDir = assertNoLinkChain('密钥托管目录', opts.keyStoreDir);
 
-  // vault-audit MAJOR-2：openVault 原本缺这条守卫（只有 createVault 有）。
-  // 若 keystore 落在 Vault 内部，密钥信封会随 Vault 一起被同步/打包/拷贝，
-  // 违反第 [7] 层「密钥必须独立于 Vault」。打开与创建必须同一套拒绝语义。
+  // 密钥信封不可随 Vault 一起同步或打包。
   if (isInsidePath(paths.vaultRoot, keyStoreDir)) {
     throw new VaultError(
       VAULT_ERROR_CODES.vault_path_unsafe,
@@ -742,6 +736,12 @@ export async function openVault(vaultPath: string, opts: { keyStoreDir: string }
     );
   }
 
+  return { paths, keyStoreDir, document };
+}
+
+/** 打开既有 Vault 并验证主密钥指纹。由调用方另行加锁。 */
+export async function openVault(vaultPath: string, opts: { keyStoreDir: string }): Promise<VaultInfo> {
+  const { paths, keyStoreDir, document } = await inspectVaultForOpen(vaultPath, opts);
   const key = await loadVaultMasterKey(document.vaultId, keyStoreDir);
   try {
     const fingerprint = computeFingerprint(key);

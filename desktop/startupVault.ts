@@ -72,13 +72,15 @@ export function planStartupVault(
   if (active) {
     const previous = samePath(active, local) ? here : probe(active);
     const expected = vaults.find(v => samePath(v.vaultPath, active))?.vaultId.toLowerCase();
-    // 整个安装目录搬家后，优先打开同一身份的随行副本，不写入旧位置。
-    if (paths.mode === 'portable-install-dir' && here.kind === 'vault' &&
-        here.id === (expected ?? (previous.kind === 'vault' ? previous.id : null))) {
-      return open(local);
-    }
     if (previous.kind === 'vault') {
       if (expected && previous.id !== expected) warnings.push('原目录里的工作空间已更换。\n' + active);
+      // 同一 vaultId 的两份数据库可以独立增长。两条路径均已打开过时尊重最后一次选择。
+      // 整个安装目录被复制到新位置时，新副本还未登记，先让用户核实两个路径。
+      if (!samePath(active, local) && here.kind === 'vault' && here.id === previous.id &&
+          !vaults.some(v => samePath(v.vaultPath, local) && v.vaultId.toLowerCase() === here.id)) {
+        warnings.push('发现同一工作空间的两份副本，内容可能不同。请确认要继续使用的目录。' +
+          '\n上次使用：' + active + '\n当前安装目录中的副本：' + local);
+      }
       return open(active);
     }
     warnings.push('上次使用的工作空间无法打开。\n' + active +
@@ -144,20 +146,27 @@ export type StartupFailureAction =
 export async function resolveStartupFailureAction(options: {
   readonly canRetry: boolean;
   readonly canReselect: boolean;
+  readonly recover?: () => Promise<boolean>;
   readonly ask: (buttons: string[], cancelId: number) => Promise<number>;
   readonly choose: () => Promise<string | null>;
 }): Promise<StartupFailureAction> {
   const buttons: string[] = [];
+  if (options.recover) buttons.push('导入恢复密钥');
   if (options.canRetry) buttons.push('重试');
   if (options.canReselect) buttons.push('重新选择工作空间');
   buttons.push('退出');
   const cancelId = buttons.length - 1;
-  const choice = await options.ask(buttons, cancelId);
-  const label = buttons[choice];
-  if (label === '重试') return { kind: 'retry' };
-  if (label === '重新选择工作空间') {
-    const picked = await options.choose();
-    if (picked) return { kind: 'reselect', vaultPath: picked };
+  for (;;) {
+    const label = buttons[await options.ask(buttons, cancelId)];
+    if (label === '导入恢复密钥' && options.recover) {
+      if (await options.recover()) return { kind: 'retry' };
+      continue;
+    }
+    if (label === '重试') return { kind: 'retry' };
+    if (label === '重新选择工作空间') {
+      const picked = await options.choose();
+      if (picked) return { kind: 'reselect', vaultPath: picked };
+    }
+    return { kind: 'exit' };
   }
-  return { kind: 'exit' };
 }
