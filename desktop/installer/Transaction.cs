@@ -130,22 +130,71 @@ internal static partial class InstallGuard
         RetryTransientIo(() => File.Delete(path));
     }
 
+    const string IndexHeader = "Backup\tSHA256\tKind\tOriginal";
+
+    // Legacy packages wrote directly to files.tsv. Accept interrupted output only
+    // when the bytes are an exact prefix of the map for this journal.
+    static bool ConsumePrefix(byte[] data, ref int offset, byte[] expected)
+    {
+        int length = Math.Min(data.Length - offset, expected.Length);
+        for (int i = 0; i < length; i++)
+            if (data[offset + i] != expected[i]) return false;
+        offset += length;
+        return true;
+    }
+
+    static bool IsOurIndex(byte[] data, List<Change> changes)
+    {
+        if (!changes.Any(c => c.Original != null)) return false;
+        int offset = 0;
+        if (data.Length > 0 && data[0] == 0xef)
+        {
+            if (!ConsumePrefix(data, ref offset, Encoding.UTF8.GetPreamble())) return false;
+        }
+        else if (data.Length > 0 && data.Length < IndexHeader.Length) return false;
+        string newline = data.Contains((byte)'\r') ? "\r\n" : "\n";
+        if (!ConsumePrefix(data, ref offset, Encoding.UTF8.GetBytes(IndexHeader + newline))) return false;
+        foreach (Change c in changes.Where(c => c.Original != null))
+        {
+            if (offset == data.Length) return true;
+            string prefix = c.Index + ".bak\t" + c.Original + "\t";
+            string suffix = "\t" + c.File.Name + newline;
+            if (!ConsumePrefix(data, ref offset, Encoding.UTF8.GetBytes(prefix + "official" + suffix)) &&
+                !ConsumePrefix(data, ref offset, Encoding.UTF8.GetBytes(prefix + "modified-or-legacy" + suffix))) return false;
+        }
+        return offset == data.Length;
+    }
+
     static void RemoveIndexFile(string folder, List<Change> changes)
     {
-        string indexFile = Path.Combine(folder, "files.tsv");
-        string hash = Hash(indexFile);
-        if (hash == null) return;
-        string[] lines = File.ReadAllLines(indexFile, Encoding.UTF8);
-        Change[] retained = changes.Where(c => c.Original != null).ToArray();
-        if (lines.Length != retained.Length + 1 || lines[0] != "Backup\tSHA256\tKind\tOriginal") return;
-        for (int i = 0; i < retained.Length; i++)
+        foreach (string name in new[] { "files.tsv.tmp", "files.tsv" })
         {
-            Change c = retained[i];
-            string[] parts = lines[i + 1].Split('\t');
-            if (parts.Length != 4 || parts[0] != c.Index + ".bak" || parts[1] != c.Original ||
-                (parts[2] != "official" && parts[2] != "modified-or-legacy") || parts[3] != c.File.Name) return;
+            string file = Path.Combine(folder, name);
+            if (!Exists(file) || new FileInfo(file).Length > 1024L * (changes.Count + 1)) continue;
+            byte[] bytes = File.ReadAllBytes(file);
+            if (IsOurIndex(bytes, changes))
+                using (var stream = new MemoryStream(bytes)) RemoveKnownFile(file, Digest(stream));
         }
-        RemoveKnownFile(indexFile, hash);
+    }
+
+    static void WriteIndex(List<Change> retained, HashSet<string> previousOfficialHashes)
+    {
+        string index = Path.Combine(work, "files.tsv");
+        string temp = index + ".tmp";
+        Require(!Exists(index) && !Exists(temp), "文件对应表已存在，已停止操作。");
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var writer = new StreamWriter(stream, Encoding.UTF8))
+        {
+            writer.WriteLine(IndexHeader);
+            foreach (Change c in retained)
+            {
+                string kind = previousOfficialHashes.Contains(c.Original + "\t" + c.File.Name) ? "official" : "modified-or-legacy";
+                writer.WriteLine("{0}.bak\t{1}\t{2}\t{3}", c.Index, c.Original, kind, c.File.Name);
+            }
+            writer.Flush();
+            stream.Flush(true);
+        }
+        File.Move(temp, index);
     }
 
     static void RemoveEmpty(string path)
@@ -310,6 +359,7 @@ internal static partial class InstallGuard
 
     static void Rollback(List<Change> changes)
     {
+        string conflict = null;
         // Restore the executable last so it cannot start against mixed resources.
         foreach (Change c in changes.AsEnumerable().Reverse())
         {
@@ -323,13 +373,36 @@ internal static partial class InstallGuard
             {
                 if (!Exists(c.Staged)) RemoveKnownFile(c.File.Target, c.File.Hash);
             }
-            else Require(Hash(c.File.Target) == c.Original, "原文件已发生变化，请保留目录。\r\n" + work);
-            if (!removing) RemoveKnownFile(c.Staged, c.File.Hash);
+            else
+            {
+                // No backup means this original was not moved or is already restored.
+                // A later file may be locked or edited. Never overwrite it, and do
+                // not let that prevent earlier backups from returning to their places.
+                Require(Exists(c.File.Target), "原文件和备份均缺失，请保留目录。\r\n" + work);
+                try
+                {
+                    string actual = Hash(c.File.Target);
+                    Require(removing || actual != c.File.Hash || actual == c.Original || Exists(c.Staged),
+                        "原文件备份缺失，请保留目录。\r\n" + work);
+                    if (actual != c.Original) conflict = c.File.Target;
+                }
+                catch (Exception error)
+                {
+                    if (!IsTransientLock(error)) throw;
+                    conflict = c.File.Target;
+                }
+            }
         }
-        if (!removing) RemoveIndexFile(work, changes);
+        if (!removing)
+        {
+            // A busy staging file must never strand the original executable in a backup.
+            foreach (Change c in changes) RemoveKnownFile(c.Staged, c.File.Hash);
+            RemoveIndexFile(work, changes);
+        }
         Set(Pending, null);
         RemoveEmptyInstallKey();
         RemoveEmpty(work);
+        Require(conflict == null, "已恢复移走的文件。以下文件已变化或被占用，已保留原位。请核对后重试。\r\n" + conflict);
     }
 
     static void VerifyInstalled()
@@ -540,6 +613,11 @@ internal static partial class InstallGuard
                 }
                 // Re-verify target files are still unlocked and unchanged right before moving
                 // to minimize the TOCTOU window after staging hundreds of megabytes.
+                if (changes.Count > 0 && !changes.Any(c => c.Index == 0))
+                {
+                    EnsureUnlocked(Entries[0].Target);
+                    Require(Hash(Entries[0].Target) == Entries[0].Hash, "操作期间主程序发生变化，已停止替换。");
+                }
                 foreach (Change c in changes)
                 {
                     if (c.Original != null)
@@ -577,19 +655,7 @@ internal static partial class InstallGuard
                 foreach (Change c in changes.AsEnumerable().Reverse()) Move(c.Staged, c.File.Target, c.File.Hash);
                 VerifyInstalled();
                 var retained = changes.Where(c => c.Original != null).ToList();
-                if (retained.Count > 0)
-                {
-                    using (var stream = new FileStream(Path.Combine(work, "files.tsv"), FileMode.CreateNew))
-                    using (var writer = new StreamWriter(stream, Encoding.UTF8))
-                    {
-                        writer.WriteLine("Backup\tSHA256\tKind\tOriginal");
-                        foreach (Change c in retained)
-                        {
-                            string kind = previousOfficialHashes.Contains(c.Original + "\t" + c.File.Name) ? "official" : "modified-or-legacy";
-                            writer.WriteLine("{0}.bak\t{1}\t{2}\t{3}", c.Index, c.Original, kind, c.File.Name);
-                        }
-                    }
-                }
+                if (retained.Count > 0) WriteIndex(retained, previousOfficialHashes);
             }
             Set(Pending, Journal("complete", id, changes));
         }

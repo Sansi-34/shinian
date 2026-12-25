@@ -55,7 +55,7 @@ function createShortcut(lnkPath: string, targetPath: string, args = '') {
   ], { ...options, env: { ...process.env, LNK_PATH: lnkPath, LNK_TARGET: targetPath, LNK_ARGS: args } });
 }
 
-test('NSIS 实包全链路：启用快捷方式/WinShell、0.1.0 升级、尾斜杠 /D=、连续升级自动裁剪与失效快捷方式刷新', {
+test('NSIS 实包全链路：快捷方式保护、0.1.0 升级、尾斜杠 /D=、连续升级裁剪和注册表清理', {
   skip: tools || requireToolsInCi ? false : '需要已缓存的 Windows x64 electron-builder NSIS 工具链',
   timeout: 420_000,
 }, async t => {
@@ -150,6 +150,9 @@ test('NSIS 实包全链路：启用快捷方式/WinShell、0.1.0 升级、尾斜
   execFileSync('reg.exe', ['add', key, '/v', 'InstallLocation', '/d', root, '/f'], options);
   execFileSync('reg.exe', ['add', uninstallKey, '/v', 'DisplayVersion', '/d', '0.1.0', '/f'], options);
   execFileSync('reg.exe', ['add', uninstallKey, '/v', 'InstallLocation', '/d', root, '/f'], options);
+  for (const name of ['Comments', 'HelpLink', 'URLInfoAbout', 'URLUpdateInfo', 'Readme', 'Publisher']) {
+    execFileSync('reg.exe', ['add', uninstallKey, '/v', name, '/d', 'synthetic-legacy', '/f'], options);
+  }
   execFileSync('reg.exe', ['add', uninstallKey, '/v', 'UninstallString', '/d', `"${path.join(root, 'Uninstall shinian.exe')}" /currentuser`, '/f'], options);
 
   const runSilentInstall = (setup: string, targetDir: string) => {
@@ -188,8 +191,13 @@ test('NSIS 实包全链路：启用快捷方式/WinShell、0.1.0 升级、尾斜
   assert.equal(readShortcutTarget(startMenuLnk).toLowerCase(), path.join(root, 'shinian.exe').toLowerCase());
 
   // Consecutive upgrades 0.1.1 -> 0.1.2 -> 0.1.3 verify automatic pruning of older official backups.
+  const originalShortcut = fs.readFileSync(desktopLnk);
+  fs.unlinkSync(desktopLnk);
   runSilentInstall(setup012, root);
+  assert.equal(fs.existsSync(desktopLnk), false, '尊重用户手动移除的桌面入口');
+  fs.writeFileSync(desktopLnk, originalShortcut);
   runSilentInstall(setup013, root);
+  assert.deepEqual(fs.readFileSync(desktopLnk), originalShortcut, '升级不得重写原快捷方式');
   assert.equal(fs.readFileSync(path.join(root, 'shinian.exe'), 'utf8'), 'synthetic-app-0.1.3');
   const backupDirs = fs.readdirSync(root).filter(n => n.startsWith('Shinian-previous-'));
   // One conservative legacy 0.1.0 backup + at most one recent official backup (0.1.2->0.1.3; 0.1.1->0.1.2 pruned).
@@ -201,23 +209,34 @@ test('NSIS 实包全链路：启用快捷方式/WinShell、0.1.0 升级、尾斜
   assert.equal(fs.existsSync(startMenuLnk), false, '卸载应移除属于本次安装的开始菜单快捷方式');
   for (const name of protectedNames) assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), name);
 
-  // Reinstall into a new directory: stale desktop shortcut pointing to missing old shinian.exe
-  // must be refreshed, while a user's unrelated Start Menu shortcut must NOT be overwritten.
+  // An absent target could be on an offline disk. The link belongs to another path.
   const otherExe = writeTextFile(path.join(base, 'other-tool.exe'), 'other');
   createShortcut(desktopLnk, path.join(root, 'shinian.exe'));
   createShortcut(startMenuLnk, otherExe);
   runSilentInstall(setup013, altRoot);
-  assert.equal(readShortcutTarget(desktopLnk).toLowerCase(), path.join(altRoot, 'shinian.exe').toLowerCase(),
-    '指向已卸载旧路径的失效快捷方式应自动刷新为新安装路径');
+  assert.equal(readShortcutTarget(desktopLnk).toLowerCase(), path.join(root, 'shinian.exe').toLowerCase(),
+    '缺失目标无法证明归属，保留指向其他路径的原入口');
   assert.equal(readShortcutTarget(startMenuLnk).toLowerCase(), otherExe.toLowerCase(),
     '指向其他程序的同名快捷方式不得被覆盖');
 
-  await runSilentRemove(altRoot, [desktopLnk]);
-  assert.equal(fs.existsSync(desktopLnk), false);
+  await runSilentRemove(altRoot);
+  assert.equal(fs.existsSync(desktopLnk), true);
   assert.equal(fs.existsSync(startMenuLnk), true, '卸载不得删除不属于本安装目录的同名快捷方式');
+
+  fs.unlinkSync(desktopLnk);
+  fs.rmdirSync(fakeDesktop);
+  const redirected = ensureDir(path.join(base, 'redirected'));
+  fs.symlinkSync(redirected, fakeDesktop, 'junction');
+  try {
+    runSilentInstall(setup013, altRoot);
+    assert.deepEqual(fs.readdirSync(redirected), [], '不得在联接目标中创建链接');
+    createShortcut(path.join(redirected, path.basename(desktopLnk)), path.join(altRoot, 'shinian.exe'));
+    await runSilentRemove(altRoot);
+    assert.equal(fs.existsSync(desktopLnk), true, '不得通过联接删除快捷方式');
+  } finally { fs.unlinkSync(fakeDesktop); }
 });
 
-test('NSIS prepareDirectory 实测：盘符根目录无双斜杠，已有 data/app-data 的自定义目录不套娃', {
+test('NSIS prepareDirectory 实测：盘根和普通 data 采用子目录，工作空间或配置原址不套娃', {
   skip: tools || requireToolsInCi ? false : '需要已缓存的 Windows x64 electron-builder NSIS 工具链',
   timeout: 120_000,
 }, async t => {
@@ -231,9 +250,12 @@ test('NSIS prepareDirectory 实测：盘符根目录无双斜杠，已有 data/a
   });
 
   const existingDataDir = ensureDir(path.join(base, '我的拾念'));
-  ensureDir(path.join(existingDataDir, 'data'));
+  writeTextFile(path.join(existingDataDir, 'data', '.shinian', 'vault.json'), '{}');
   const existingAppDataDir = ensureDir(path.join(base, '仅配置目录'));
-  ensureDir(path.join(existingAppDataDir, 'app-data'));
+  writeTextFile(path.join(existingAppDataDir, 'app-data', 'app-config.json'), '{}');
+  const ordinary = ensureDir(path.join(base, '无关目录'));
+  writeTextFile(path.join(ordinary, 'data', 'notes.txt'), 'private');
+  ensureDir(path.join(ordinary, 'app-data'));
   const emptyParent = ensureDir(path.join(base, '全新父目录'));
   const outFile = path.join(base, 'results.txt');
   const guid = randomUUID();
@@ -274,6 +296,9 @@ test('NSIS prepareDirectory 实测：盘符根目录无双斜杠，已有 data/a
     '  StrCpy $INSTDIR "' + existingAppDataDir + '\\"',
     '  Call prepareDirectory',
     '  FileWriteUTF16LE $9 "hasAppData=$INSTDIR$\\r$\\n"',
+    '  StrCpy $INSTDIR "' + ordinary + '\\"',
+    '  Call prepareDirectory',
+    '  FileWriteUTF16LE $9 "ordinary=$INSTDIR$\\r$\\n"',
     '  FileClose $9',
     'SectionEnd',
   ].join('\n');
@@ -290,6 +315,7 @@ test('NSIS prepareDirectory 实测：盘符根目录无双斜杠，已有 data/a
   );
   assert.equal(results.drive, 'D:\\Shinian', '选盘符根目录必须生成 D:\\Shinian 而非 D:\\\\Shinian');
   assert.equal(results.empty, path.join(emptyParent, 'Shinian'), '选空白父目录应自动追加 Shinian');
+  assert.equal(results.ordinary, path.join(ordinary, 'Shinian'), '普通 data 不应被当成旧安装目录');
   assert.equal(results.hasData, existingDataDir, '含已有 data/ 的自定义目录重装不得套娃追加 \\Shinian');
   assert.equal(results.hasAppData, existingAppDataDir, '含已有 app-data/ 的自定义目录重装不得套娃追加 \\Shinian');
 });

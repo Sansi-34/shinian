@@ -24,7 +24,7 @@ ShowUninstDetails show
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TEXT "安装前请完全退出拾念。$\r$\n$\r$\n已有安装请保留原路径，无需先卸载。安装和卸载均会保留工作空间 data、本机配置和密钥 app-data 以及自行存放的文件。$\r$\n$\r$\n升级前建议在「设置 → 备份与恢复」创建完整备份，并单独保存恢复密钥。"
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_DIRECTORYPAGE_TEXT_TOP "选择拾念的安装位置。选择新的空白父目录时，将在其下自动创建 ${APP_FILENAME} 文件夹；若重装到含 data 或 app-data 的原自定义目录，请直接选择该目录。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "选择拾念的安装位置。选择盘符或普通父目录时，将在其下自动创建 ${APP_FILENAME} 文件夹。升级或重装时，请选择原程序目录，保留原工作空间和本机配置。"
 !insertmacro MUI_PAGE_DIRECTORY
 !define MUI_PAGE_CUSTOMFUNCTION_PRE prepareDirectory
 !insertmacro MUI_PAGE_INSTFILES
@@ -51,14 +51,19 @@ FunctionEnd
 Function prepareDirectory
   ; GUI selection of a parent directory gets a dedicated app folder.
   ; Strip trailing slashes first so a drive root like D:\ becomes D:\Shinian
-  ; (never D:\\Shinian). Keep an existing custom directory intact when data/,
-  ; app-data/, .shinian/, shinian.exe or uninstaller already exist inside it.
+  ; (never D:\\Shinian). A generic data/ or app-data/ folder is not evidence
+  ; that the parent was an installation. Preserve recognizable vaults even
+  ; when damaged so the startup checks can explain the problem.
   ${IfNot} ${Silent}
     !insertmacro trimTrailingSlashes $INSTDIR
     ReadRegStr $0 HKCU "${SHINIAN_KEY}" "InstallLocation"
     ${If} $0 == ""
-      ${IfNot} ${FileExists} "$INSTDIR\data\*.*"
-      ${AndIfNot} ${FileExists} "$INSTDIR\app-data\*.*"
+      StrLen $2 $INSTDIR
+      ${If} $2 == 2
+        StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
+      ${ElseIfNot} ${FileExists} "$INSTDIR\data\.shinian\*.*"
+      ${AndIfNot} ${FileExists} "$INSTDIR\app-data\app-config.json"
+      ${AndIfNot} ${FileExists} "$INSTDIR\app-data\keystore\*.*"
       ${AndIfNot} ${FileExists} "$INSTDIR\.shinian\*.*"
       ${AndIfNot} ${FileExists} "$INSTDIR\shinian.exe"
       ${AndIfNot} ${FileExists} "$INSTDIR\${SHINIAN_UNINSTALL}"
@@ -123,6 +128,7 @@ Section "拾念 SHINIAN"
   ${EndIf}
 
   DetailPrint "正在检查原目录并安装拾念…"
+  ReadRegStr $R4 HKCU "${SHINIAN_KEY}" "KeepShortcuts"
   !insertmacro runGuard "install" "$PLUGINSDIR\payload"
   SetOutPath "$INSTDIR"
   !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT

@@ -73,25 +73,23 @@
 !macroend
 
 !macro addShinianLink folder
-  StrCpy $R0 "$INSTDIR"
-  !insertmacro trimTrailingSlashes $R0
-  StrCpy $R2 "0"
-  ${IfNot} ${FileExists} "${folder}\${SHORTCUT_NAME}.lnk"
-    StrCpy $R2 "1"
-  ${Else}
+  ; Keep deleted links deleted on upgrades. Never replace a pre-existing link,
+  ; including an offline portable target. CopyFileW fails if a link appeared.
+  ${If} $R4 != "true"
+    StrCpy $R0 "$INSTDIR"
+    !insertmacro trimTrailingSlashes $R0
     StrCpy $0 1
     ClearErrors
-    ExecWait '"$PLUGINSDIR\ShinianSetup.exe" should-refresh-link "$R0" "${folder}\${SHORTCUT_NAME}.lnk"' $0
+    ExecWait '"$PLUGINSDIR\ShinianSetup.exe" can-create-link "$R0" "${folder}\${SHORTCUT_NAME}.lnk"' $0
     ${IfNot} ${Errors}
     ${AndIf} $0 == 0
-      StrCpy $R2 "1"
-    ${EndIf}
-  ${EndIf}
-  ${If} $R2 == "1"
-    ClearErrors
-    CreateShortCut "${folder}\${SHORTCUT_NAME}.lnk" "$R0\shinian.exe"
-    ${IfNot} ${Errors}
-      WinShell::SetLnkAUMI "${folder}\${SHORTCUT_NAME}.lnk" "${APP_ID}"
+      ClearErrors
+      CreateShortCut "$PLUGINSDIR\Shinian.lnk" "$R0\shinian.exe"
+      ${IfNot} ${Errors}
+        WinShell::SetLnkAUMI "$PLUGINSDIR\Shinian.lnk" "${APP_ID}"
+        System::Call 'kernel32::CopyFileW(t "$PLUGINSDIR\Shinian.lnk", t "${folder}\${SHORTCUT_NAME}.lnk", i 1) i .r0'
+        Delete "$PLUGINSDIR\Shinian.lnk"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend

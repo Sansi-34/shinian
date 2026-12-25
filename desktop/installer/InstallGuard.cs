@@ -398,18 +398,36 @@ internal static partial class InstallGuard
         return ReadRegistryValue(RegistryHive.CurrentUser, RegistryView.Registry64, key, name);
     }
 
-    static string ReadMachineInstallLocation()
+    static string ConflictingMachineInstall()
     {
         foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
-            string loc = ReadRegistryValue(RegistryHive.LocalMachine, view, installKey, "InstallLocation");
-            if (!String.IsNullOrEmpty(loc)) return loc;
-            loc = ReadRegistryValue(RegistryHive.LocalMachine, view, uninstallKey, "InstallLocation");
-            if (!String.IsNullOrEmpty(loc)) return loc;
+            foreach (string key in new[] { installKey, uninstallKey })
+            {
+                string loc = ReadRegistryValue(RegistryHive.LocalMachine, view, key, "InstallLocation");
+                if (!String.IsNullOrEmpty(loc) && (!removing || !SeparateMachineDirectory(loc))) return loc;
+            }
             string cmd = ReadRegistryValue(RegistryHive.LocalMachine, view, uninstallKey, "UninstallString");
-            if (!String.IsNullOrEmpty(cmd)) return cmd;
+            if (String.IsNullOrEmpty(cmd)) continue;
+            int end = cmd.IndexOf('"', 1);
+            if (!removing || !cmd.StartsWith("\"") || end <= 1) return cmd;
+            string file = cmd.Substring(1, end - 1);
+            if (!IgnoreCase.Equals(Path.GetFileName(file), Uninstaller) ||
+                !SeparateMachineDirectory(Path.GetDirectoryName(file))) return cmd;
         }
         return null;
+    }
+
+    static bool SeparateMachineDirectory(string path)
+    {
+        try
+        {
+            string machine = NormalRoot(path);
+            return !machine.Contains("~") && !root.Contains("~") &&
+                !(root + "\\").StartsWith(machine + "\\", StringComparison.OrdinalIgnoreCase) &&
+                !(machine + "\\").StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception) { return false; }
     }
 
     static void Set(string name, string value)
@@ -450,6 +468,7 @@ internal static partial class InstallGuard
         }
         Set("InstallLocation", root);
         Set("ShortcutName", "拾念 SHINIAN");
+        Set("KeepShortcuts", "true");
         Set(Identity, uninstallerHash);
         // Match receipts by BOTH the file's relative path and its contents.
         // A user copy of another bundled file must never be pruned as an original.
@@ -473,7 +492,8 @@ internal static partial class InstallGuard
             {
                 foreach (string name in new[] {
                     "DisplayName", "DisplayVersion", "DisplayIcon", "InstallLocation",
-                    "UninstallString", "QuietUninstallString", "NoModify", "NoRepair", "EstimatedSize"
+                    "UninstallString", "QuietUninstallString", "NoModify", "NoRepair", "EstimatedSize",
+                    "Comments", "HelpLink", "URLInfoAbout", "URLUpdateInfo", "Readme", "Publisher"
                 })
                     key.DeleteValue(name, false);
                 key.Flush();
@@ -494,12 +514,12 @@ internal static partial class InstallGuard
         string location = Read(installKey, "InstallLocation");
         string oldVersion = Read(uninstallKey, "DisplayVersion");
         string command = Read(uninstallKey, "UninstallString");
-        string machineLocation = ReadMachineInstallLocation();
+        string machineLocation = ConflictingMachineInstall();
         if (!String.IsNullOrEmpty(machineLocation))
         {
             Require(false,
                 "检测到此前以管理员身份为所有用户安装的旧版拾念，原位置为：\r\n" + machineLocation +
-                "\r\n当前版本仅支持当前用户安装，继续操作会产生双份程序并脱离原工作空间。请先完整备份原目录的 data 与 app-data（不要直接运行旧版卸载器以免误删自放文件），参考文档完成迁移后再安装。");
+                "\r\n请先备份原目录及外部工作空间并导出恢复密钥，勿直接运行旧卸载器。迁移期间可使用独立目录中的便携版，参阅 Windows 升级指南。");
         }
         if (String.IsNullOrEmpty(location))
         {
@@ -524,32 +544,56 @@ internal static partial class InstallGuard
                 && FileVersionInfo.GetVersionInfo(exe).ProductName == "Shinian",
                 "无法识别旧版拾念，请核对安装位置。");
         }
+        else if (installedHash == null)
+        {
+            Require(!removing, "卸载程序缺失，请用安装包在原目录修复。");
+            var receipt = ReadOfficialHashes();
+            string registered = Read(uninstallKey, "InstallLocation");
+            Require(IsValidSha256(expected) && receipt.Contains(expected + "\t" + Uninstaller) &&
+                !String.IsNullOrEmpty(registered) && IgnoreCase.Equals(root, NormalRoot(registered)),
+                "卸载程序缺失，安装记录校验失败。请保留原目录。");
+            foreach (string name in new[] { Exe, @"resources\app.asar" })
+            {
+                string actual = Hash(Path.Combine(root, name));
+                Require(actual != null && receipt.Contains(actual + "\t" + name),
+                    "卸载程序缺失，原版程序文件校验失败。请保留原目录。\r\n" + name);
+            }
+        }
         else
         {
-            Require(installedHash != null, "卸载程序或安装记录缺失，无法确认目录归属。");
             Require(expected == installedHash, "卸载程序已被替换，已停止操作。");
         }
         return true;
     }
 
-    static bool InspectShortcut(string instDir, string linkPath, bool allowStaleShinian)
+    static bool InspectShortcut(string instDir, string linkPath, bool creating)
     {
         try
         {
             string normalizedRoot = NormalRoot(instDir);
             string fullLink = CollapseLocalPath(linkPath, "快捷方式路径无效。");
-            if (!Exists(fullLink, false, true)) return false;
+            if (!IgnoreCase.Equals(Path.GetExtension(fullLink), ".lnk")) return false;
+            bool exists = Exists(fullLink, false, true);
+            if (creating) return !exists && Directory.Exists(Path.GetDirectoryName(fullLink));
+            if (!exists) return false;
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             dynamic link = shell.CreateShortcut(fullLink);
             string target = (string)link.TargetPath;
             string arguments = (string)link.Arguments;
             if (!String.IsNullOrEmpty(arguments) || String.IsNullOrEmpty(target)) return false;
-            string fullTarget = Path.GetFullPath(target).TrimEnd('\\');
+            string fullTarget = CollapseLocalPath(target, "快捷方式目标无效。");
             string expectedExe = Path.Combine(normalizedRoot, Exe);
-            if (IgnoreCase.Equals(fullTarget, expectedExe)) return true;
-            if (allowStaleShinian && IgnoreCase.Equals(Path.GetFileName(fullTarget), Exe) && !File.Exists(fullTarget))
-                return true;
-            return false;
+            if (!IgnoreCase.Equals(fullTarget, expectedExe)) return false;
+            string hotkey = (string)link.Hotkey;
+            string icon = (string)link.IconLocation;
+            string cwd = (string)link.WorkingDirectory;
+            string description = (string)link.Description;
+            return (String.IsNullOrEmpty(hotkey) || IgnoreCase.Equals(hotkey, "None")) &&
+                (String.IsNullOrEmpty(icon) || icon == ",0" || IgnoreCase.Equals(icon, expectedExe + ",0")) &&
+                (String.IsNullOrEmpty(cwd) || IgnoreCase.Equals(cwd.TrimEnd('\\'), normalizedRoot)) &&
+                (String.IsNullOrEmpty(description) ||
+                    description == "拾念 SHINIAN — Local-first 开源 AI 个人成长桌面软件（念头 → 实践 → 经验 → 成长日记 → 伙伴复盘）") &&
+                (int)link.WindowStyle == 1;
         }
         catch (Exception)
         {
@@ -604,9 +648,9 @@ internal static partial class InstallGuard
 
     static int Main(string[] args)
     {
-        if (args.Length == 3 && (args[0] == "owns-link" || args[0] == "should-refresh-link"))
+        if (args.Length == 3 && (args[0] == "owns-link" || args[0] == "can-create-link"))
         {
-            return InspectShortcut(args[1], args[2], args[0] == "should-refresh-link") ? 0 : 1;
+            return InspectShortcut(args[1], args[2], args[0] == "can-create-link") ? 0 : 1;
         }
         try
         {

@@ -254,6 +254,119 @@ test('Windows 中断恢复只使用内嵌清单，拒绝跨包、跨目录、已
   assert.equal(read(user), 'unchanged');
 });
 
+for (const action of ['install', 'remove'] as const) {
+  test('Windows ' + action + ' 只移走主程序后中断，未移动的文件被修改仍能还原主程序并解除挂起', { skip: !windows }, async t => {
+    const { dest, build, appKey } = scenario(t);
+    const current = await build('0.1.1');
+    const next = action === 'install' ? await build('0.1.2') : current;
+    current.run('install');
+    const exe = path.join(dest, 'shinian.exe');
+    const note = path.join(dest, 'readme.txt');
+    const id = randomUUID().replaceAll('-', '');
+    const work = ensureDir(path.join(dest, 'Shinian-previous-' + id));
+    if (action === 'install') {
+      fs.writeFileSync(note, 'previous note');
+      for (const [index, name] of ['shinian.exe', 'readme.txt'].entries()) {
+        fs.copyFileSync(path.join(next.dir, name), path.join(work, index + '.new'));
+      }
+    }
+    const changes = '0,' + digest(exe) + ';1,' + digest(note);
+    const journal = [dest, next.id, id, action, 'moving', digest(next.un), changes].join('|');
+    execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journal, '/f'], { windowsHide: true });
+    fs.renameSync(exe, path.join(work, '0.bak'));
+    fs.writeFileSync(note, 'external edit');
+    assert.match(next.run(action, 1), /已恢复/);
+    assert.equal(read(exe), 'exe-0.1.1');
+    assert.equal(read(note), 'external edit');
+    assert.equal(fs.existsSync(work), false);
+    assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+    current.run('remove');
+    assert.equal(read(note), 'external edit');
+  });
+}
+
+test('Windows 升级写入索引中断时只清理本次索引及其截断前缀，保留用户文件', { skip: !windows }, async t => {
+  const { dest, build, appKey } = scenario(t);
+  const current = await build('0.1.1');
+  current.run('install');
+  const exe = path.join(dest, 'shinian.exe');
+  const header = 'Backup\tSHA256\tKind\tOriginal\r\n';
+  for (const [name, body, preserve] of [
+    ['files.tsv', '', false], ['files.tsv', header, false],
+    ['files.tsv', '\ufeff' + header + '0.bak\t' + digest(exe).slice(0, 11), false],
+    ['files.tsv', header + 'my own file', true], ['files.tsv', 'notes', true], ['files.tsv', 'Backup', true],
+    ['files.tsv.tmp', '\ufeff' + header + '0.bak\t', false], ['files.tsv.tmp', 'private notes', true],
+  ] as const) {
+    const id = randomUUID().replaceAll('-', '');
+    const work = ensureDir(path.join(dest, 'Shinian-previous-' + id));
+    const journal = [dest, current.id, id, 'install', 'moving', digest(current.un), '0,' + digest(exe)].join('|');
+    fs.renameSync(exe, path.join(work, '0.bak'));
+    const index = writeTextFile(path.join(work, name), body);
+    execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journal, '/f'], { windowsHide: true });
+    current.run('install');
+    assert.equal(fs.existsSync(work), preserve, name + ' ' + body);
+    if (preserve) assert.equal(read(index), body);
+    assert.equal(read(exe), 'exe-0.1.1');
+  }
+  current.run('remove');
+});
+
+test('Windows 部分移动后遇到外部独占锁，先还原入口，保留被锁定的未移动文件', { skip: !windows }, async t => {
+  const { dest, build, appKey } = scenario(t);
+  const current = await build('0.1.1');
+  current.run('install');
+  const exe = path.join(dest, 'shinian.exe');
+  const note = path.join(dest, 'readme.txt');
+  const id = randomUUID().replaceAll('-', '');
+  const work = ensureDir(path.join(dest, 'Shinian-previous-' + id));
+  const changes = '0,' + digest(exe) + ';1,' + digest(note);
+  const journal = [dest, current.id, id, 'remove', 'moving', digest(current.un), changes].join('|');
+  execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journal, '/f'], { windowsHide: true });
+  fs.renameSync(exe, path.join(work, '0.bak'));
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$f=[IO.File]::Open($env:TEST_LOCK_FILE,"Open","Read","None"); try { [Console]::WriteLine("locked"); [Console]::ReadLine() } finally { $f.Dispose() }'],
+  { windowsHide: true, env: { ...process.env, TEST_LOCK_FILE: note } });
+  const stopped = once(holder, 'exit');
+  try {
+    assert.match(String((await once(holder.stdout, 'data'))[0]), /locked/);
+    assert.match(current.run('remove', 1), /已恢复/);
+    assert.equal(read(exe), 'exe-0.1.1');
+    assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+  } finally {
+    holder.stdin.end('\r\n');
+    await stopped;
+  }
+  assert.equal(read(note), 'unchanged');
+  current.run('remove');
+});
+
+test('Windows 新版卸载器丢失仅在原位安装记录和两个核心文件都匹配时修复', { skip: !windows }, async t => {
+  const { dest, build, appKey } = scenario(t);
+  const current = await build('0.1.1');
+  const next = await build('0.1.2');
+  current.run('install');
+  const file = path.join(dest, uninstaller);
+  fs.writeFileSync(file, 'not the uninstaller');
+  assert.match(next.run('install', 1), /被替换/);
+  fs.unlinkSync(file);
+  assert.match(current.run('remove', 1), /卸载程序/);
+  for (const name of ['shinian.exe', 'resources/app.asar']) {
+    fs.writeFileSync(path.join(dest, name), 'modified');
+    assert.match(next.run('install', 1), /校验/);
+    assert.equal(fs.existsSync(file), false);
+    fs.copyFileSync(path.join(current.dir, name), path.join(dest, name));
+  }
+  current.run('install');
+  assert.equal(digest(file), digest(current.un));
+  fs.unlinkSync(file);
+  next.run('install');
+  assert.equal(digest(file), digest(next.un));
+  fs.unlinkSync(file);
+  execFileSync('reg.exe', ['delete', appKey, '/v', 'ShinianCurrentHashes', '/f'], { windowsHide: true });
+  assert.match(next.run('install', 1), /校验/);
+  assert.equal(fs.existsSync(file), false);
+});
+
 test('Windows 卸载已提交时可续办，异常记录不删除备份或其他注册信息', { skip: !windows }, async t => {
   const { dest, build, appKey, unKey } = scenario(t);
   const current = await build('0.1.1');
@@ -386,7 +499,7 @@ test('Windows 0.1.0 兼容升级（含真 PE、elevate.exe、卸载器缺失原�
   v011.run('remove');
 
   // 3) 联合编译测试驱动验证 HKLM 全用户 0.1.0 探测阻断（不篡改生产二进制）
-  const hklmGuid = randomUUID();
+  const hklmGuid = appKey.split('\\').at(-1)!;
   const manifest = v011.manifest;
   const hklmExe = path.join(home, 'guard-hklm-test.exe');
   const hklmSrc = writeTextFile(path.join(home, 'HklmHarness.cs'), [
@@ -395,7 +508,7 @@ test('Windows 0.1.0 兼容升级（含真 PE、elevate.exe、卸载器缺失原�
     'internal static partial class InstallGuard {',
     '  public static int RunHklmProbe(string[] args) {',
     '    ReadRegistryValue = (hive, view, key, name) => {',
-    '      if (hive == RegistryHive.LocalMachine && name == "InstallLocation") return @"C:\\Program Files\\Shinian";',
+    '      if (hive == RegistryHive.LocalMachine && name == "InstallLocation") return Environment.GetEnvironmentVariable("TEST_MACHINE_ROOT") ?? @"C:\\Program Files\\Shinian";',
     '      return DefaultReadRegistryValue(hive, view, key, name);',
     '    };',
     '    return Main(args);',
@@ -423,6 +536,18 @@ test('Windows 0.1.0 兼容升级（含真 PE、elevate.exe、卸载器缺失原�
   assert.match(hklmReason, /管理员身份为所有用户安装/);
   assert.match(hklmReason, /C:\\Program Files\\Shinian/);
   assert.equal(fs.existsSync(hklmDest), false);
+  v011.run('install', 0, hklmDest);
+  const removeArgs = ['remove', hklmDest, v011.un];
+  const overlap = spawnSync(hklmExe, removeArgs, {
+    windowsHide: true, timeout: 30_000, env: { ...process.env, TEST_MACHINE_ROOT: hklmDest },
+  });
+  assert.equal(overlap.status, 1, 'HKLM 共用同一目录时必须阻断删除');
+  assert.ok(fs.existsSync(path.join(hklmDest, 'shinian.exe')));
+  const separate = spawnSync(hklmExe, removeArgs, {
+    windowsHide: true, timeout: 30_000, env: { ...process.env, TEST_MACHINE_ROOT: path.join(home, 'other-users') },
+  });
+  assert.equal(separate.status, 0, 'HKLM 目录独立时允许卸载已验证的 HKCU 实例');
+  assert.equal(fs.existsSync(path.join(hklmDest, 'shinian.exe')), false);
 });
 
 test('Windows 真实运行态 PE 占用、杀软瞬时锁退避重试、ReadOnly 属性与 %TEMP% 联接容错', { skip: !windows }, async t => {
@@ -546,6 +671,13 @@ test('Windows 磁盘不足前置拦截、盘满截断 .new 无条件清理、fil
     '  public static int RunDiskScenario(string mode, string[] args) {',
     '    if (mode == "preflight") {',
     '      GetAvailableFreeSpace = _ => 10L * 1024L * 1024L;',
+    '    } else if (mode == "lock-unchanged-exe") {',
+    '      FileStream held = null;',
+    '      CopyStagedFile = (src, dst) => {',
+    '        DefaultCopyStagedFile(src, dst);',
+    '        held = File.Open(Path.Combine(root, "shinian.exe"), FileMode.Open, FileAccess.Read, FileShare.Read);',
+    '      };',
+    '      try { return Main(args); } finally { if (held != null) held.Dispose(); }',
     '    } else if (mode == "midcopy") {',
     '      CopyStagedFile = (src, dst) => {',
     '        File.WriteAllText(dst, "truncated-half-file");',
@@ -586,6 +718,15 @@ test('Windows 磁盘不足前置拦截、盘满截断 .new 无条件清理、fil
     assert.deepEqual(leftovers, [], `mode=${mode} 失败后目标目录不得残留 Shinian-previous-* 或截断 .new`);
     assert.equal(reg(['query', diskAppKey, '/v', 'ShinianPending']).status, 1);
   }
+
+  const sameVersion = ['install', diskDest, v011.dir];
+  execFileSync(diskExe, ['normal', ...sameVersion], { windowsHide: true });
+  const repairTarget = writeTextFile(path.join(diskDest, 'readme.txt'), 'changed-while-staging');
+  const locked = spawnSync(diskExe, ['lock-unchanged-exe', ...sameVersion], { windowsHide: true, timeout: 30_000 });
+  assert.equal(locked.status, 1);
+  assert.match(fs.readFileSync(reasonFile, 'utf16le'), /文件占用/);
+  assert.equal(read(repairTarget), 'changed-while-staging');
+  assert.equal(reg(['query', diskAppKey, '/v', 'ShinianPending']).status, 1);
 
   // 2) staging 阶段中断（含截断 .new），允许更高版本 0.1.2 跨包清理残骸并继续安装
   v011.run('install');
@@ -667,7 +808,7 @@ test('Windows 连续升级自动裁剪历史官方 Shinian-previous-*，同时�
   v014.run('remove');
 });
 
-test('Windows should-refresh-link 准确识别失效旧快捷方式，且失败时不覆写 reason.txt', { skip: !windows }, async t => {
+test('Windows 只在无同名链接的安全路径创建快捷方式，保留离线和自定义入口', { skip: !windows }, async t => {
   const { home, dest, build } = scenario(t);
   const current = await build('0.1.1');
   current.run('install');
@@ -689,15 +830,25 @@ test('Windows should-refresh-link 准确识别失效旧快捷方式，且失败�
   createWindowsShortcut(staleWithArgsLnk, missingOldExe, '--custom');
   createWindowsShortcut(otherLiveLnk, otherLiveExe);
 
-  const call = (cmd: 'owns-link' | 'should-refresh-link', lnk: string) =>
+  const call = (cmd: 'owns-link' | 'can-create-link', lnk: string) =>
     spawnSync(guardExe, [cmd, dest, lnk], { windowsHide: true, timeout: 15_000 }).status;
 
   assert.equal(call('owns-link', ownLnk), 0);
   assert.equal(call('owns-link', staleLnk), 1);
-  assert.equal(call('should-refresh-link', ownLnk), 0);
-  assert.equal(call('should-refresh-link', staleLnk), 0);
-  assert.equal(call('should-refresh-link', staleWithArgsLnk), 1);
-  assert.equal(call('should-refresh-link', otherLiveLnk), 1);
+  assert.equal(call('can-create-link', path.join(home, 'new.lnk')), 0);
+  for (const link of [ownLnk, staleLnk, staleWithArgsLnk, otherLiveLnk]) {
+    assert.equal(call('can-create-link', link), 1);
+  }
+  assert.equal(call('can-create-link', '\\\\example.invalid\\offline\\new.lnk'), 1);
+  for (const change of ['$s.Hotkey="CTRL+ALT+Q"', '$s.IconLocation="shell32.dll,4"', '$s.WindowStyle=3',
+    '$s.Description="personal"', '$s.WorkingDirectory=$env:TEMP']) {
+    fs.unlinkSync(ownLnk);
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK_PATH); $s.TargetPath=$env:LNK_TARGET; ' + change + '; $s.Save()'],
+    { windowsHide: true, env: { ...process.env, LNK_PATH: ownLnk, LNK_TARGET: ownExe } });
+    assert.equal(call('owns-link', ownLnk), 1, change);
+    assert.equal(call('can-create-link', ownLnk), 1, change);
+  }
   assert.equal(fs.readFileSync(reason, 'utf16le'), 'sentinel-reason', '快捷方式子命令返回失败时绝不得覆写 reason.txt');
 
   current.run('remove');
