@@ -64,8 +64,10 @@
 
 ### 方式一：Windows 桌面版（推荐）
 
-- 安装版 `release/Shinian-0.1.1-win-x64-setup.exe` 支持当前用户安装和原目录升级，无需预装 Node.js。
-- 便携版 `release/Shinian-0.1.1-win-x64-portable.exe` 可在独立的可写文件夹内运行，数据写入可执行文件同级目录。
+- 安装版 `release/Shinian-0.1.2-win-x64-setup.exe` 支持当前用户安装和原目录升级，无需预装 Node.js。
+- 便携版 `release/Shinian-0.1.2-win-x64-portable.exe` 可在独立的可写文件夹内运行，数据写入可执行文件同级目录。
+
+换机或更换 Windows 账户后，若启动提示密钥缺失或打不开，可直接点「导入恢复密钥」，选择此前导出的 JSON 文件并输入恢复口令。原有的加密密钥文件会另存一份。
 
 **从 0.1.0 升级时，请先备份并完全退出拾念，直接运行新版安装包，保留原路径。** 旧版卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](docs/WINDOWS-UPGRADE.md)。
 
