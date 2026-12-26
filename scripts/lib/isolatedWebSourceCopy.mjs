@@ -5,7 +5,9 @@ import {
   TestIsolationError,
   assertNoSymlinkOrJunctionInChain,
   assertUnambiguousRawPath,
+  isInsidePath,
   normalizeForCompare,
+  repoDefaultGuards,
   stripWinLongPrefix,
 } from './testIsolation.mjs';
 
@@ -165,9 +167,9 @@ export function resolveAnchorBestEffort(target) {
 }
 
 function normalizeRelPosix(relPath) {
-  let text = String(relPath ?? '').replace(/\\/g, '/').trim();
+  if (typeof relPath !== 'string' || relPath.trim() !== relPath) return '';
+  let text = relPath.replace(/\\/g, '/');
   while (text.startsWith('./')) text = text.slice(2);
-  text = text.replace(/^\/+|\/+$/g, '');
   return text;
 }
 
@@ -196,7 +198,8 @@ export function classifySourceCopyEntry(relPath, entryType = 'file') {
     return { allowed: false, reason: 'empty_relative_path' };
   }
   const segments = rel.split('/');
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..' ||
+      seg.trim() !== seg || /[:\x00-\x1f\x7f]/.test(seg) || seg.endsWith('.'))) {
     return { allowed: false, reason: 'invalid_path_segment' };
   }
 
@@ -286,7 +289,7 @@ function copyDirectoryClean(srcDir, dstDir, relPrefix) {
     } else if (st.isFile()) {
       const decision = classifySourceCopyEntry(relPosix, 'file');
       if (!decision.allowed) continue;
-      fs.copyFileSync(srcPath, dstPath);
+      fs.copyFileSync(srcPath, dstPath, fs.constants.COPYFILE_EXCL);
     } else {
       throw new TestIsolationError(`源码目录包含非普通文件/目录条目，拒绝复制（${relPosix}）：${srcPath}`);
     }
@@ -302,7 +305,6 @@ export function assertSourceCopyClean(sourceRoot, requiredSourceAnchors = DEFAUL
   const walk = (currentDir, relPrefix) => {
     for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
       const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (relPosix === 'node_modules') continue;
       const fullPath = path.join(currentDir, entry.name);
       const st = assertNotSymlinkOrJunction(fullPath, `纯源码副本条目 ${relPosix}`);
       if (st.isDirectory()) {
@@ -322,11 +324,15 @@ export function assertSourceCopyClean(sourceRoot, requiredSourceAnchors = DEFAUL
     }
   };
 
-  walk(sourceRoot, '');
+  const root = assertNoSymlinkOrJunctionInChain('待核验的纯源码副本', sourceRoot);
+  walk(root, '');
 
   for (const anchor of requiredSourceAnchors ?? []) {
     const normalized = normalizeRelPosix(anchor);
-    const full = path.join(sourceRoot, ...normalized.split('/'));
+    if (!classifySourceCopyEntry(normalized, 'file').allowed) {
+      throw new TestIsolationError('必需程序文件不在源码副本允许范围内。');
+    }
+    const full = path.join(root, ...normalized.split('/'));
     let st;
     try {
       st = fs.lstatSync(full);
@@ -347,6 +353,12 @@ export function createPureSourceCopy(repoRoot, sourceRoot, options = {}) {
   // 先校验仓库根与目标副本根的完整祖先路径，防止上级目录联接被遗漏
   const verifiedRepoRoot = assertNoSymlinkOrJunctionInChain('仓库根目录 repoRoot', repoRoot);
   const verifiedSourceRoot = assertNoSymlinkOrJunctionInChain('纯源码副本根目录', sourceRoot);
+  if (isInsidePath(verifiedRepoRoot, verifiedSourceRoot) || isInsidePath(verifiedSourceRoot, verifiedRepoRoot)) {
+    throw new TestIsolationError('纯源码副本与仓库根目录不能相同或互相包含。');
+  }
+  if (!fs.lstatSync(verifiedSourceRoot).isDirectory() || fs.readdirSync(verifiedSourceRoot).length !== 0) {
+    throw new TestIsolationError('纯源码副本必须使用独立的空目录。');
+  }
 
   for (const rel of requiredFiles) {
     const relPosix = normalizeRelPosix(rel);
@@ -363,7 +375,7 @@ export function createPureSourceCopy(repoRoot, sourceRoot, options = {}) {
     if (!st.isFile()) {
       throw new TestIsolationError(`必需顶层源码配置不是普通文件：${verifiedSrc}`);
     }
-    fs.copyFileSync(verifiedSrc, path.join(verifiedSourceRoot, ...relPosix.split('/')));
+    fs.copyFileSync(verifiedSrc, path.join(verifiedSourceRoot, ...relPosix.split('/')), fs.constants.COPYFILE_EXCL);
   }
 
   for (const rel of requiredDirs) {
@@ -388,60 +400,55 @@ export function createPureSourceCopy(repoRoot, sourceRoot, options = {}) {
   assertSourceCopyClean(verifiedSourceRoot, requiredSourceAnchors);
 }
 
-/**
- * 解析仓库依赖目录（优先显式配置，其次当前仓库根，再次独立 git worktree 对应的主工作树）。
- */
+function verifiedDependencies(root, candidate, sourceKind) {
+  const raw = assertUnambiguousRawPath('依赖目录', candidate);
+  if (/^[\\/]{2}/.test(raw)) throw new TestIsolationError('不允许从网络路径载入测试依赖。');
+  const absolute = path.resolve(raw);
+  if (isInsidePath(absolute, root) || Object.values(repoDefaultGuards(root)).some(p => isInsidePath(p, absolute))) {
+    throw new TestIsolationError('依赖目录不能包含仓库根目录或位于仓库默认数据和备份目录内。');
+  }
+  const targetPath = assertNoSymlinkOrJunctionInChain('依赖目录', candidate);
+  const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  if (!stat?.isDirectory() || path.basename(targetPath).toLowerCase() !== 'node_modules') {
+    throw new TestIsolationError('依赖路径必须指向已有的普通 node_modules 目录。');
+  }
+  return { targetPath, sourceKind };
+}
+
+// Git 的路径可相对登记文件所在位置。读取前逐级核验，不让 .git 指针引入任意联接目录。
+function readGitPath(file, prefix = '') {
+  const safe = assertNoSymlinkOrJunctionInChain('Git 工作树登记文件', file);
+  const stat = fs.lstatSync(safe, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 32768) throw new TestIsolationError('Git 工作树登记文件异常。');
+  const line = fs.readFileSync(safe, 'utf8').replace(/\r?\n$/, '');
+  if (!line.startsWith(prefix)) throw new TestIsolationError('Git 工作树登记格式错误。');
+  const value = assertUnambiguousRawPath('Git 工作树路径', line.slice(prefix.length));
+  if (/^[\\/]{2}/.test(value)) throw new TestIsolationError('不允许从网络路径载入测试依赖。');
+  return path.resolve(path.dirname(safe), value);
+}
+
+/** 优先显式配置，其次当前仓库，最后才允许已双向登记的主工作树。 */
 export function resolveRepoNodeModulesDir(repoRoot, options = {}) {
-  if (options.nodeModulesDir) {
-    const checked = assertUnambiguousRawPath('nodeModulesDir', options.nodeModulesDir);
-    const resolved = realpathNative(checked);
-    const st = fs.statSync(resolved);
-    if (!st.isDirectory()) {
-      throw new TestIsolationError(`指定的 nodeModulesDir 不是目录：${resolved}`);
-    }
-    if (path.basename(resolved).toLowerCase() !== 'node_modules') {
-      throw new TestIsolationError(`指定的 nodeModulesDir 必须以 node_modules 命名：${resolved}`);
-    }
-    return { targetPath: resolved, sourceKind: 'explicit-option' };
+  const root = assertNoSymlinkOrJunctionInChain('仓库根目录', repoRoot);
+  if (options.nodeModulesDir !== undefined) {
+    return verifiedDependencies(root, options.nodeModulesDir, 'explicit-option');
   }
+  const direct = path.join(root, 'node_modules');
+  if (fs.lstatSync(direct, { throwIfNoEntry: false })) return verifiedDependencies(root, direct, 'repo-root');
 
-  const direct = path.join(repoRoot, 'node_modules');
-  if (fs.existsSync(direct)) {
-    const resolved = realpathNative(direct);
-    if (fs.statSync(resolved).isDirectory()) {
-      return { targetPath: resolved, sourceKind: 'repo-root' };
-    }
+  const dotGit = path.join(root, '.git');
+  if (!fs.lstatSync(dotGit, { throwIfNoEntry: false })?.isFile()) {
+    throw new TestIsolationError('未找到当前仓库依赖目录或独立工作树登记。');
   }
-
-  // 独立 git worktree 场景：.git 为普通文件（gitdir: <main>/.git/worktrees/<name>）
-  const dotGitPath = path.join(repoRoot, '.git');
-  try {
-    const dotGitStat = fs.lstatSync(dotGitPath);
-    if (dotGitStat.isFile()) {
-      const content = fs.readFileSync(dotGitPath, 'utf8');
-      const match = content.match(/^gitdir:\s*(.+)$/im);
-      if (match) {
-        const gitDir = path.resolve(repoRoot, match[1].trim());
-        const commonDirFile = path.join(gitDir, 'commondir');
-        if (fs.existsSync(commonDirFile)) {
-          const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
-          const commonGitDir = path.resolve(gitDir, commonRel);
-          const mainWorktreeRoot = path.dirname(commonGitDir);
-          const mainNodeModules = path.join(mainWorktreeRoot, 'node_modules');
-          if (fs.existsSync(mainNodeModules)) {
-            const resolved = realpathNative(mainNodeModules);
-            if (fs.statSync(resolved).isDirectory() && path.basename(resolved).toLowerCase() === 'node_modules') {
-              return { targetPath: resolved, sourceKind: 'git-worktree-main' };
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // 忽略非标准 .git 文件，落回统一缺失提示
+  const gitDir = readGitPath(dotGit, 'gitdir: ');
+  const worktrees = path.dirname(gitDir);
+  const common = path.dirname(worktrees);
+  if (path.basename(worktrees) !== 'worktrees' || path.basename(common) !== '.git' ||
+      normalizeForCompare(readGitPath(path.join(gitDir, 'commondir'))) !== normalizeForCompare(common) ||
+      normalizeForCompare(readGitPath(path.join(gitDir, 'gitdir'))) !== normalizeForCompare(dotGit)) {
+    throw new TestIsolationError('Git 工作树登记与主工作树不匹配，拒绝使用其依赖目录。');
   }
-
-  throw new Error(`未找到依赖目录 ${direct}（及其对应主工作树 node_modules），请在已安装依赖的环境中运行。`);
+  return verifiedDependencies(root, path.join(path.dirname(common), 'node_modules'), 'git-worktree-main');
 }
 
 /**

@@ -9,6 +9,7 @@
 //  5. restart 与 close 并发时通过统一句柄集合、停止去重与生命周期中止信号协同，杜绝句柄丢失与孤儿进程。
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -46,6 +47,7 @@ import {
   DYNAMIC_LOOPBACK_PORT_MIN,
   SERVER_READY_LINE_PREFIX,
   allocateLoopbackPort,
+  createServerProcessGroup,
   isHandleExited,
   isPidAlive,
   killProcessTreeSync,
@@ -81,7 +83,7 @@ export {
   validateExtraEnv,
 };
 
-const DEFAULT_REPO_ROOT = process.cwd();
+const DEFAULT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DATA_DIR_PREFIX = 'shinian-e2e-data-';
 const SOURCE_DIR_PREFIX = 'shinian-e2e-src-';
 
@@ -122,6 +124,8 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
   const activeChildren = new Set();
   const externalChildren = new Set();
+  const ownedGroups = new WeakMap();
+  const useServerGroup = process.platform !== 'win32' && spawnFn === spawn;
   const stoppingPromises = new WeakMap();
   let currentChild = null;
   let closed = false;
@@ -137,6 +141,11 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     instanceId: null,
   };
   let latestLogs = '';
+
+  function hasLiveProcess(target) {
+    const pid = target?.pid;
+    return (Number.isInteger(pid) && pid > 0 && isPidAliveFn(pid)) || Boolean(ownedGroups.get(target)?.isAlive());
+  }
 
   function buildCleanupEnvForRun() {
     const hasServerTmp = Boolean(serverTmpDir && fs.existsSync(serverTmpDir));
@@ -157,6 +166,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     const task = (async () => {
       try {
         const res = await stopChildTree(targetChild, {
+          processGroup: ownedGroups.get(targetChild),
           env: buildCleanupEnvForRun(),
           isPidAliveFn,
           killTreeFn,
@@ -198,8 +208,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
       ? [...activeChildren, ...externalChildren]
       : Array.from(activeChildren);
     for (const target of targets) {
-      const pid = Number.isInteger(target?.pid) && target.pid > 0 ? target.pid : null;
-      if (!isHandleExited(target) || (pid !== null && isPidAliveFn(pid))) {
+      if (!isHandleExited(target) || hasLiveProcess(target)) {
         return true;
       }
     }
@@ -276,9 +285,9 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
             cleanEnv = buildCleanEnv({ sourceEnv, tmpDir: tempBase });
           }
         }
-        killTreeFn(pid, { env: cleanEnv, timeoutMs: forceTimeoutMs });
+        killTreeFn(pid, { env: cleanEnv, timeoutMs: forceTimeoutMs, processGroup: ownedGroups.get(target) });
       }
-      if (isHandleExited(target) && (pid === null || !isPidAliveFn(pid))) {
+      if (isHandleExited(target) && !hasLiveProcess(target)) {
         activeChildren.delete(target);
         externalChildren.delete(target);
       }
@@ -381,6 +390,7 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     let readyProtocolError = null;
     const spawned = spawnFn(process.execPath, ['--import', 'tsx', serverEntry], {
       cwd: sourceRoot,
+      detached: useServerGroup,
       windowsHide: true,
       env: serverEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -388,18 +398,20 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
 
     // 立即注册句柄到统一跟踪集合，防止并发 close() 丢失句柄；并监听 'error' 避免未捕获异常
     activeChildren.add(spawned);
+    if (useServerGroup) {
+      const group = createServerProcessGroup(spawned, process.kill.bind(process));
+      if (group) ownedGroups.set(spawned, group);
+    }
     currentChild = spawned;
     spawned.once?.('error', (err) => {
       spawnError = err;
-      const pid = Number.isInteger(spawned?.pid) && spawned.pid > 0 ? spawned.pid : null;
-      if (pid === null || !isPidAliveFn(pid)) {
+      if (!Number.isInteger(spawned?.pid) || spawned.pid <= 0 || (isHandleExited(spawned) && !hasLiveProcess(spawned))) {
         activeChildren.delete(spawned);
         if (currentChild === spawned) currentChild = null;
       }
     });
     spawned.once?.('exit', () => {
-      const pid = Number.isInteger(spawned?.pid) && spawned.pid > 0 ? spawned.pid : null;
-      if (pid === null || !isPidAliveFn(pid)) {
+      if (!hasLiveProcess(spawned)) {
         activeChildren.delete(spawned);
         if (currentChild === spawned) currentChild = null;
       }
@@ -602,22 +614,26 @@ export async function startIsolatedWeb(port = 0, extraEnv = {}, options = {}) {
     if ('userDataDir' in overrides && overrides.userDataDir !== undefined) {
       throw new TestIsolationError('禁止外部覆写浏览器 userDataDir，必须收敛在隔离数据根内。');
     }
+    // Puppeteer 自身也会将选项转换为启动参数，不能只检查 args 后原样透传其余选项。
+    if (Object.keys(overrides).some(key => !['headless', 'executablePath', 'args'].includes(key))) {
+      throw new TestIsolationError('隔离浏览器只接受可执行文件路径、无头模式和受控启动参数。');
+    }
     const { env: browserEnv } = buildIsolatedBrowserEnv({
       sourceEnv,
       tmpDir: browserTmpDir,
       testRoot: dataRoot,
     });
-    const extraArgs = Array.isArray(overrides.args) ? overrides.args.map(String) : [];
     const requiredArgs = ['--disable-background-networking', '--no-proxy-server'];
-    const mergedArgs = [...requiredArgs];
-    for (const arg of extraArgs) {
-      if (!mergedArgs.includes(arg)) mergedArgs.push(arg);
+    // 参数也能设置用户目录、代理、扩展或请求打开本地文件。只允许重复已有的隔离参数。
+    if (overrides.args !== undefined && (!Array.isArray(overrides.args) ||
+        overrides.args.some(arg => !requiredArgs.includes(arg)))) {
+      throw new TestIsolationError('浏览器参数与隔离启动配置不一致。');
     }
     return {
       ...overrides,
       env: browserEnv,
       userDataDir: browserUserDataDir,
-      args: mergedArgs,
+      args: requiredArgs,
     };
   }
 

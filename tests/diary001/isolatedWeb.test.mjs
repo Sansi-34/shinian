@@ -471,6 +471,21 @@ test('P2-2 测试服务、浏览器与清理子进程三类子进程均实施最
       // 拒绝外部覆写浏览器隔离 env / userDataDir
       assert.throws(() => server.getBrowserLaunchOptions({ env: { OPENAI_API_KEY: 'x' } }), TestIsolationError);
       assert.throws(() => server.getBrowserLaunchOptions({ userDataDir: sandboxDir }), TestIsolationError);
+      for (const args of [
+        ['--proxy-server=127.0.0.1:1234'], ['--USER-DATA-DIR', sandboxDir],
+        ['--proxy-pac-url=file:///fake'], ['--host-resolver-rules=MAP * localhost'],
+        ['--load-extension=' + sandboxDir], ['--'], ['--no-sandbox'], ['file:///fake'],
+      ]) {
+        assert.throws(() => server.getBrowserLaunchOptions({ args }), TestIsolationError);
+      }
+      assert.throws(() => server.getBrowserLaunchOptions({ args: '--user-data-dir' }), TestIsolationError);
+      for (const overrides of [
+        { ignoreDefaultArgs: true }, { debuggingPort: 9222 }, { enableExtensions: [sandboxDir] },
+        { extraPrefsFirefox: { 'network.proxy.type': 1 } },
+      ]) {
+        assert.throws(() => server.getBrowserLaunchOptions(overrides), TestIsolationError);
+      }
+      assert.deepEqual(server.getBrowserLaunchOptions({ args: ['--no-proxy-server'] }).args, browserOpts.args);
 
       // 直接验证导出构造函数 buildIsolatedBrowserEnv / buildIsolatedCleanupEnv / buildIsolatedServerEnv
       const directCleanup = buildIsolatedCleanupEnv({

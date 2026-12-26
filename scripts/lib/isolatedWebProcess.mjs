@@ -39,8 +39,39 @@ export function isPidAlive(pid) {
   }
 }
 
+// 仅由启动器为自己以 detached 模式创建的 POSIX 服务建立。外部浏览器不推断组归属。
+// 对已退出的组长只允许探测，不允许凭可能复用的进程号向整组发终止信号。
+export function createServerProcessGroup(child, sendSignal) {
+  const pid = child?.pid;
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  return {
+    child,
+    pid,
+    isAlive() {
+      try {
+        sendSignal(-pid, 0);
+        return true;
+      } catch (err) {
+        return err?.code !== 'ESRCH';
+      }
+    },
+    signal(signal) {
+      if (child.pid !== pid || isHandleExited(child)) return;
+      try {
+        sendSignal(-pid, signal);
+      } catch {
+        // 由停止流程再次核验组长和进程组是否均已退出。
+      }
+    },
+  };
+}
+
 export function killProcessTreeSync(pid, options = {}) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  if (options.processGroup?.pid === pid) {
+    options.processGroup.signal('SIGKILL');
+    return;
+  }
   const cleanEnv =
     options.env
     ?? buildIsolatedCleanupEnv({
@@ -126,12 +157,14 @@ export async function stopChildTree(child, options = {}) {
   }
   const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
   const checkPidAlive = options.isPidAliveFn ?? isPidAlive;
+  const group = options.processGroup?.child === child ? options.processGroup : null;
+  const hasLiveProcess = () => (pid !== null && checkPidAlive(pid)) || Boolean(group?.isAlive());
   const killTree = options.killTreeFn ?? ((targetPid, killOpts) => killProcessTreeSync(targetPid, killOpts));
   const gracefulTimeoutMs = options.gracefulTimeoutMs ?? 4000;
   const forceTimeoutMs = options.forceTimeoutMs ?? 3000;
   const verifyTimeoutMs = options.verifyTimeoutMs ?? 500;
 
-  if (isHandleExited(child) && (pid === null || !checkPidAlive(pid))) {
+  if (isHandleExited(child) && !hasLiveProcess()) {
     return { stopped: true, alreadyExited: true, pid };
   }
 
@@ -139,7 +172,8 @@ export async function stopChildTree(child, options = {}) {
   if (!isHandleExited(child)) {
     const gracefulWait = waitForChildExitEvent(child, gracefulTimeoutMs);
     try {
-      child.kill?.();
+      if (group) group.signal('SIGTERM');
+      else child.kill?.();
     } catch {
       // 进程可能已退出
     }
@@ -159,7 +193,7 @@ export async function stopChildTree(child, options = {}) {
 
     const forceWait = waitForChildExitEvent(child, forceTimeoutMs);
     if (pid !== null && !isHandleExited(child)) {
-      killTree(pid, { env: cleanupEnv, timeoutMs: forceTimeoutMs });
+      killTree(pid, { env: cleanupEnv, timeoutMs: forceTimeoutMs, processGroup: group });
     }
     if (!isHandleExited(child) && typeof child.kill === 'function') {
       try {
@@ -172,9 +206,9 @@ export async function stopChildTree(child, options = {}) {
   }
 
   // 阶段 3：仅做只读短暂轮询确认 OS 进程表回收该 PID（绝不发起强杀）
-  if (isHandleExited(child) && pid !== null && checkPidAlive(pid)) {
+  if (isHandleExited(child) && hasLiveProcess()) {
     const deadline = Date.now() + verifyTimeoutMs;
-    while (Date.now() < deadline && checkPidAlive(pid)) {
+    while (Date.now() < deadline && hasLiveProcess()) {
       await sleep(50);
     }
   }
@@ -182,16 +216,20 @@ export async function stopChildTree(child, options = {}) {
   // 最终确认：句柄未退出或句柄已退出但原 PID 仍存活（无法确认归属）均必须安全失败
   const handleExited = isHandleExited(child);
   const pidAlive = pid !== null ? checkPidAlive(pid) : false;
-  if (!handleExited || pidAlive) {
+  const groupAlive = Boolean(group?.isAlive());
+  if (!handleExited || pidAlive || groupAlive) {
     const pidOwnershipUncertain = handleExited && pidAlive;
     const err = new Error(
-      pidOwnershipUncertain
+      groupAlive && handleExited
+        ? '[isolatedWeb] 服务已退出但无法确认进程组全部退出，保留临时目录并停止重启。'
+        : pidOwnershipUncertain
         ? `[isolatedWeb] 子进程句柄已退出但原 PID 仍存活，无法确认进程归属（可能发生 PID 复用），已禁止强杀并保留临时目录（pid=${String(pid)}, exitCode=${String(child.exitCode ?? null)}, signalCode=${String(child.signalCode ?? null)}）。`
         : `[isolatedWeb] 停止测试服务子进程超时，未能确认进程退出（pid=${String(pid)}, exitCode=${String(child.exitCode ?? null)}, signalCode=${String(child.signalCode ?? null)}, pidAlive=${String(pidAlive)}）；已禁止启动下一实例与删除仍在使用的目录。`,
     );
     err.code = 'CHILD_STOP_FAILED';
     err.pid = pid;
-    err.stillRunning = !handleExited;
+    err.stillRunning = !handleExited || groupAlive;
+    err.groupAlive = groupAlive;
     err.pidOwnershipUncertain = pidOwnershipUncertain;
     throw err;
   }

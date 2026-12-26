@@ -89,11 +89,12 @@ export function assertNoInheritedExternalTestRoot(sourceEnv = process.env) {
 /**
  * 返回当前平台批准的系统临时根锚点（绝不读取 TEMP / TMP / TMPDIR）。
  */
-export function approvedTempAnchorPaths(sourceEnv = process.env, platform = process.platform) {
+// 子进程的环境只能提议临时目录，不能改变宿主提供的批准范围。
+export function approvedTempAnchorPaths(_sourceEnv = process.env, platform = process.platform) {
   const rawCandidates = [];
   if (platform === 'win32') {
     for (const spec of WINDOWS_ANCHOR_SEGMENTS) {
-      const identity = getEnvValueByPlatform(sourceEnv, spec.identityVar, platform);
+      const identity = getEnvValueByPlatform(process.env, spec.identityVar, platform);
       if (!identity) continue;
       let base = identity;
       if (spec.identityVar === 'SYSTEMDRIVE' && !base.endsWith('\\') && !base.endsWith('/')) {
@@ -114,13 +115,14 @@ export function approvedTempAnchorPaths(sourceEnv = process.env, platform = proc
   const anchors = [];
   const seen = new Set();
   for (const raw of rawCandidates) {
-    let checked;
+    let resolved;
     try {
-      checked = assertUnambiguousRawPath('批准临时锚点', raw);
+      if (!path.isAbsolute(raw)) continue;
+      resolved = assertNoSymlinkOrJunctionInChain('批准临时锚点', raw);
+      if (!fs.lstatSync(resolved).isDirectory()) continue;
     } catch {
       continue;
     }
-    const resolved = resolveAnchorBestEffort(checked);
     const key = normalizeForCompare(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
