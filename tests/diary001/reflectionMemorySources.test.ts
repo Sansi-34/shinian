@@ -66,6 +66,65 @@ test('仅接受与后端交集一致的 6 类来源引用', () => {
   assert.equal(isSupportedDiaryMemorySourceRef('attempt:'), false);
 });
 
+test('删除状态覆盖同一引用的所有候选，不能显示先前的标题、状态或摘要', () => {
+  const old = {
+    sourceRef: ' capture:gone ', label: '旧标题', excerpt: '旧摘录',
+    revision: 12, status: 'active' as const, meta: '旧提示',
+  };
+  const deleted = { ...old, sourceRef: 'capture:gone', status: 'deleted' as const };
+  for (const order of [[old, deleted], [deleted, old]]) {
+    const { usable, excluded } = partitionDiaryMemorySourceOptions(order);
+    assert.deepEqual(usable, []);
+    assert.equal(excluded.length, 1);
+    assert.equal(excluded[0].option.status, 'deleted');
+    assert.equal(excluded[0].option.excerpt, null);
+    assert.equal(excluded[0].option.revision, null);
+    assert.doesNotMatch(JSON.stringify(excluded), /旧标题|旧摘录|旧提示/);
+  }
+});
+
+test('来源更新后清空的字段不能再从日记或旧事件中补出', () => {
+  const ref = 'capture:cleared';
+  const source: GrowthDiarySourceRef = {
+    sourceRef: ref, sourceRevision: 1, currentRevision: 2, title: '旧标题',
+    excerptSnapshot: '旧摘录', sourceStatus: 'updated', epistemicKind: 'fact',
+  };
+  const event = makeEvent({ sourceRef: ref, entityKind: 'capture', title: '旧标题', factContent: '旧摘录' });
+  const liveIndex = new Map([[ref, { ref, revision: 2, title: '', excerpt: '', href: null }]]);
+  for (const factEvents of [[], [event]]) {
+    const result = buildDiaryMemorySourceCandidates({
+      diarySources: [source], factEvents, liveIndex, timezone: 'Asia/Shanghai',
+    });
+    assert.equal(result.defaultSourceRef, ref);
+    assert.equal(result.options[0].status, 'updated');
+    assert.equal(result.options[0].excerpt, null);
+    assert.doesNotMatch(JSON.stringify(result.options), /旧标题|旧摘录/);
+  }
+});
+
+test('同一来源多次变更时优先保留新版本，时间线排序不能反转行动状态', () => {
+  const sourceRef = 'attempt:once';
+  const latest = makeEvent({
+    sourceRef, entityKind: 'attempt', state: 'done', sourceRevision: 3, occurredAt: 3000, title: '新版本',
+  });
+  const old = makeEvent({
+    sourceRef, entityKind: 'attempt', state: 'todo', sourceRevision: 2, occurredAt: 2000, title: '旧版本',
+  });
+  for (const factEvents of [[latest, old], [old, latest]]) {
+    const { options } = buildDiaryMemorySourceCandidates({ factEvents, diarySources: [], timezone: 'Asia/Shanghai' });
+    assert.equal(options.length, 1);
+    assert.equal(options[0].revision, 3);
+    assert.match(options[0].meta ?? '', /已完成/);
+  }
+});
+
+test('记忆有效期只接受存在的日期，不能自动滚入下一月', () => {
+  for (const date of ['2026-02-29', '2026-04-31', '2028-02-30', '2026-13-01', '2026-2-01', '2026-01-00']) {
+    assert.equal(parseMemoryValidUntilInput(date), null, date);
+  }
+  assert.equal(parseMemoryValidUntilInput(' 2028-02-29 '), new Date(2028, 1, 29, 23, 59, 59).getTime());
+});
+
 test('排序优先支持已完成行动，其次其他行动、经验、念头、已另存念头', () => {
   const cap = makeEvent({
     sourceRef: 'capture:c1',

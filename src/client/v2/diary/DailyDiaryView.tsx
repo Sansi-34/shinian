@@ -357,7 +357,7 @@ export default function DailyDiaryView({
       setMemoryModalOpen(false);
       setNotice({
         tone: 'ok',
-        text: '已将个人反思保存为个人记忆，可在个人记忆页核对并追溯原来源。',
+        text: '反思已保存到个人记忆，可以随时回看来源。',
         link: {
           to: withReturnTo(`/memories?focus=${encodeURIComponent(res.memory.id)}`, diaryReturnTo),
           label: '查看记忆 →',
@@ -376,7 +376,7 @@ export default function DailyDiaryView({
     setMemoryModalOpen(false);
     setNotice({
       tone: 'warn',
-      text: '当前没有可绑定的真实来源记录。请核对正文后手动点击「另存为念头」，建立真实念头后再保存个人反思为记忆。',
+      text: '核对正文后点击「另存为念头」，再用这条念头作为反思的来源。',
     });
     if (guideFocusTimerRef.current !== null) {
       window.clearTimeout(guideFocusTimerRef.current);

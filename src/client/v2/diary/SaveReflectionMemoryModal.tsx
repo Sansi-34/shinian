@@ -150,7 +150,7 @@ export default function SaveReflectionMemoryModal({
   saving = false,
   externalError = null,
   onGuideSyncCapture,
-  noSourceActionLabel = '去手动另存为念头',
+  noSourceActionLabel = '返回日记，查看「另存为念头」',
   onCancel,
   onSave,
 }: SaveReflectionMemoryModalProps) {
@@ -249,10 +249,18 @@ export default function SaveReflectionMemoryModal({
       setSourceRef('');
       setFieldErrors((prev) => ({
         ...prev,
-        sourceRef: '先前选中的来源已不可用，请重新选择一条真实来源。',
+        sourceRef: '原来的来源已不可用，请重新选择。',
       }));
     }
   }, [open, sourceRef, usableSources]);
+
+  // 主题列表可能在弹窗内刷新。不能把已移除的主题写回，也不能自行扩大为全局记忆。
+  const selectedTopicId = topics.some((topic) => topic.id === topicId) ? topicId : '';
+  useEffect(() => {
+    if (!open || scope !== 'topic' || !topicId || selectedTopicId) return;
+    setTopicId('');
+    setFieldErrors((prev) => ({ ...prev, topicId: '原主题已不可用，请重新选择主题或适用范围。' }));
+  }, [open, scope, topicId, selectedTopicId]);
 
   // 弹窗打开期间：键盘 Esc（IME 保护）、Tab Focus Trap、背景滚动锁定与关闭后焦点返还
   useEffect(() => {
@@ -276,7 +284,7 @@ export default function SaveReflectionMemoryModal({
         if (event.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
-        if (latestIsBusyRef.current) return;
+        if (latestIsBusyRef.current || submittingRef.current) return;
         latestOnCancelRef.current();
         return;
       }
@@ -370,21 +378,21 @@ export default function SaveReflectionMemoryModal({
 
     if (!trimmedSource) {
       nextErrors.sourceRef = hasUsableSources
-        ? '请选择一条可核对的真实来源记录。'
-        : '暂无可绑定的真实来源记录；拾念不会将日记 ID 冒充为行动 ID。';
+        ? '请选择一条来源记录。'
+        : '请先添加一条来源记录。';
     } else if (!usableSources.some((item) => item.sourceRef === trimmedSource)) {
-      nextErrors.sourceRef = '当前所选来源不在可用真实来源列表中，请重新选择。';
+      nextErrors.sourceRef = '这条来源已不可用，请重新选择。';
     }
 
-    if (scope === 'topic' && !topicId) {
-      nextErrors.topicId = '设为「仅限指定主题」时请选择一个有效主题。';
+    if (scope === 'topic' && !selectedTopicId) {
+      nextErrors.topicId = '请选择一个有效主题，或更改适用范围。';
     }
 
     let validUntilMs: number | undefined;
     if (validUntil.trim()) {
       const parsed = parseMemoryValidUntilInput(validUntil);
       if (parsed === null) {
-        nextErrors.validUntil = '请输入有效的有效期日期，或留空。';
+        nextErrors.validUntil = '请填写有效日期，或留空。';
       } else {
         validUntilMs = parsed;
       }
@@ -411,7 +419,7 @@ export default function SaveReflectionMemoryModal({
       kind,
       sourceRef: trimmedSource,
       scope,
-      ...(scope === 'topic' && topicId ? { topicId } : {}),
+      ...(scope === 'topic' ? { topicId: selectedTopicId } : {}),
       ...(validUntilMs !== undefined ? { validUntil: validUntilMs } : {}),
       ...(dateKey ? { originDateKey: dateKey } : {}),
       ...(diaryRevision !== undefined ? { originDiaryRevision: diaryRevision } : {}),
@@ -511,7 +519,7 @@ export default function SaveReflectionMemoryModal({
         <form className={styles.form} onSubmit={handleFormSubmit} noValidate>
           <div className={styles.body}>
             <p id={descId} className={styles.lead}>
-              保存后将作为「用户明确陈述 · 用户已确认」的个人记忆。不会自动写入或调用 AI，也不会将日记 ID 冒充为行动 ID。
+              核对反思和来源，确认后再保存。这里的修改不会改动原日记，也不会调用 AI。
             </p>
 
             {combinedError && (
@@ -591,8 +599,8 @@ export default function SaveReflectionMemoryModal({
               />
               <p id={contentHintId} className={styles.hint}>
                 {reflectionText.trim()
-                  ? '已带入传入的个人反思原文，你可以在保存前自由删改。'
-                  : '未检测到预填的个人反思，请手动输入后再保存。'}
+                  ? '可以只保留希望以后记住的部分。'
+                  : '请填写想记住的内容。'}
               </p>
               {fieldErrors.content && (
                 <p id={contentErrorId} className={styles.fieldError} role="alert">
@@ -620,18 +628,18 @@ export default function SaveReflectionMemoryModal({
                 ))}
               </select>
               <p className={styles.hint}>
-                归类参考：{MEMORY_KIND_GROUP_HINT[kind]}
+                {MEMORY_KIND_GROUP_HINT[kind]}
               </p>
             </div>
 
             <div className={styles.field}>
               {hasUsableSources ? (
                 <label htmlFor={sourceInputId} className={styles.label}>
-                  绑定真实来源 <span className={styles.requiredMark} aria-hidden="true">*</span>
+                  来源记录 <span className={styles.requiredMark} aria-hidden="true">*</span>
                 </label>
               ) : (
                 <span id={sourceInputId} className={styles.label}>
-                  绑定真实来源 <span className={styles.requiredMark} aria-hidden="true">*</span>
+                  来源记录 <span className={styles.requiredMark} aria-hidden="true">*</span>
                 </span>
               )}
 
@@ -654,7 +662,7 @@ export default function SaveReflectionMemoryModal({
                     aria-describedby={fieldErrors.sourceRef ? sourceErrorId : undefined}
                     data-testid="save-reflection-memory-source"
                   >
-                    <option value="">请选择一条真实来源记录</option>
+                    <option value="">请选择来源记录</option>
                     {usableSources.map((opt) => (
                       <option key={opt.sourceRef} value={opt.sourceRef}>
                         [{opt.typeLabel}] {opt.label}
@@ -691,12 +699,12 @@ export default function SaveReflectionMemoryModal({
                   tabIndex={0}
                   data-testid="save-reflection-memory-no-source"
                 >
-                  <strong>暂无可绑定的真实来源记录</strong>
+                  <strong>还没有可用的来源</strong>
                   <p>
-                    当前个人记忆接口要求绑定真实记录（念头、经验、实践行动、主题、计划或对话）。日记本身暂不能直接作为来源，拾念也不会将日记 ID 冒充为行动 ID。
+                    每条记忆都需要一条能回看的来源，日记本身暂时不能作为来源。
                     {onGuideSyncCapture
-                      ? '你可以先返回页面手动将本篇日记另存为念头，建立真实来源后再保存为个人记忆。'
-                      : '请先记录或关联一条有效念头、实践行动或经验后再试。'}
+                      ? '可以返回日记，点击「另存为念头」，再来保存记忆。'
+                      : '请先关联一条念头、行动或经验。'}
                   </p>
                   {onGuideSyncCapture && (
                     <div className={styles.emptySourceActions}>
@@ -775,7 +783,7 @@ export default function SaveReflectionMemoryModal({
                   </select>
                 </div>
 
-                {scope === 'topic' && topics.length > 0 && (
+                {scope === 'topic' && (
                   <div className={styles.field}>
                     <label htmlFor={topicInputId} className={styles.label}>
                       所属主题
@@ -784,7 +792,7 @@ export default function SaveReflectionMemoryModal({
                       ref={topicSelectRef}
                       id={topicInputId}
                       className={`${styles.select} ${fieldErrors.topicId ? styles.inputInvalid : ''}`}
-                      value={topicId}
+                      value={selectedTopicId}
                       onChange={(e) => {
                         setTopicId(e.target.value);
                         if (fieldErrors.topicId) {
@@ -795,6 +803,7 @@ export default function SaveReflectionMemoryModal({
                       aria-invalid={Boolean(fieldErrors.topicId)}
                       data-testid="save-reflection-memory-topic"
                     >
+                      <option value="">{topics.length ? '请选择所属主题' : '暂无可用主题'}</option>
                       {topics.map((topic) => (
                         <option key={topic.id} value={topic.id}>
                           {topic.name}

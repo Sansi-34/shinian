@@ -141,21 +141,21 @@ function explainExcludedSource(option: DiaryMemorySourceOption): string {
     return '缺少有效的来源引用标识。';
   }
   if (type === 'resource') {
-    return '外部资料片段（resource）暂不支持绑定为个人记忆来源（待数据库迁移支持）。';
+    return '暂时不能把外部资料片段用作记忆来源。';
   }
   if (type === 'diary' || type === 'diary_reflection') {
-    return '成长日记本身暂不能直接作为个人记忆来源，也不会冒充为行动记录；请改选真实念头、经验、实践行动、主题、计划或对话。';
+    return '日记本身暂时不能作为来源。可以选择与它相关的念头、行动或经验。';
   }
   if (type === 'review' || type === 'schedule' || type === 'memory') {
-    return `来源类型「${diaryMemorySourceTypeLabel(type)}」（${type}）暂不被个人记忆接口（/api/memories）接受。`;
+    return `「${diaryMemorySourceTypeLabel(type)}」暂时不能作为记忆来源。`;
   }
   if (!type) {
-    return '来源引用格式无效，需要形如 `capture:<id>` 的真实记录引用。';
+    return '无法识别这条记录，请选择其他来源。';
   }
   if (!(SUPPORTED_DIARY_MEMORY_SOURCE_TYPES as readonly string[]).includes(type)) {
-    return `来源类型「${type}」不在当前个人记忆接口支持范围内。`;
+    return `这类记录暂时不能作为记忆来源。`;
   }
-  return '来源引用 ID 格式无效（仅允许字母、数字、下划线与连字符，长度 1–200）。';
+  return '无法识别这条记录，请选择其他来源。';
 }
 
 /**
@@ -187,7 +187,8 @@ export function partitionDiaryMemorySourceOptions(
       if (seenExcluded.has(dedupeKey)) continue;
       seenExcluded.add(dedupeKey);
       excluded.push({
-        option: { ...option, sourceRef: ref, excerpt: null },
+        // 即使先收到的是旧的活跃副本，也不把其中的标题或元信息送入界面。
+        option: { sourceRef: ref, label: '原始来源已删除', status: 'deleted', excerpt: null, revision: null, meta: null },
         reason: '原始记录已删除，不能再作为个人记忆来源。',
       });
       continue;
@@ -313,11 +314,23 @@ export function buildDiaryMemorySourceCandidates(input: {
   const byRef = new Map<string, CandidateBuildEntry>();
   let orderSeq = 0;
 
-  // 1. 当日真实投影事件（含状态、观察结果与发生时间）
+  // 时间线可能按倒序返回。同一引用只采用最新版本，避免旧事件覆盖已完成的行动。
+  const currentEvents = new Map<string, GrowthTimelineEvent>();
   for (const evt of factEvents) {
     if (evt.entityKind === 'diary_reflection') continue;
     const ref = evt.sourceRef.trim();
     if (!ref) continue;
+    const previous = currentEvents.get(ref);
+    if (previous) {
+      const currentRev = evt.sourceRevision ?? evt.revision ?? 0;
+      const previousRev = previous.sourceRevision ?? previous.revision ?? 0;
+      if (currentRev < previousRev || (currentRev === previousRev && evt.occurredAt <= previous.occurredAt)) continue;
+    }
+    currentEvents.set(ref, evt);
+  }
+
+  // 1. 当日真实投影事件（含状态、观察结果与发生时间）
+  for (const [ref, evt] of currentEvents) {
     const isDeleted = deletedRefs.has(ref);
     const live = liveIndex?.get(ref);
     const sourceType = diaryMemorySourceTypeOf(ref);
@@ -332,8 +345,8 @@ export function buildDiaryMemorySourceCandidates(input: {
       live.revision > baseRevision;
     const option: DiaryMemorySourceOption = {
       sourceRef: ref,
-      label: isDeleted ? '原始来源已删除' : (live?.title || evt.title || ref),
-      excerpt: isDeleted ? null : (live?.excerpt || evt.factContent.slice(0, 160) || null),
+      label: isDeleted ? '原始来源已删除' : ((live ? live.title : evt.title) || ref),
+      excerpt: isDeleted ? null : ((live ? live.excerpt : evt.factContent.slice(0, 160)) || null),
       revision: isDeleted ? null : (live?.revision ?? evt.sourceRevision ?? evt.revision ?? null),
       status: isDeleted ? 'deleted' : (updatedFromLive ? 'updated' : rawStatus),
       meta: isDeleted ? null : buildEventMeta(evt, timezone),
@@ -361,14 +374,14 @@ export function buildDiaryMemorySourceCandidates(input: {
       live.revision > s.sourceRevision;
     const status: DiaryMemorySourceStatus = isDeleted
       ? 'deleted'
-      : updatedFromLive || s.sourceStatus === 'updated'
+      : updatedFromLive || sourceStatusByRef.get(ref) === 'updated'
         ? 'updated'
         : 'active';
     byRef.set(ref, {
       option: {
         sourceRef: ref,
-        label: isDeleted ? '原始来源已删除' : (live?.title || s.title || ref),
-        excerpt: isDeleted ? null : (live?.excerpt || s.excerptSnapshot || null),
+        label: isDeleted ? '原始来源已删除' : ((live ? live.title : s.title) || ref),
+        excerpt: isDeleted ? null : ((live ? live.excerpt : status === 'updated' ? null : s.excerptSnapshot) || null),
         revision: isDeleted ? null : (live?.revision ?? s.currentRevision ?? s.sourceRevision ?? null),
         status,
         meta: isDeleted ? null : '日记已关联来源',
@@ -433,9 +446,11 @@ export function toCreateMemoryInput(payload: SaveReflectionMemoryPayload): Creat
 /** 将 `<input type="date">` 日期串解析为当天 23:59:59 本地时间戳；空串或非法值返回 null。 */
 export function parseMemoryValidUntilInput(raw: string): number | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const ms = new Date(`${trimmed}T23:59:59`).getTime();
-  return Number.isFinite(ms) && ms > 0 ? ms : null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [year, month, day] = trimmed.split('-').map(Number);
+  const date = new Date(year, month - 1, day, 23, 59, 59);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date.getTime() > 0 ? date.getTime() : null;
 }
 
 /** 将保存个人记忆时的异常格式化为可读提示（通过注入 errorText 解析错误码，保持零跨业务域依赖）。 */
