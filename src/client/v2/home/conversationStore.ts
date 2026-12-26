@@ -16,6 +16,7 @@ import type {
   CompanionSentItem,
   ContextDisclosure,
   Conversation,
+  ConversationDetailResponse,
   ConversationMessage,
   ConversationStatusSnapshot,
   ConversationSummaryMeta,
@@ -45,6 +46,7 @@ const clearLoadingFlagOnTurns = (turns: CompanionTurn[]) =>
 
 function reconcileAfterStreamEnd(store: StoreInternal, convId: string, streamToken?: number): void {
   const current = store.activeStreams.get(convId);
+  if (current && streamToken !== undefined && current.token !== streamToken) return;
   if (current && (streamToken === undefined || current.token === streamToken)) {
     store.activeStreams.delete(convId);
   }
@@ -92,9 +94,11 @@ type StoreInternal = {
   /** 记录按 conversationId 运行中的客户端 SSE 协程（含显式取消用 AbortController，切页不会中止它）。 */
   activeStreams: Map<string, ActiveStreamEntry>;
   /** 刷新或重连后，若服务端仍在生成，通过轻量轮询持续拉取真实增量与终态。 */
-  pollTimers: Map<string, number>;
+  pollTimers: Map<string, ReturnType<typeof globalThis.setInterval>>;
   /** 单调递增的会话切换序号，防止旧会话异步回包乱序覆写当前视图。 */
   selectionSeq: number;
+  hydrateSeq: number;
+  listSeq: number;
   /** 单调递增的流实例序号，区分同一会话的新旧 SSE 协程。 */
   streamSeq: number;
   /** 已由用户显式取消的会话集合：防止取消接口慢或服务端落库延迟期间把按钮反向拉回 generating=true。 */
@@ -141,6 +145,8 @@ function getStore(rawVaultId: string | null | undefined): StoreInternal {
       activeStreams: new Map(),
       pollTimers: new Map(),
       selectionSeq: 0,
+      hydrateSeq: 0,
+      listSeq: 0,
       streamSeq: 0,
       cancelledConvIds: new Set(),
     };
@@ -507,7 +513,7 @@ export function mergePersistedMessagesToTurns(
 function stopPolling(store: StoreInternal, conversationId: string): void {
   const timer = store.pollTimers.get(conversationId);
   if (timer !== undefined) {
-    window.clearInterval(timer);
+    globalThis.clearInterval(timer);
     store.pollTimers.delete(conversationId);
   }
 }
@@ -516,14 +522,18 @@ function ensurePollingStatus(store: StoreInternal, conversationId: string): void
   if (store.pollTimers.has(conversationId)) return;
   if (store.activeStreams.has(conversationId)) return;
 
-  const timer = window.setInterval(async () => {
+  let checking = false;
+  const timer = globalThis.setInterval(async () => {
+    if (checking) return;
     // 若已有活跃 SSE 流接管或用户已删除该会话，停止轮询
     if (store.activeStreams.has(conversationId)) {
       stopPolling(store, conversationId);
       return;
     }
     try {
+      checking = true;
       const status = await api.getConversationStatus(conversationId);
+      if (store.pollTimers.get(conversationId) !== timer || store.activeStreams.has(conversationId)) return;
       if (store.snapshot.activeConversationId === conversationId) {
         if (status.generating) {
           const updatedTurns = store.snapshot.turns.map((turn) => {
@@ -553,9 +563,11 @@ function ensurePollingStatus(store: StoreInternal, conversationId: string): void
         void refreshConversationList(store.snapshot.vaultId);
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) {
+      if (store.pollTimers.get(conversationId) === timer && e instanceof ApiError && e.status === 404) {
         stopPolling(store, conversationId);
       }
+    } finally {
+      checking = false;
     }
   }, 450);
 
@@ -566,13 +578,22 @@ async function syncConversationDetail(
   store: StoreInternal,
   conversationId: string,
   limit = 100,
-  expectedSelectionSeq?: number,
+  expectedSelectionSeq = store.selectionSeq,
 ): Promise<void> {
+  const stream = store.activeStreams.get(conversationId);
   const detail = await api.getConversation(conversationId, { limit });
   // 严格校验当前仍停留在该会话且未被更晚的会话切换取代，杜绝后台流/乱序响应串台覆写主视图
-  if (expectedSelectionSeq !== undefined && store.selectionSeq !== expectedSelectionSeq) return;
-  if (store.snapshot.activeConversationId !== conversationId) return;
+  if (store.selectionSeq !== expectedSelectionSeq) return;
+  if (store.snapshot.activeConversationId !== conversationId || detail.conversation.id !== conversationId) return;
+  if (stream !== store.activeStreams.get(conversationId)) {
+    if (store.snapshot.loadingThread) await syncConversationDetail(store, conversationId, limit, expectedSelectionSeq);
+    return;
+  }
+  applyConversationDetail(store, detail);
+}
 
+function applyConversationDetail(store: StoreInternal, detail: ConversationDetailResponse) {
+  const conversationId = detail.conversation.id;
   const wasCancelled = store.cancelledConvIds.has(conversationId);
   const hasActiveStream = !wasCancelled && store.activeStreams.has(conversationId);
   const effectiveStatus = wasCancelled && detail.status?.generating
@@ -597,6 +618,7 @@ async function syncConversationDetail(
     activeConversation: detail.conversation,
     summary: detail.summary ?? detail.status?.summary ?? null,
     turns: merged,
+    loadingOlder: false,
     hasMoreOlder: detail.messages.nextBeforeSeq !== null,
     nextBeforeSeq: detail.messages.nextBeforeSeq,
     generating: isGenerating,
@@ -617,6 +639,7 @@ export async function refreshConversationList(
 ): Promise<Conversation[]> {
   const store = getStore(vaultId);
   const q = options?.q !== undefined ? options.q : store.snapshot.searchQuery;
+  const seq = ++store.listSeq;
   const showArchived = options?.showArchived !== undefined ? options.showArchived : store.snapshot.showArchived;
   emit(store, { loadingList: true, searchQuery: q, showArchived });
   try {
@@ -625,12 +648,14 @@ export async function refreshConversationList(
       ...(q.trim() ? { q: q.trim() } : {}),
       limit: 50,
     });
+    if (seq !== store.listSeq) return store.snapshot.conversations;
     emit(store, {
       conversations: res.items ?? [],
       loadingList: false,
     });
     return res.items ?? [];
   } catch (e) {
+    if (seq !== store.listSeq) return store.snapshot.conversations;
     emit(store, { loadingList: false });
     if (e instanceof ApiError && e.status === 401) throw e;
     return store.snapshot.conversations;
@@ -647,143 +672,64 @@ export async function hydrateVaultConversations(
   options?: { force?: boolean; requestedConversationId?: string | null },
 ): Promise<void> {
   const store = getStore(vaultId);
-  if (store.hydratePromise && !options?.force) return store.hydratePromise;
-
+  const requestedId = options?.requestedConversationId?.trim() || null;
+  if (store.hydratePromise && !options?.force && !requestedId) return store.hydratePromise;
+  const generation = ++store.hydrateSeq;
+  const selection = store.selectionSeq;
+  const stream = store.streamSeq;
+  const isCurrent = () => generation === store.hydrateSeq && selection === store.selectionSeq && stream === store.streamSeq;
   const task = (async () => {
-    const firstHydrate = !store.snapshot.hydrated;
-    emit(store, { hydrating: true, loadingThread: firstHydrate && store.snapshot.turns.length === 0 });
+    const selecting = store.snapshot.loadingThread && Boolean(store.snapshot.activeConversationId);
+    const initialLoad = !selecting && !store.snapshot.hydrated && store.snapshot.turns.length === 0;
+    emit(store, { hydrating: true, ...(initialLoad ? { loadingThread: true } : {}) });
+    const list = refreshConversationList(vaultId).catch(() => null);
     try {
-      const listPromise = api
-        .listConversations({
-          status: store.snapshot.showArchived ? 'archived' : 'active',
-          ...(store.snapshot.searchQuery.trim() ? { q: store.snapshot.searchQuery.trim() } : {}),
-          limit: 50,
-        })
-        .catch(() => null);
-
-      const requestedId = options?.requestedConversationId?.trim() || null;
-
-      // 如果当前活跃会话已经有本客户端活着的 SSE 正在流式接收，保持零闪烁、不覆盖正在跳动的流！
-      const currentActiveId = store.snapshot.activeConversationId;
-      if (
-        !requestedId
-        && currentActiveId
-        && store.activeStreams.has(currentActiveId)
-      ) {
-        const listRes = await listPromise;
-        emit(store, {
-          hydrated: true,
-          hydrating: false,
-          loadingThread: false,
-          ...(listRes ? { conversations: listRes.items ?? [] } : {}),
-        });
-        return;
-      }
-
       if (requestedId) {
-        await api.setActiveConversation(requestedId).catch(() => null);
-        const [detail, listRes] = await Promise.all([
-          api.getConversation(requestedId, { limit: 100 }),
-          listPromise,
-        ]);
-        const hasActiveStream = store.activeStreams.has(requestedId);
-        const merged = mergePersistedMessagesToTurns(
-          detail.conversation,
-          detail.messages.items,
-          store.snapshot.activeConversationId === requestedId ? store.snapshot.turns : [],
-          detail.status ?? null,
-          { keepOptimisticLoading: hasActiveStream },
-        );
-        const generating = detail.status?.generating === true || hasActiveStream;
-        emit(store, {
-          hydrated: true,
-          hydrating: false,
-          loadingThread: false,
-          ...(listRes ? { conversations: listRes.items ?? [] } : {}),
-          activeConversationId: detail.conversation.id,
-          activeConversation: detail.conversation,
-          summary: detail.summary ?? detail.status?.summary ?? null,
-          turns: merged,
-          hasMoreOlder: detail.messages.nextBeforeSeq !== null,
-          nextBeforeSeq: detail.messages.nextBeforeSeq,
-          generating,
-          lastError: null,
-        });
-        if (detail.status?.generating && !store.activeStreams.has(requestedId)) {
-          ensurePollingStatus(store, requestedId);
-        }
+        await selectVaultConversation(vaultId, requestedId);
         return;
       }
-
-      const [activeRes, listRes] = await Promise.all([
-        api.getActiveConversation({ limit: 100 }),
-        listPromise,
-      ]);
-
-      if (!activeRes.conversation || !activeRes.messages) {
-        emit(store, {
-          hydrated: true,
-          hydrating: false,
-          loadingThread: false,
-          ...(listRes ? { conversations: listRes.items ?? [] } : {}),
-          activeConversationId: null,
-          activeConversation: null,
-          summary: null,
-          turns: [],
-          hasMoreOlder: false,
-          nextBeforeSeq: null,
-          generating: false,
-          lastError: null,
-        });
+      const currentId = store.snapshot.activeConversationId;
+      if (selecting || (currentId && store.activeStreams.has(currentId))) {
+        if (initialLoad) emit(store, { loadingThread: false });
         return;
       }
-
-      const conv = activeRes.conversation;
-      const hasActiveStream = store.activeStreams.has(conv.id);
-      const merged = mergePersistedMessagesToTurns(
-        conv,
-        activeRes.messages.items,
-        store.snapshot.activeConversationId === conv.id ? store.snapshot.turns : [],
-        activeRes.status ?? null,
-        { keepOptimisticLoading: hasActiveStream },
-      );
-      const generating =
-        activeRes.status?.generating === true
-        || hasActiveStream
-        || merged.some((t) => t.loading);
-
-      emit(store, {
-        hydrated: true,
-        hydrating: false,
-        loadingThread: false,
-        ...(listRes ? { conversations: listRes.items ?? [] } : {}),
-        activeConversationId: conv.id,
-        activeConversation: conv,
-        summary: activeRes.summary ?? activeRes.status?.summary ?? null,
-        turns: merged,
-        hasMoreOlder: activeRes.messages.nextBeforeSeq !== null,
-        nextBeforeSeq: activeRes.messages.nextBeforeSeq,
-        generating,
-        lastError: null,
+      const active = await api.getActiveConversation({ limit: 100 });
+      if (!isCurrent()) return;
+      if (!active.conversation || !active.messages) {
+        emit(store, emptyThread());
+        return;
+      }
+      applyConversationDetail(store, {
+        conversation: active.conversation,
+        messages: active.messages,
+        status: active.status ?? undefined,
+        summary: active.summary,
       });
-
-      if (activeRes.status?.generating && !store.activeStreams.has(conv.id)) {
-        ensurePollingStatus(store, conv.id);
-      }
     } catch (e) {
-      emit(store, {
-        hydrated: true,
-        hydrating: false,
+      if (isCurrent()) emit(store, {
         loadingThread: false,
         lastError: e instanceof ApiError ? String(e.body?.message ?? e.message) : '恢复会话失败',
       });
     } finally {
-      store.hydratePromise = null;
+      await list;
+      if (generation === store.hydrateSeq) {
+        store.hydratePromise = null;
+        emit(store, { hydrated: true, hydrating: false });
+      }
     }
   })();
 
   store.hydratePromise = task;
   return task;
+}
+
+/** 切换目标时一并清空消息、摘要和分页状态，避免将两个会话的数据拼接起来。 */
+function emptyThread() {
+  return {
+    activeConversationId: null, activeConversation: null, summary: null,
+    turns: [], hasMoreOlder: false, nextBeforeSeq: null, loadingThread: false, loadingOlder: false,
+    generating: false, lastError: null,
+  };
 }
 
 export async function selectVaultConversation(
@@ -794,6 +740,7 @@ export async function selectVaultConversation(
   const seq = ++store.selectionSeq;
   // 切换会话时立即按目标会话自身状态复位 generating，避免残留旧会话的停止按钮误取消新会话
   emit(store, {
+    ...(store.snapshot.activeConversationId === conversationId ? { loadingOlder: false } : emptyThread()),
     loadingThread: true,
     activeConversationId: conversationId,
     generating: store.activeStreams.has(conversationId) && !store.cancelledConvIds.has(conversationId),
@@ -807,7 +754,7 @@ export async function selectVaultConversation(
   } catch (e) {
     if (store.selectionSeq === seq) {
       emit(store, {
-        loadingThread: false,
+        ...emptyThread(),
         lastError: e instanceof ApiError ? String(e.body?.message ?? e.message) : '打开会话失败',
       });
     }
@@ -818,13 +765,16 @@ export async function selectVaultConversation(
 export async function loadOlderConversationMessages(vaultId: string | null | undefined): Promise<void> {
   const store = getStore(vaultId);
   const { activeConversation, nextBeforeSeq, loadingOlder } = store.snapshot;
-  if (!activeConversation || nextBeforeSeq === null || loadingOlder) return;
+  if (!activeConversation || nextBeforeSeq === null || loadingOlder || store.snapshot.loadingThread) return;
+  const seq = store.selectionSeq;
+  const isCurrent = () => store.selectionSeq === seq && store.snapshot.activeConversationId === activeConversation.id;
   emit(store, { loadingOlder: true });
   try {
     const page = await api.listConversationMessages(activeConversation.id, {
       beforeSeq: nextBeforeSeq,
       limit: 60,
     });
+    if (!isCurrent() || store.snapshot.nextBeforeSeq !== nextBeforeSeq) return;
     const olderTurns = mergePersistedMessagesToTurns(activeConversation, page.items, []);
     const existingIds = new Set(store.snapshot.turns.map((t) => t.userMessageId || t.id));
     const prepended = olderTurns.filter((t) => !existingIds.has(t.userMessageId || t.id));
@@ -835,7 +785,7 @@ export async function loadOlderConversationMessages(vaultId: string | null | und
       loadingOlder: false,
     });
   } catch {
-    emit(store, { loadingOlder: false });
+    if (isCurrent()) emit(store, { loadingOlder: false });
   }
 }
 
@@ -843,16 +793,7 @@ export async function loadOlderConversationMessages(vaultId: string | null | und
 export async function startNewBlankConversation(vaultId: string | null | undefined): Promise<void> {
   const store = getStore(vaultId);
   store.selectionSeq += 1;
-  emit(store, {
-    activeConversationId: null,
-    activeConversation: null,
-    summary: null,
-    turns: [],
-    hasMoreOlder: false,
-    nextBeforeSeq: null,
-    generating: false,
-    lastError: null,
-  });
+  emit(store, emptyThread());
   try {
     await api.setActiveConversation(null);
   } catch {
@@ -891,15 +832,7 @@ export async function archiveVaultConversation(
   const updated = res.conversation;
   if (archived && store.snapshot.activeConversationId === updated.id) {
     store.selectionSeq += 1;
-    emit(store, {
-      activeConversationId: null,
-      activeConversation: null,
-      summary: null,
-      turns: [],
-      hasMoreOlder: false,
-      nextBeforeSeq: null,
-      generating: false,
-    });
+    emit(store, emptyThread());
   } else if (!archived && store.snapshot.activeConversationId === updated.id) {
     emit(store, { activeConversation: updated });
   }
@@ -923,19 +856,12 @@ export async function deleteVaultConversation(
   const remaining = store.snapshot.conversations.filter((item) => item.id !== conv.id);
   const wasActive = store.snapshot.activeConversationId === conv.id;
   if (wasActive) store.selectionSeq += 1;
+  store.cancelledConvIds.delete(conv.id);
+  store.listSeq += 1;
   emit(store, {
     conversations: remaining,
-    ...(wasActive
-      ? {
-        activeConversationId: null,
-        activeConversation: null,
-        summary: null,
-        turns: [],
-        hasMoreOlder: false,
-        nextBeforeSeq: null,
-        generating: false,
-      }
-      : {}),
+    loadingList: false,
+    ...(wasActive ? emptyThread() : {}),
   });
 }
 
@@ -1262,6 +1188,7 @@ async function runPersistedStreamTurn(opts: {
   returnFallbackOnTruncatedEnd: boolean;
 }): Promise<PersistedSendResult | null> {
   const { vaultId, store, convId, fallbackConv, turnId, operationId, applyMeta, openStream } = opts;
+  stopPolling(store, convId);
   store.cancelledConvIds.delete(convId);
   const controller = new AbortController();
   const streamToken = ++store.streamSeq;
@@ -1325,7 +1252,7 @@ async function runPersistedStreamTurn(opts: {
       controller.signal,
     );
     deltaCoalescer.cancel();
-    if (controller.signal.aborted || store.cancelledConvIds.has(convId)) return null;
+    if (!isCurrent()) return null;
 
     if (donePayload) {
       const done = donePayload as StreamDoneData;
@@ -1456,6 +1383,7 @@ export async function sendPersistedTurn(
   if (params.preStreamSignal?.aborted) return null;
   const store = getStore(vaultId);
   const turnOpId = params.input.operationId || newOperationId();
+  if (store.snapshot.loadingThread || (store.snapshot.activeConversationId && store.activeStreams.has(store.snapshot.activeConversationId))) return null;
 
   // 1) 确保已有一个 SQLite 持久化的 conversationId
   let conversation = store.snapshot.activeConversation;
@@ -1543,7 +1471,7 @@ export async function retryPersistedTurn(
 ): Promise<PersistedSendResult | null> {
   const store = getStore(vaultId);
   const convId = turn.conversationId ?? store.snapshot.activeConversationId;
-  if (!convId) return null;
+  if (!convId || convId !== store.snapshot.activeConversationId || store.snapshot.loadingThread || store.activeStreams.has(convId)) return null;
 
   const targetMessageId = turn.assistantMessageId ?? turn.userMessageId ?? undefined;
   const retryOpId = params.input.operationId || newOperationId();

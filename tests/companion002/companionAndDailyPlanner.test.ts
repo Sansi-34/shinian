@@ -830,6 +830,8 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
   const origCancel = apiMod.cancelConversationTurn;
   const origList = apiMod.listConversations;
   let capturedSignal: AbortSignal | undefined;
+  let requestOp: string | undefined;
+  let cancelledOp: string | undefined;
   let resolveCancelReq!: () => void;
   let pushLateDelta: ((text: string) => void) | null = null;
   try {
@@ -848,13 +850,15 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
     });
     apiMod.streamConversationMessage = async (_id, _input, handlers, signal) => {
       capturedSignal = signal;
+      requestOp = _input.operationId;
       pushLateDelta = handlers.onDelta ?? null;
       await new Promise<void>((resolve, reject) => {
         signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
         void resolve;
       });
     };
-    apiMod.cancelConversationTurn = async () => {
+    apiMod.cancelConversationTurn = async (_id, _signal, operationId) => {
+      cancelledOp = operationId;
       await new Promise<void>((r) => { resolveCancelReq = r; });
       return { cancelled: true, messageId: 'm1' };
     };
@@ -873,6 +877,8 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
 
     // 点击停止：在 /cancel 尚未返回前就已同步中止 SSE 并复位 generating=false
     const cancelPromise = convStore.cancelPersistedTurn(vault, 'conv-a');
+    assert.ok(requestOp);
+    assert.equal(cancelledOp, requestOp);
     assert.equal(capturedSignal?.aborted, true, '停止按钮必须立即中止前端 SSE AbortController');
     assert.equal(convStore.getVaultConversationSnapshot(vault).generating, false, '停止按钮必须同步乐观复位 generating=false');
     // 迟到的 delta 帧绝不可把已停止轮次重新写回 loading=true

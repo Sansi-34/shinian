@@ -2541,7 +2541,7 @@ export default function HomeV2Page() {
   async function handleSend(overrideText?: string, overrideMode?: ChatMode) {
     const raw = (overrideText ?? input).trim();
     let targetMode = overrideMode ?? mode;
-    if (!raw || submitting || convSnap.generating) return;
+    if (!raw || submitting || convSnap.generating || (targetMode === 'companion' && convSnap.loadingThread)) return;
 
     // 若在统一对话中主动指定了「直记念头」，直接走免 AI 确定性直记路径
     const chosenExplicit = targetMode === 'companion' ? explicitIntent : null;
