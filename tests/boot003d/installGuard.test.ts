@@ -952,5 +952,48 @@ test('多文件半移动回滚优先还原 shinian.exe 不被未动过的外部�
     await done;
   }
 
-  next.run('remove');
+  // 场景 C：半移动回滚中途第一次失败（shinian.exe 暂被锁住）时，绝不能提前删除未移动条目 1.new，
+  // 否则二次重入回滚时会把外部已修改的 readme.txt 误判为「原文件已变化」造成永久死锁。
+  const fourth = await build('0.1.4');
+  const idC = randomUUID().replaceAll('-', '');
+  const workC = ensureDir(path.join(dest, 'Shinian-previous-' + idC));
+  const bak0C = path.join(workC, '0.bak');
+  fs.renameSync(exe, bak0C);
+  writeTextFile(path.join(workC, '0.new'), 'exe-0.1.4');
+  writeTextFile(path.join(workC, '1.new'), 'unchanged');
+  const origReadmeHashC = digest(readme);
+  writeTextFile(readme, 'user-modified-before-reentry');
+  const journalC = [
+    dest, fourth.id, idC, 'install', 'moving', digest(fourth.un),
+    `0,${digest(bak0C)};1,${origReadmeHashC}`,
+  ].join('|');
+  execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journalC, '/f'], { windowsHide: true });
+
+  // 第一次回滚时给 0.bak 加独占锁，迫使还原 shinian.exe 失败中断，验证 1.new 未被提前删除
+  const lockBak = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$f=[IO.File]::Open($env:TEST_LOCK_FILE,"Open","Read","None"); try { [Console]::WriteLine("locked"); [Console]::ReadLine() } finally { $f.Dispose() }'],
+    { windowsHide: true, env: { ...process.env, TEST_LOCK_FILE: bak0C }, timeout: 30_000 });
+  const doneBak = once(lockBak, 'exit');
+  try {
+    const [signal] = await Promise.race([once(lockBak.stdout, 'data'), doneBak]);
+    assert.match(String(signal), /locked/);
+    assert.notEqual(fourth.run('install', 1), '');
+    assert.equal(fs.existsSync(path.join(workC, '1.new')), true, '回滚中途失败时不得提前删除未移动条目的 *.new 证据');
+  } finally {
+    lockBak.stdin.end('\n');
+    await doneBak;
+  }
+
+  // 释放锁后先完成回滚，向用户报告变化，不能未经确认就覆盖新编辑的文件。
+  assert.match(fourth.run('install', 1), /已恢复/);
+  assert.equal(read(exe), 'exe-0.1.2');
+  assert.equal(read(readme), 'user-modified-before-reentry');
+  assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+  // 用户核对后显式重试才允许升级，不能被残余的半移动状态卡住。
+  fourth.run('install');
+  assert.equal(read(exe), 'exe-0.1.4');
+  assert.equal(fs.existsSync(workC), false);
+  assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+
+  fourth.run('remove');
 });
