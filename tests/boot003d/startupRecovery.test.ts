@@ -146,6 +146,28 @@ test('导入期间工作空间或本机密钥发生变化、系统无法读回�
   assert.deepEqual(fs.readdirSync(keyStoreDir), [path.basename(live)]);
 });
 
+test('打开恢复文件时被替换或变大必须停止，不能按新文件的长度继续读取', async (t) => {
+  const { file } = await fixture();
+  const open = fs.openSync;
+  const saved = file + '.saved';
+  const initial = fs.readFileSync(file);
+  let growth = false;
+  t.mock.method(fs, 'openSync', (name: fs.PathLike, flags: string | number, mode?: fs.Mode | null) => {
+    if (name === file && (flags === 'r' || typeof flags === 'number')) {
+      if (growth) fs.appendFileSync(file, Buffer.alloc(65537));
+      else {
+        fs.renameSync(file, saved);
+        fs.writeFileSync(file, initial);
+      }
+    }
+    return open(name, flags, mode);
+  });
+  assert.throws(() => readRecoveryFile(file), /文件已变化/);
+  growth = true;
+  assert.throws(() => readRecoveryFile(file), /64 KB/);
+  assert.deepEqual(fs.readFileSync(saved), initial);
+});
+
 test('恢复文件不能穿越目录联接，拒绝在工作空间内部托管密钥', async () => {
   const { request, home, file, vaultPath } = await fixture();
   const alias = path.join(makeTempRoot(), 'link');
