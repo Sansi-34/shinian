@@ -15,13 +15,39 @@ export function canRecoverStartupKey(mode: 'open' | 'create', code: string | nul
 /** 只展示本模块主动提供的提示。底层异常可能带有路径或系统信息。 */
 export class RecoveryInputError extends Error {}
 
+/** 在同一文件句柄上校验身份并限量读取。预检之后发生替换或增长时不使用任何内容。 */
+function readEnvelopeBytes(file: string, label: string): Buffer {
+  const selected = assertNoLinkChain(label, file);
+  const before = fs.lstatSync(selected, { bigint: true });
+  const changed = () => new RecoveryInputError(label + '已变化，请重新选择。');
+  const check = (stat: fs.BigIntStats) => {
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new RecoveryInputError(label + '必须是常规文件。');
+    if (stat.size > BigInt(MAX_BYTES)) throw new RecoveryInputError(label + '不能超过 64 KB。');
+    if (stat.dev !== before.dev || stat.ino !== before.ino ||
+        stat.size !== before.size || stat.mtimeNs !== before.mtimeNs || stat.ctimeNs !== before.ctimeNs) throw changed();
+  };
+  check(before);
+  const fd = fs.openSync(selected, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    check(fs.fstatSync(fd, { bigint: true }));
+    const bytes = Buffer.alloc(Number(before.size) + 1);
+    let count = 0;
+    while (count < bytes.length) {
+      const read = fs.readSync(fd, bytes, count, bytes.length - count, count);
+      if (read === 0) break;
+      count += read;
+    }
+    check(fs.fstatSync(fd, { bigint: true }));
+    check(fs.lstatSync(assertNoLinkChain(label, selected), { bigint: true }));
+    if (count !== Number(before.size)) throw changed();
+    return bytes.subarray(0, count);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function readRecoveryFile(file: string): RecoveryKeyEnvelope {
-  const selected = assertNoLinkChain('恢复密钥文件', file);
-  const stat = fs.lstatSync(selected);
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new RecoveryInputError('请选择常规的恢复密钥文件。');
-  if (stat.size > MAX_BYTES) throw new RecoveryInputError('恢复密钥文件不能超过 64 KB。');
-  const data = fs.readFileSync(selected);
-  if (data.length > MAX_BYTES) throw new RecoveryInputError('恢复密钥文件不能超过 64 KB。');
+  const data = readEnvelopeBytes(file, '恢复密钥文件');
   const parsed = parseRecoveryEnvelopeJson(data.toString('utf8'));
   if (!parsed.ok) throw new RecoveryInputError(parsed.message);
   return parsed.envelope;
@@ -29,12 +55,7 @@ export function readRecoveryFile(file: string): RecoveryKeyEnvelope {
 
 function snapshot(file: string): Buffer | null {
   try {
-    assertNoLinkChain('本机密钥文件', file);
-    const stat = fs.lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_BYTES) {
-      throw new RecoveryInputError('本机密钥文件异常，请保留原件并检查密钥目录。');
-    }
-    return fs.readFileSync(file);
+    return readEnvelopeBytes(file, '本机密钥文件');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;

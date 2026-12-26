@@ -26,6 +26,33 @@ after(() => {
   cleanupTempRoots();
 });
 
+test('系统漫游目录不可用时，可写安装目录和显式配置目录不依赖系统回退路径', () => {
+  const root = makeTempRoot('拾念 无漫游目录');
+  const exePath = path.join(root, 'shinian.exe');
+  const profile = path.join(root, '独立配置');
+  let reads = 0;
+  function unavailable(): string {
+    reads++;
+    throw new Error('没有系统漫游目录');
+  }
+  for (const explicitUserDataDir of [profile, null]) {
+    const resolved = resolveDesktopRuntimePaths({
+      isPackaged: true, exePath, explicitUserDataDir,
+      get fallbackUserDataDir() { return unavailable(); },
+    });
+    assert.equal(resolved.userDataDir, explicitUserDataDir ?? path.join(root, 'app-data'));
+    assert.equal(resolved.mode, explicitUserDataDir ? 'explicit-user-data' : 'portable-install-dir');
+  }
+  assert.equal(reads, 0);
+  for (const isPackaged of [true, false]) {
+    assert.throws(() => resolveDesktopRuntimePaths({
+      isPackaged, exePath, probeWritable: () => ({ ok: false }),
+      get fallbackUserDataDir() { return unavailable(); },
+    }), /没有系统漫游目录/);
+  }
+  assert.equal(reads, 2);
+});
+
 test('可写性探针拒绝目录联接，且不会在联接指向的位置建立子目录', () => {
   const base = makeTempRoot('拾念联接测试');
   const outside = makeTempRoot('拾念联接外部');

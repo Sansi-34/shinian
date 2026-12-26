@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
@@ -146,6 +147,28 @@ test('导入期间工作空间或本机密钥发生变化、系统无法读回�
   assert.deepEqual(fs.readdirSync(keyStoreDir), [path.basename(live)]);
 });
 
+test('打开恢复文件时被替换或变大必须停止，不能按新文件的长度继续读取', async (t) => {
+  const { file } = await fixture();
+  const open = fs.openSync;
+  const saved = file + '.saved';
+  const initial = fs.readFileSync(file);
+  let growth = false;
+  t.mock.method(fs, 'openSync', (name: fs.PathLike, flags: string | number, mode?: fs.Mode | null) => {
+    if (name === file && (flags === 'r' || typeof flags === 'number')) {
+      if (growth) fs.appendFileSync(file, Buffer.alloc(65537));
+      else {
+        fs.renameSync(file, saved);
+        fs.writeFileSync(file, initial);
+      }
+    }
+    return open(name, flags, mode);
+  });
+  assert.throws(() => readRecoveryFile(file), /文件已变化/);
+  growth = true;
+  assert.throws(() => readRecoveryFile(file), /64 KB/);
+  assert.deepEqual(fs.readFileSync(saved), initial);
+});
+
 test('恢复文件不能穿越目录联接，拒绝在工作空间内部托管密钥', async () => {
   const { request, home, file, vaultPath } = await fixture();
   const alias = path.join(makeTempRoot(), 'link');
@@ -156,6 +179,54 @@ test('恢复文件不能穿越目录联接，拒绝在工作空间内部托管�
   const unsafe = path.join(vaultPath, 'keys');
   await assert.rejects(recoverStartupKey({ ...request, keyStoreDir: unsafe }), { code: 'vault_path_unsafe' });
   assert.equal(fs.existsSync(unsafe), false);
+});
+
+test('标题栏关闭恢复口令窗口是取消，渲染帧先释放也不应报告导入错误或写入密钥', async (t) => {
+  const { file, vaultPath, keyStoreDir, live } = await fixture();
+  let mode: 'loading' | 'input' | 'failure' = 'loading';
+  const notices: string[] = [];
+  const channel = {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    webRequest: { onBeforeRequest() {} },
+  };
+  class Prompt extends EventEmitter {
+    disposed = false;
+    pending = Promise.withResolvers<string>();
+    webContents = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {},
+      executeJavaScriptInIsolatedWorld: () => this.pending.promise,
+    });
+    setMenu() {}
+    isDestroyed() { return this.disposed; }
+    destroy() { this.disposed = true; this.emit('closed'); }
+    async loadURL() {
+      if (mode === 'loading') {
+        this.emit('close');
+        throw new Error('frame disposed before load');
+      }
+    }
+    show() {
+      queueMicrotask(() => {
+        if (mode === 'input') this.emit('close');
+        this.pending.reject(new Error('frame disposed before closed'));
+      });
+    }
+  }
+  t.mock.module('electron', { namedExports: {
+    BrowserWindow: Prompt,
+    session: { fromPartition: () => channel },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+      showMessageBox: async ({ message }: { message: string }) => { notices.push(message); },
+    },
+  } });
+  const { offerStartupRecovery, hasRecoveryPrompt } = await import('../../desktop/window/recoveryPrompt.js');
+  for (mode of ['loading', 'input', 'failure'] as const) {
+    assert.equal(await offerStartupRecovery(vaultPath, keyStoreDir, () => true), false);
+    assert.equal(hasRecoveryPrompt(), false);
+    assert.equal(fs.existsSync(live), false);
+    assert.deepEqual(notices, mode === 'failure' ? ['未能导入恢复密钥'] : []);
+  }
 });
 
 test('禁止的继承环境变量必须先于路径、配置和工作空间初始化被拒绝', () => {

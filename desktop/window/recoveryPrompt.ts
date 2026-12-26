@@ -54,6 +54,7 @@ async function promptForPassphrase(): Promise<string | null> {
     },
   });
   activePrompt = win;
+  let closing = false;
   try {
     win.setMenu(null);
     const wc = win.webContents;
@@ -61,15 +62,20 @@ async function promptForPassphrase(): Promise<string | null> {
     wc.on('will-navigate', event => event.preventDefault());
     wc.on('will-redirect', event => event.preventDefault());
     const cancelled = new Promise<null>(resolve => {
+      // Windows 可在 closed 之前释放页面。此时等待输入的调用会先收到拒绝。
+      win.once('close', () => { closing = true; resolve(null); });
       win.once('closed', () => resolve(null));
       wc.once('render-process-gone', () => resolve(null));
     });
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(PAGE));
-    if (win.isDestroyed()) return null;
+    if (closing || win.isDestroyed()) return null;
     const response = wc.executeJavaScriptInIsolatedWorld(1001, [{ code: LISTEN }]);
     win.show();
     const value: unknown = await Promise.race([response, cancelled]);
-    return typeof value === 'string' && value.length > 0 && value.length <= 256 ? value : null;
+    return !closing && typeof value === 'string' && value.length > 0 && value.length <= 256 ? value : null;
+  } catch (error) {
+    if (closing) return null;
+    throw error;
   } finally {
     if (!win.isDestroyed()) win.destroy();
     // Electron 会为这个临时窗口单独发出 window-all-closed。

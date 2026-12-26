@@ -171,7 +171,8 @@ internal static partial class InstallGuard
         {
             string file = Path.Combine(folder, name);
             if (!Exists(file) || new FileInfo(file).Length > 1024L * (changes.Count + 1)) continue;
-            byte[] bytes = File.ReadAllBytes(file);
+            byte[] bytes = null;
+            RetryTransientIo(() => { bytes = File.ReadAllBytes(file); });
             if (IsOurIndex(bytes, changes))
                 using (var stream = new MemoryStream(bytes)) RemoveKnownFile(file, Digest(stream));
         }

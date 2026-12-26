@@ -3714,7 +3714,7 @@ function initRuntimePathsBeforeSingleInstanceLock(): DesktopRuntimePaths {
   const resolved = resolveDesktopRuntimePaths({
     isPackaged: app.isPackaged,
     exePath: app.getPath('exe'),
-    fallbackUserDataDir: app.getPath('userData'),
+    get fallbackUserDataDir() { return app.getPath('userData'); },
     portableExecutableDir: process.env['PORTABLE_EXECUTABLE_DIR'] ?? null,
     explicitUserDataDir: extractUserDataDirArg(process.argv),
     explicitInstallRoot: process.env['SHINIAN_INSTALL_ROOT'] ?? null,
@@ -3880,14 +3880,14 @@ function main(): void {
   // 在目录探测、日志、单实例锁和密钥初始化之前拒绝继承的数据库或密钥配置。
   try {
     assertNoInheritedProductionEnv();
+    // 先确定一体式配置目录再请求单实例锁，系统漫游路径仅在确需回退时读取。
+    initRuntimePathsBeforeSingleInstanceLock();
   } catch (error) {
-    dialog.showErrorBox('拾念 SHINIAN 无法启动', error instanceof Error ? error.message : '请在干净环境中启动。');
+    dialog.showErrorBox('拾念 SHINIAN 无法启动', error instanceof Error && error.message.startsWith('inherited_env_rejected') ?
+      error.message : '无法访问启动所需的配置目录。请检查当前账户的应用数据目录和安装目录的写入权限。');
     app.exit(1);
     return;
   }
-  // 必须在 requestSingleInstanceLock() 之前设定一体式 userData 目录，
-  // 保证单实例锁、配置、密钥信封与日志都落在同一安装文件夹内。
-  initRuntimePathsBeforeSingleInstanceLock();
 
   // DESKTOP-BOOT-003D FIX-01：单实例准入同样是纯判定（lifecycleGate），单测覆盖同一份实现。
   if (decideSingleInstanceAdmission({ gotInstanceLock: app.requestSingleInstanceLock() }) === 'quit-secondary-instance') {
