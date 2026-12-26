@@ -803,29 +803,21 @@ export function inflightTurn(conversationId: string): { messageId: string; start
   return turn ? { messageId: turn.messageId, startedAt: turn.startedAt } : null;
 }
 
-/**
- * 用户主动中断或删除会话：只有真的在跑的那一轮能被中断。
- * 返回被中断的消息 id，后台 catch 分支会把已保存的部分内容保留下来并落成 interrupted。
- */
+/** 用户主动中断或删除会话：仅真在跑的那一轮返回 cancelled=true；若库中残留僵死 pending/streaming 则顺手收敛为 interrupted。 */
 export function cancelTurn(conversationId: string): { cancelled: boolean; messageId: string | null } {
   const turn = inflight.get(conversationId);
-  if (!turn) return { cancelled: false, messageId: null };
-  turn.controller.abort();
-  return { cancelled: true, messageId: turn.messageId };
+  if (turn) { turn.controller.abort(); return { cancelled: true, messageId: turn.messageId }; }
+  try {
+    sqlite.prepare(`UPDATE conversation_messages SET status = 'interrupted', degraded = COALESCE(degraded, 'interrupted'), error_code = COALESCE(error_code, 'cancelled'), updated_at = ? WHERE conversation_id = ? AND role = 'assistant' AND status IN ('pending', 'streaming')`).run(Date.now(), conversationId);
+  } catch { /* ignore */ }
+  return { cancelled: false, messageId: null };
 }
 
-/** 停机前安全中止全部在途生成任务，并将已保存内容立即标记为 interrupted。 */
 export function cancelAllTurns(): number {
   let count = 0;
   for (const [conversationId, turn] of [...inflight.entries()]) {
-    count += 1;
-    turn.controller.abort();
-    patchAssistantMessageIfExists(turn.messageId, {
-      status: 'interrupted',
-      ...(turn.partialContent ? { content: turn.partialContent } : {}),
-      degraded: 'interrupted',
-      errorCode: 'interrupted_by_shutdown',
-    });
+    count += 1; turn.controller.abort();
+    patchAssistantMessageIfExists(turn.messageId, { status: 'interrupted', ...(turn.partialContent ? { content: turn.partialContent } : {}), degraded: 'interrupted', errorCode: 'interrupted_by_shutdown' });
     releaseTurn(conversationId, turn.messageId);
   }
   return count;

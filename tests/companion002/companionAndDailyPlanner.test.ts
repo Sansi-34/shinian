@@ -505,3 +505,368 @@ test('C11 Markdown 规划零编造兜底解析（规划草案 + 今日时段规�
   assert.equal(dailyFromMd.items[0]?.priority, 'P0');
   assert.equal(dailyFromMd.items[1]?.bucket, 'afternoon');
 });
+
+test('C12 今日规划增强解析（多围栏/注释/裸换行/分桶对象/截断抢救/GFM 表格 + 废话仍 fail-closed）', () => {
+  const meta = {
+    dateKey: '2026-12-24',
+    weekday: '周四',
+    timezone: 'Asia/Shanghai',
+    modelId: 'cn:deepseek-v4.1-flash',
+    durationMs: 650,
+  };
+
+  // 1) 前面出现非 JSON 代码块 + 杂文含花括号 + JSON 含注释与网址 + 字符串内裸换行
+  const noisy = [
+    '<think>先看下用户提到的 {vmhgfs-fuse} 配置</think>',
+    '参考命令（非规划）：',
+    '```bash',
+    'echo "{hello}"',
+    '```',
+    '根据 {today} 安排，规划如下：',
+    '```json',
+    '{',
+    '  // 核心判断（注意保留 URL 中的双斜杠）',
+    '  "summary": "先打通 SSH 与挂载配置，\n再整理三份笔记并参考 https://example.com/docs",',
+    '  "plan": {',
+    '    "morning": [{"title": "打通 VMware 共享目录与 SSH", "priority": "P0", "estimatedMinutes": 30}],',
+    '    "afternoon": [{"title": "创建三份核心笔记模板", "priority": "P1", "estimatedMinutes": 45}]',
+    '  }',
+    '}',
+    '```',
+  ].join('\n');
+  const parsedNoisy = dailyMod.parseDailyPlanOutput(noisy, meta);
+  assert.equal(parsedNoisy.items.length, 2);
+  assert.match(parsedNoisy.summary, /https:\/\/example\.com\/docs/);
+  assert.equal(parsedNoisy.items[0]?.bucket, 'morning');
+  assert.equal(parsedNoisy.items[0]?.priority, 'P0');
+  assert.equal(parsedNoisy.items[1]?.bucket, 'afternoon');
+
+  // 2) 被 maxOutputTokens 截断的半截 JSON：无损抢救已完整闭合的条目，绝不编造残缺条目
+  const truncated = [
+    '```json',
+    '{',
+    '  "summary": "聚焦两个核心动作。",',
+    '  "requirements": [{"title": "环境联通", "detail": "完成挂载", "priority": "P0"}],',
+    '  "items": [',
+    '    {"title": "配置 fstab 自动挂载", "bucket": "afternoon", "priority": "P0", "estimatedMinutes": 20, "why": "基础依赖", "suggestedStartTime": "14:00", "suggestedEndTime": "14:20"},',
+    '    {"title": "建立三份本地笔记", "bucket": "evening", "priority": "P1", "estimatedMinutes": 30, "why": "晚间收尾"},',
+    '    {"title": "写到一半被截断的任务',
+  ].join('\n');
+  const parsedTrunc = dailyMod.parseDailyPlanOutput(truncated, meta);
+  assert.equal(parsedTrunc.summary, '聚焦两个核心动作。');
+  assert.equal(parsedTrunc.requirements.length, 1);
+  assert.equal(parsedTrunc.items.length, 2);
+  assert.equal(parsedTrunc.items[0]?.suggestedStartTime, '14:00');
+  assert.equal(parsedTrunc.items[1]?.bucket, 'evening');
+
+  // 3) GFM Markdown 表格输出兜底
+  const mdTable = [
+    '| 时段 | 优先级 | 事项 | 耗时 | 说明 |',
+    '| --- | --- | --- | --- | --- |',
+    '| 下午推进 | P0 | 打通虚拟机 SSH 与共享目录 | 30分钟 | 先通环境再干活 |',
+    '| 晚上收尾 | P1 | 新建三个主题笔记并整理目录 | 45分钟 | 收口沉淀 |',
+  ].join('\n');
+  const parsedTable = dailyMod.parseDailyPlanOutput(mdTable, meta);
+  assert.equal(parsedTable.items.length, 2);
+  assert.equal(parsedTable.items[0]?.bucket, 'afternoon');
+  assert.equal(parsedTable.items[0]?.priority, 'P0');
+  assert.equal(parsedTable.items[0]?.estimatedMinutes, 30);
+  assert.equal(parsedTable.items[1]?.bucket, 'evening');
+  assert.equal(parsedTable.items[1]?.estimatedMinutes, 45);
+
+  // 4) 纯废话无任何真实行动项仍严格 fail-closed
+  assert.throws(
+    () => dailyMod.parseDailyPlanOutput('好的，我理解你的想法了，随时可以开始聊。', meta),
+    (err: unknown) => (err as { error?: string })?.error === 'daily_plan_invalid_json',
+  );
+});
+
+test('C13 会话僵死状态自愈与暗黑模式代码块防污染护栏', async () => {
+  const convSvc = await import('../../src/server/conversationService.ts');
+  const convStore = await import('../../src/client/v2/home/conversationStore.ts');
+
+  // 1) 服务端无在途任务但 SQLite 残留 streaming 消息时，cancelTurn 保持返回 cancelled=false 并自愈为 interrupted（保留已落库内容）
+  withDb(() => {
+    const conv = convSvc.createConversation({ title: '自愈回归测试会话' });
+    convSvc.appendUserMessage(conv.id, '帮我看看 SSH 配置');
+    const asst = convSvc.beginAssistantMessage({
+      conversationId: conv.id,
+      partnerMode: 'free',
+      intent: 'chat',
+      modelId: 'cn:deepseek-v4.1-flash',
+      promptVersion: 'companion/v2',
+      requestId: 'req-stale-c13',
+      policy: null,
+    });
+    convSvc.saveAssistantStreamProgress(asst.id, '建好那三个笔记文件就能开工了。');
+
+    const res = convSvc.cancelTurn(conv.id);
+    assert.equal(res.cancelled, false);
+    const healed = convSvc.getMessage(asst.id);
+    assert.equal(healed?.status, 'interrupted');
+    assert.equal(healed?.content, '建好那三个笔记文件就能开工了。');
+  });
+
+  // 2) 前端 mergePersistedMessagesToTurns 在 liveStatus.generating=false 时，绝不被残留 streaming 行或幽灵乐观轮次锁死 loading=true
+  const fakeConv = {
+    id: 'conv_c13',
+    title: '测试会话',
+    titleSource: 'auto' as const,
+    status: 'active' as const,
+    topicId: null,
+    partnerMode: 'auto' as const,
+    modelId: 'cn:deepseek-v4.1-flash',
+    messageCount: 2,
+    lastMessageAt: Date.now(),
+    archivedAt: null,
+    revision: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const merged = convStore.mergePersistedMessagesToTurns(
+    fakeConv,
+    [
+      {
+        id: 'm_u1', conversationId: 'conv_c13', seq: 1, role: 'user', content: '问题',
+        status: 'complete', intent: null, partnerMode: 'auto', policy: null, disclosure: null,
+        sentRefs: [], citedRefs: [], memoryDerived: false, allowMemory: true, sentItems: 0,
+        modelId: null, promptVersion: null, requestId: null, degraded: null, errorCode: null,
+        createdAt: 1, updatedAt: 1,
+      },
+      {
+        id: 'm_a1', conversationId: 'conv_c13', seq: 2, role: 'assistant', content: '已完成文本',
+        status: 'streaming', intent: 'chat', partnerMode: 'free', policy: null, disclosure: null,
+        sentRefs: [], citedRefs: [], memoryDerived: false, allowMemory: true, sentItems: 0,
+        modelId: 'cn:deepseek-v4.1-flash', promptVersion: 'companion/v2', requestId: null,
+        degraded: null, errorCode: null, createdAt: 2, updatedAt: 2,
+      },
+    ],
+    [
+      convStore.createBaseCompanionTurn({
+        id: 'ghost_optimistic',
+        conversationId: 'conv_c13',
+        userText: '幽灵占位',
+      }),
+    ],
+    {
+      conversationId: 'conv_c13',
+      generating: false,
+      activeMessageId: null,
+      userMessageId: null,
+      status: 'idle',
+      content: '已完成文本',
+      startedAt: null,
+      errorCode: null,
+      degraded: null,
+      lastMessage: null,
+      summary: null,
+    },
+    { keepOptimisticLoading: false },
+  );
+  assert.equal(merged.length, 1, '不应保留僵死的本地乐观 loading 占位');
+  assert.equal(merged[0]?.loading, false, '服务端已非生成态时不应继续卡在 loading=true');
+  assert.equal(merged[0]?.answer, '已完成文本');
+
+  // 3) 暗黑模式代码块防污染 CSS 护栏（使用 :where 保持 (0,0,1) 特异性并排除旧版研究页 .legacy-with-rail）
+  const gzTokens = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'gz-tokens.css'), 'utf8');
+  assert.match(
+    gzTokens,
+    /pre:where\(:not\(\.v2-root \*\):not\(\.v2-chrome \*\):not\(\.legacy-with-rail \*\)\)/,
+    '全局 pre 必须使用 :where 低特异性排除 V2 与旧版暗色研究页，避免压扁 .source-excerpt',
+  );
+  assert.match(gzTokens, /pre code\s*\{[\s\S]*background:\s*transparent;/, 'pre code 必须清除行内 code 背景块');
+  const legacyCss = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'styles.css'), 'utf8');
+  assert.match(legacyCss, /\.source-excerpt\s*\{[^}]*color:\s*var\(--text-primary\);/, '.source-excerpt 必须显式声明文字色');
+
+  const richCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'ui', 'RichReplyText.module.css'),
+    'utf8',
+  );
+  assert.match(richCss, /\.codePre\s*\{[\s\S]*background:\s*transparent;/, '.codePre 必须显式透明承接 .codeBlock 背景');
+  assert.match(richCss, /\.codePre code\s*\{[\s\S]*background:\s*transparent;/, '.codePre code 必须显式清除内层背景块');
+
+  // 4) MCP 设置卡片与速记浮窗防布局回归护栏
+  const mcpSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'companion', 'ToolsMcpSettingsSection.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(mcpSrc, /className="section info-section"/, 'MCP 设置卡片不得复用无左右内边距的 legacy info-section');
+
+  const quickCaptureSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.tsx'),
+    'utf8',
+  );
+  assert.match(quickCaptureSrc, /className=\{`v2-root \$\{styles\.shell\}`\}/, '速记浮窗根节点必须携带 v2-root 避免被旧版粗白 focus 框污染');
+  const quickCaptureCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.module.css'),
+    'utf8',
+  );
+  assert.match(quickCaptureCss, /\.shell\s*\{[\s\S]*position:\s*fixed;/, '速记浮窗外层必须 fixed 满屏确保底栏不溢出');
+});
+
+test('C14 严审回归：jsonLoose 线性扫描/防篡改字符串/不误抽 requirements，Markdown 兜底防拒答误造与优先级防误判', async () => {
+  const jsonLoose = await import('../../src/core/jsonLoose.ts');
+  const dailyMod = await import('../../src/server/dailyPlannerService.ts');
+  const meta = { dateKey: '2026-12-26', weekday: '周六', timezone: 'Asia/Shanghai', modelId: 'test', durationMs: 80 };
+
+  // 1) 带礼貌前导语的截断 JSON：绝不把 requirements 数组冒充为 items，而是完整抢救真实 items 与 summary
+  const prefixedTruncated = [
+    '好的，以下是今日规划：',
+    '{"summary":"聚焦核心工作","requirements":[{"title":"环境联通","detail":"完成挂载","priority":"P0"}],'
+      + '"items":[{"title":"打通环境","bucket":"afternoon","priority":"P0","estimatedMinutes":30},{"title":"被截断',
+  ].join('\n');
+  assert.equal(jsonLoose.parseJsonLoose(prefixedTruncated), null, '未闭合顶层容器不得向内误抽子数组 requirements');
+  const recovered = dailyMod.parseDailyPlanOutput(prefixedTruncated, meta);
+  assert.equal(recovered.summary, '聚焦核心工作');
+  assert.equal(recovered.requirements.length, 1);
+  assert.equal(recovered.items.length, 1);
+  assert.equal(recovered.items[0]?.title, '打通环境');
+
+  // 2) 连续 40,000 个未闭合 `{` 保持 O(N) 线性完成，绝不阻塞事件循环
+  const t0 = Date.now();
+  assert.equal(jsonLoose.parseJsonLoose('{'.repeat(40_000)), null);
+  assert.ok(Date.now() - t0 < 500, 'scanBalancedJsonSlices 必须保持线性时间复杂度');
+
+  // 3) 注释含引号/右括号且字符串值内含真实尾逗号（"arr = [1, ]"），清理后绝不篡改字符串内容
+  const commentedWithCommaInStr = [
+    '{',
+    '  // 注意不要漏掉 } 或 " 引号',
+    '  "code": "arr = [1, ]",',
+    '  "items": [{ "title": "保持原样", "bucket": "morning", },],',
+    '}',
+  ].join('\n');
+  const parsedCommented = jsonLoose.parseJsonLoose(commentedWithCommaInStr) as { code: string; items: Array<{ title: string }> };
+  assert.equal(parsedCommented.code, 'arr = [1, ]', 'sanitizeJsonCandidate 绝不得篡改字符串字面量内的逗号');
+  assert.equal(parsedCommented.items[0]?.title, '保持原样');
+
+  // 4) 引用块拒答、无匹配表头的任意表格、显式空 items:[] 均不误构造成虚假排期
+  assert.throws(
+    () => dailyMod.parseDailyPlanOutput('> 提示：请先告诉我今天具体要做哪些事项', meta),
+    (err: unknown) => (err as { error?: string })?.error === 'daily_plan_invalid_json',
+  );
+  assert.throws(
+    () => dailyMod.parseDailyPlanOutput('| 指标 | 数值 | 备注 |\n| --- | --- | --- |\n| CPU | 12% | 正常 |', meta),
+    (err: unknown) => (err as { error?: string })?.error === 'daily_plan_invalid_json',
+  );
+  assert.throws(
+    () => dailyMod.parseDailyPlanOutput('{"summary":"信息不足","items":[]}\n- 请补充今天具体目标', meta),
+    (err: unknown) => (err as { error?: string })?.error === 'daily_plan_empty_items',
+  );
+
+  // 5) 字符串任务含「高」「低」「缓」普通词时保持 P1 不误判为 P0/P2
+  const normalWords = dailyMod.parseDailyPlanOutput(
+    JSON.stringify({ summary: '常规优化', items: ['优化高并发接口', '清理缓存目录', '低耦合重构'] }),
+    meta,
+  );
+  assert.deepEqual(normalWords.items.map((i) => i.priority), ['P1', 'P1', 'P1']);
+});
+
+test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨分片 CRLF SSE + QuickCapture IME/同步锁护栏', async () => {
+  const { consumeSseEventStream } = await import('../../src/client/api/transport/index.ts');
+  const apiMod = (await import('../../src/client/api.ts')).default;
+  const convStore = await import('../../src/client/v2/home/conversationStore.ts');
+
+  // 1) consumeSseEventStream 跨 chunk 拆分 \r 与 \n 仍正确派发事件
+  const enc = new TextEncoder();
+  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(enc.encode('event: delta\r'));
+      ctrl.enqueue(enc.encode('\ndata: {"text":"你好"}\r'));
+      ctrl.enqueue(enc.encode('\n\r'));
+      ctrl.enqueue(enc.encode('\nevent: done\r\ndata: {"ok":true}\r\n\r\n'));
+      ctrl.close();
+    },
+  });
+  await consumeSseEventStream(stream, (event, data) => events.push({ event, data }));
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.event, 'delta');
+  assert.equal(events[0]?.data.text, '你好');
+  assert.equal(events[1]?.event, 'done');
+
+  // 2) cancelPersistedTurn 同步中止前端 SSE AbortSignal 并立即复位 generating=false，切会话不串台
+  const vault = `vault-c15-${Date.now()}`;
+  const makeConv = (id: string) => ({
+    id, title: id, titleSource: 'auto' as const, status: 'active' as const, topicId: null,
+    partnerMode: 'auto' as const, modelId: 'test', messageCount: 0, lastMessageAt: Date.now(),
+    archivedAt: null, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  const origSetActive = apiMod.setActiveConversation;
+  const origGetConv = apiMod.getConversation;
+  const origStreamMsg = apiMod.streamConversationMessage;
+  const origCancel = apiMod.cancelConversationTurn;
+  const origList = apiMod.listConversations;
+  let capturedSignal: AbortSignal | undefined;
+  let resolveCancelReq!: () => void;
+  let pushLateDelta: ((text: string) => void) | null = null;
+  try {
+    apiMod.setActiveConversation = async () => ({ activeConversationId: 'conv-a' });
+    apiMod.listConversations = async () => ({ conversations: [makeConv('conv-a'), makeConv('conv-b')] });
+    apiMod.getConversation = async (id: string) => ({
+      conversation: makeConv(id),
+      messages: { items: [], nextBeforeSeq: null },
+      summary: null,
+      status: {
+        conversationId: id,
+        generating: id === 'conv-a', // 模拟服务端尚未落完库仍报 generating=true
+        activeMessageId: null, userMessageId: null, status: id === 'conv-a' ? 'streaming' : 'idle',
+        content: '', startedAt: null, errorCode: null, degraded: null, lastMessage: null, summary: null,
+      },
+    });
+    apiMod.streamConversationMessage = async (_id, _input, handlers, signal) => {
+      capturedSignal = signal;
+      pushLateDelta = handlers.onDelta ?? null;
+      await new Promise<void>((resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        void resolve;
+      });
+    };
+    apiMod.cancelConversationTurn = async () => {
+      await new Promise<void>((r) => { resolveCancelReq = r; });
+      return { cancelled: true, messageId: 'm1' };
+    };
+
+    await convStore.selectVaultConversation(vault, 'conv-a');
+    const sendPromise = convStore.sendPersistedTurn(vault, {
+      turnId: 'turn-c15',
+      input: { input: '测试停止' },
+      topicId: null, topicTitle: null, modelId: 'test',
+      longTermMemoryEnabled: false, allowLongTermMemory: false, allowHistoryRetrieval: false,
+      selectedResourceCount: 0,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, true);
+    assert.equal(capturedSignal?.aborted, false);
+
+    // 点击停止：在 /cancel 尚未返回前就已同步中止 SSE 并复位 generating=false
+    const cancelPromise = convStore.cancelPersistedTurn(vault, 'conv-a');
+    assert.equal(capturedSignal?.aborted, true, '停止按钮必须立即中止前端 SSE AbortController');
+    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, false, '停止按钮必须同步乐观复位 generating=false');
+    // 迟到的 delta 帧绝不可把已停止轮次重新写回 loading=true
+    pushLateDelta?.('迟到的残片');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(convStore.getVaultConversationSnapshot(vault).turns.some((t) => t.loading), false);
+
+    resolveCancelReq();
+    await Promise.allSettled([cancelPromise, sendPromise]);
+    // 即使后端对账仍短暂报 generating=true，已取消会话绝不被反向拉回生成态
+    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, false);
+  } finally {
+    apiMod.setActiveConversation = origSetActive;
+    apiMod.getConversation = origGetConv;
+    apiMod.streamConversationMessage = origStreamMsg;
+    apiMod.cancelConversationTurn = origCancel;
+    apiMod.listConversations = origList;
+  }
+
+  // 3) QuickCapturePage 中文 IME、同步锁与定时关窗清理 + HomeV2Page 前置取消护栏
+  const qcSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.tsx'), 'utf8');
+  assert.match(qcSrc, /e\.isComposing \|\| e\.keyCode === 229/);
+  assert.match(qcSrc, /e\.nativeEvent\.isComposing \|\| e\.keyCode === 229/);
+  assert.match(qcSrc, /savingRef\.current = true/);
+  assert.match(qcSrc, /closeTimerRef\.current/);
+
+  const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'HomeV2Page.tsx'), 'utf8');
+  assert.match(homeSrc, /preStreamAbortRef\.current\?\.abort\(\)/);
+  assert.match(homeSrc, /preStreamSignal:\s*preStreamController\.signal/);
+});

@@ -24,7 +24,8 @@
 export const API_BASE = '/api';
 
 /** 线上体验版（Qoder Site）不接后端，请求改为读写访问者浏览器里的 localStorage。 */
-const STANDALONE_MODE = import.meta.env.VITE_SHINIAN_STANDALONE === '1';
+const STANDALONE_MODE =
+  typeof import.meta.env !== 'undefined' && import.meta.env.VITE_SHINIAN_STANDALONE === '1';
 
 export type ApiTransportMode = 'standalone' | 'same-origin';
 
@@ -192,4 +193,58 @@ export async function downloadFile(
   const blob = await res.blob();
   triggerBlobDownload(blob, filename);
   return { filename };
+}
+
+/**
+ * 统一消费 text/event-stream（SSE）响应流：
+ * 兼容 CRLF 分隔符、流尾 decoder flush 与无尾空行的最后一条事件，防止漏收 done/error。
+ */
+export async function consumeSseEventStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const dispatch = (rawChunk: string) => {
+    const chunk = rawChunk.trim();
+    if (!chunk) return;
+    const eventLine = /^event:\s*(.+)$/m.exec(chunk);
+    const dataLine = /^data:\s*(.+)$/m.exec(chunk);
+    if (!eventLine || !dataLine) return;
+    try {
+      const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
+      onEvent(eventLine[1]!.trim(), data);
+    } catch {
+      /* 忽略单条非 JSON SSE 片段 */
+    }
+  };
+  const drainEvents = () => {
+    let index = buffer.indexOf('\n\n');
+    while (index >= 0) {
+      dispatch(buffer.slice(0, index));
+      buffer = buffer.slice(index + 2);
+      index = buffer.indexOf('\n\n');
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+        drainEvents();
+        if (buffer.trim()) dispatch(buffer);
+        break;
+      }
+      // 先拼接再规范化 CRLF，避免 \r\n 跨 chunk 边界时遗漏换行转换
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+      drainEvents();
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
 }

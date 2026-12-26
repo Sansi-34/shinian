@@ -638,6 +638,7 @@ export default function HomeV2Page() {
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const assistAbortRef = useRef<AbortController | null>(null);
+  const preStreamAbortRef = useRef<AbortController | null>(null);
   const chatSessionRef = useRef(0);
   const userTouchedModeRef = useRef(Boolean(initialUrlMode || initialUrlTopicId));
   const defaultModeAppliedRef = useRef(false);
@@ -1041,10 +1042,10 @@ export default function HomeV2Page() {
     const el = threadContainerRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist <= 96) {
+    if (dist <= 120) {
       stickToBottomRef.current = true;
       if (showScrollBottomBtn) setShowScrollBottomBtn(false);
-    } else if (dist > 140) {
+    } else if (dist > 240) {
       stickToBottomRef.current = false;
       if (!showScrollBottomBtn) setShowScrollBottomBtn(true);
     }
@@ -1128,8 +1129,12 @@ export default function HomeV2Page() {
   }, [pendingAskIds, loadSidebar]);
 
   function stopAssistGeneration() {
-    // 持久化会话生成必须显式通知服务端 /cancel，以保留已流式落库的部分回答并标为 interrupted
-    if (convSnap.generating && convSnap.activeConversationId) {
+    // 先递增会话令牌并中止前置路由/建会话请求，防止停止后仍继续发往外部大模型
+    chatSessionRef.current += 1;
+    preStreamAbortRef.current?.abort();
+    preStreamAbortRef.current = null;
+    // 持久化会话生成必须显式通知服务端 /cancel，同时立即中止前端 SSE 复位按钮
+    if (convSnap.generating) {
       void cancelPersistedTurn(vaultId, convSnap.activeConversationId);
     }
     assistAbortRef.current?.abort();
@@ -1138,9 +1143,16 @@ export default function HomeV2Page() {
     setTurns((prev) =>
       prev.map((t) => {
         if (t.kind === 'companion' && t.draftLoading) {
+          // 仅中止草案生成，不误将已完成的主回答标成 cancelled
           return {
             ...t,
             draftLoading: false,
+          };
+        }
+        if (t.kind === 'companion' && t.loading && !t.userMessageId && !t.assistantMessageId) {
+          return {
+            ...t,
+            loading: false,
             cancelled: true,
           };
         }
@@ -1662,7 +1674,10 @@ export default function HomeV2Page() {
     skipAmbiguity = false
   ) {
     const sessionToken = chatSessionRef.current;
-    // CONVERSATION-001：持久化会话生成完全脱离页面组件生命周期，不绑定 assistAbortRef（避免切页卸载杀掉生成）
+    // CONVERSATION-001：持久化会话生成脱离页面组件卸载，仅在用户主动点击「停止」时由 preStreamAbortRef 中止前置步骤
+    const preStreamController = new AbortController();
+    preStreamAbortRef.current?.abort();
+    preStreamAbortRef.current = preStreamController;
     const allowLongTermMemory = effectiveUseMemory;
     const explicitResourceRefs = [
       ...new Set([
@@ -1680,13 +1695,16 @@ export default function HomeV2Page() {
       // 1) 调用服务端真实确定性意图路由（不调用模型，毫秒级获取真实能力阶段与歧义判断）
       let detectedIntent: string = explicitForTurn ?? 'chat';
       if (!skipAmbiguity) {
-        const routeRes = await api.aiRouteIntent({
-          input: promptText,
-          intent: explicitForTurn ?? undefined,
-          page: 'home',
-          topicId: topicIdForTurn ?? undefined,
-        });
-        if (sessionToken !== chatSessionRef.current) return;
+        const routeRes = await api.aiRouteIntent(
+          {
+            input: promptText,
+            intent: explicitForTurn ?? undefined,
+            page: 'home',
+            topicId: topicIdForTurn ?? undefined,
+          },
+          preStreamController.signal
+        );
+        if (preStreamController.signal.aborted || sessionToken !== chatSessionRef.current) return;
         detectedIntent = String(routeRes.intent || routeRes.mode || 'chat');
 
         // 歧义需先向用户确认，不擅自选择，也不调用模型
@@ -1818,7 +1836,7 @@ export default function HomeV2Page() {
         ];
       }
 
-      if (sessionToken !== chatSessionRef.current) return;
+      if (preStreamController.signal.aborted || sessionToken !== chatSessionRef.current) return;
 
       // 5) 调用持久化流式会话接口 POST /api/conversations/:id/messages/stream（脱离组件生命周期，SQLite 落库）
       // §07：严格遵守意图边界——只有用户显式选择讨论/规划/续聊（explicitForTurn 非空）时才传递对应意图；
@@ -1853,9 +1871,10 @@ export default function HomeV2Page() {
         withheldNotes,
         contextFailed,
         previewScene,
+        preStreamSignal: preStreamController.signal,
       });
 
-      const chatRes = persisted.response;
+      const chatRes = persisted?.response;
       if (!chatRes) return;
       if (chatRes.status === 'needs_confirmation' && chatRes.question) return;
 
@@ -1958,30 +1977,56 @@ export default function HomeV2Page() {
 
       // 8) 若后端策略允许主动提出规划草案（intent === 'plan'），紧接着调用真实 POST /api/ai/plan-drafts 生成可编辑草案
       if (shouldProposePlan) {
-        const draftRes = await api.generatePlanDraft({
-          prompt: promptText,
-          topicId: topicIdForTurn ?? undefined,
-          conversationId: persisted.conversation?.id ?? convSnap.activeConversationId ?? undefined,
-          refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 6) : undefined,
-          operationId: currentDraftOpId,
-          promptSource: 'user',
-        });
-        replaceVaultTurns(vaultId, (prev) =>
-          prev.map((t) =>
-            t.id === turnId
-              ? {
-                  ...t,
-                  draftLoading: false,
-                  planDraft: draftRes.draft,
-                  error: null,
-                  errorCode: null,
-                }
-              : t
-          )
-        );
-        void loadSidebar();
+        const draftController = new AbortController();
+        assistAbortRef.current = draftController;
+        try {
+          const draftRes = await api.generatePlanDraft(
+            {
+              prompt: promptText,
+              topicId: topicIdForTurn ?? undefined,
+              conversationId: persisted.conversation?.id ?? convSnap.activeConversationId ?? undefined,
+              refs: explicitResourceRefs.length > 0 ? explicitResourceRefs.slice(0, 6) : undefined,
+              operationId: currentDraftOpId,
+              promptSource: 'user',
+            },
+            draftController.signal
+          );
+          if (draftController.signal.aborted) return;
+          replaceVaultTurns(vaultId, (prev) =>
+            prev.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    draftLoading: false,
+                    planDraft: draftRes.draft,
+                    error: null,
+                    errorCode: null,
+                  }
+                : t
+            )
+          );
+          void loadSidebar();
+        } catch (draftErr) {
+          const aborted =
+            draftController.signal.aborted ||
+            (draftErr as { name?: string })?.name === 'AbortError';
+          if (aborted) {
+            replaceVaultTurns(vaultId, (prev) =>
+              prev.map((t) => (t.id === turnId ? { ...t, draftLoading: false } : t))
+            );
+            return;
+          }
+          throw draftErr;
+        } finally {
+          if (assistAbortRef.current === draftController) {
+            assistAbortRef.current = null;
+          }
+        }
       }
     } catch (e) {
+      if (preStreamController.signal.aborted || (e as { name?: string })?.name === 'AbortError') {
+        return;
+      }
       if (e instanceof ApiError && e.status === 401) {
         setSessionExpired(true);
         replaceVaultTurns(vaultId, (prev) =>
@@ -2023,6 +2068,9 @@ export default function HomeV2Page() {
         )
       );
     } finally {
+      if (preStreamAbortRef.current === preStreamController) {
+        preStreamAbortRef.current = null;
+      }
       if (sessionToken === chatSessionRef.current) {
         setSubmitting(false);
       }
@@ -2112,6 +2160,14 @@ export default function HomeV2Page() {
       void loadSidebar();
     } catch (e) {
       if (sessionToken !== chatSessionRef.current) return;
+      const aborted =
+        controller.signal.aborted || (e as { name?: string })?.name === 'AbortError';
+      if (aborted) {
+        replaceVaultTurns(vaultId, (prev) =>
+          prev.map((t) => (t.id === turn.id ? { ...t, draftLoading: false } : t))
+        );
+        return;
+      }
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
       const msg =
         e instanceof ApiError

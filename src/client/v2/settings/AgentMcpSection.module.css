@@ -319,8 +319,9 @@
   margin: 0;
   padding: 12px 14px;
   border-radius: 10px;
-  background: var(--surface-subtle, rgba(15, 23, 42, 0.04));
-  border: 1px solid var(--border, rgba(15, 23, 42, 0.1));
+  background: var(--sunk, var(--surface-subtle, rgba(15, 23, 42, 0.04)));
+  color: var(--ink);
+  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.1)));
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.55;

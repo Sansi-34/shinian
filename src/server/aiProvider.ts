@@ -28,6 +28,15 @@ import {
 import { resolvePolicy } from './contextPolicy';
 import { effectiveMemoryAllowed, readLongTermMemoryState } from './workspaceSettings';
 import { getOfflineOnly, isLoopbackUrl } from '../core/runtimeState';
+import {
+  extractJsonObjectText,
+  parseJsonLoose,
+  sanitizeJsonCandidate,
+  stripThinkTags,
+  stripThinkTagsStreaming,
+} from '../core/jsonLoose';
+
+export { parseJsonLoose, sanitizeJsonCandidate, stripThinkTags, stripThinkTagsStreaming };
 
 export type { OutboundAttestation, OutboundGrant, OutboundLedger } from './outboundGuard';
 export { OutboundDenied } from './outboundGuard';
@@ -102,66 +111,11 @@ function invalidResponse(detail: string): AiError {
   return new AiError('invalid_response', '响应格式不支持。', detail);
 }
 
-/**
- * 剥离思考模型可能输出的 `<think>...</think>` 推理标签，保留用户可见正文。
- * 如果全文都在 `<think>` 内且剥离后为空，则回退原文去掉标签壳，避免白白丢掉回复。
- */
-export function stripThinkTags(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (!/<think\b/i.test(trimmed)) return trimmed;
-  const withoutClosed = trimmed.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
-  if (withoutClosed) {
-    // 尾部若存在未闭合的 <think> 推理尾巴，一并截除
-    const danglingIdx = withoutClosed.search(/<think\b/i);
-    if (danglingIdx > 0) return withoutClosed.slice(0, danglingIdx).trim();
-    if (danglingIdx === 0) {
-      return withoutClosed.replace(/^<think\b[^>]*>/i, '').trim();
-    }
-    return withoutClosed;
-  }
-  return trimmed.replace(/<\/?think\b[^>]*>/gi, '').trim();
-}
-
-/**
- * 流式输出期间安全隐藏 `<think>...</think>` 推理过程（含尚未闭合的思考块），
- * 只推送真正的正文增量给前端。
- */
-export function stripThinkTagsStreaming(raw: string): string {
-  if (!raw) return '';
-  let text = raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
-  const openIdx = text.search(/<think\b/i);
-  if (openIdx >= 0) {
-    text = text.slice(0, openIdx);
-  } else {
-    // 末尾正在吐出半截 `<think` 标签前缀时暂缓显示
-    const lastLt = text.lastIndexOf('<');
-    if (lastLt >= Math.max(0, text.length - 8)) {
-      const tail = text.slice(lastLt).toLowerCase();
-      if ('<think>'.startsWith(tail) || '<think '.startsWith(tail)) {
-        text = text.slice(0, lastLt);
-      }
-    }
-  }
-  return text.trimStart();
-}
-
-/** 剥掉 `<think>` 推理标签与 json 代码围栏（兼容未闭合围栏），提取最外层 JSON 对象文本。 */
+/** 剥掉 `<think>` 与代码围栏（兼容多围栏/未闭合围栏与外围杂文含 `{}`），提取最外层 JSON 对象文本。 */
 export function extractJsonText(raw: string): string {
-  let text = stripThinkTags(raw);
-  const closedFence = text.match(/\x60{3}(?:json)?\s*([\s\S]*?)\x60{3}/i);
-  if (closedFence && closedFence[1]) {
-    text = closedFence[1].trim();
-  } else {
-    // 兼容部分模型输出了开头 ```json 但末尾漏闭合围栏
-    text = text.replace(/^\s*\x60{3}(?:json)?\s*/i, '').replace(/\x60{3}\s*$/, '').trim();
-  }
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) {
-    throw invalidResponse('模型返回内容中找不到 JSON 对象。');
-  }
-  return text.slice(start, end + 1);
+  const extracted = extractJsonObjectText(raw);
+  if (extracted) return extracted;
+  throw invalidResponse('模型返回内容中找不到 JSON 对象。');
 }
 
 function semanticError(message: string): AiError {
@@ -295,6 +249,10 @@ export type ModelCallResult = {
   durationMs: number;
   /** 本次实际生效的出站账本（未声明授权时为 null）。 */
   outbound: OutboundLedger | null;
+  /** 模型结束原因（如 stop / length），用于判断是否被 maxOutputTokens 截断。 */
+  finishReason?: string;
+  /** 正文为空而回落到 reasoningText 时为 true，供结构化解析层判断是否需要格式纠偏重试。 */
+  usedReasoningFallback?: boolean;
 };
 
 /**
@@ -428,11 +386,23 @@ export async function callModel(
       typeof (result as { reasoningText?: unknown }).reasoningText === 'string'
         ? ((result as { reasoningText?: string }).reasoningText ?? '').trim()
         : '';
+    const usedReasoningFallback = !rawText && Boolean(fallbackReasoning);
     const text = rawText || fallbackReasoning;
     if (!text) {
       throw invalidResponse('模型返回了空文本（可能是思考过程耗尽输出长度或上游模型无响应）。');
     }
-    return { text, usage: mapUsage(result.usage), durationMs: Date.now() - startedAt, outbound: ledger };
+    const finishReason =
+      typeof (result as { finishReason?: unknown }).finishReason === 'string'
+        ? (result as { finishReason: string }).finishReason
+        : undefined;
+    return {
+      text,
+      usage: mapUsage(result.usage),
+      durationMs: Date.now() - startedAt,
+      outbound: ledger,
+      ...(finishReason ? { finishReason } : {}),
+      ...(usedReasoningFallback ? { usedReasoningFallback: true } : {}),
+    };
   } catch (error) {
     // 超时优先于取消判断：超时也通过 abort 触发，但必须归类为 timeout。
     if (timedOut) {
