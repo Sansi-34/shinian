@@ -3,7 +3,21 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { confirmStartupVault, planStartupVault, resolveStartupFailureAction } from '../../desktop/startupVault.js';
+import {
+  confirmStartupVault,
+  isKeyRecoveryErrorCode,
+  planStartupVault,
+  resolveStartupFailureAction,
+} from '../../desktop/startupVault.js';
+import {
+  computeFingerprint,
+  generateMasterKey,
+  loadVaultMasterKey,
+  setSafeStorage,
+  type SafeStorageLike,
+} from '../../desktop/keyStore.js';
+import { importRecoveryEnvelopeFileForVault } from '../../desktop/startupRecovery.js';
+import { createRecoveryEnvelope, generateRecoveryPassphrase } from '../../desktop/recoveryKey.js';
 import { defaultAppConfig } from '../../desktop/vaultTypes.js';
 import type { LoadAppConfigResult } from '../../desktop/vaultTypes.js';
 import { cleanupTempRoots, makeTempRoot, writeTextFile } from './helpers.js';
@@ -67,21 +81,51 @@ test('升级后安装器补建了空 data，不能静默替换原工作空间，
   assert.equal(await confirmStartupVault(plan, async () => 2, async () => null), plan.target);
 });
 
-test('复制或移动后同一工作空间有两份路径时，保留上次选择，切换副本须先确认', () => {
-  for (const moved of [false, true]) {
+test('搬家后先确认路径，双副本并存时区分安装目录复制与用户外部工作空间', () => {
+  // 1) 找不到原目录时，避免把外盘暂时断开当作整体搬家
+  {
     const { paths, root, loaded } = inputs();
     const active = path.join(root, '旧版', 'data');
-    const ref = moved ? { vaultId: randomUUID(), vaultPath: active } : workspace(active);
+    const ref = { vaultId: randomUUID(), vaultPath: active };
     loaded.config.activeVaultPath = active;
     loaded.config.vaults = [ref];
     workspace(paths.defaultVaultDir, ref.vaultId);
     const plan = planStartupVault(paths, loaded);
     assert.ok(plan.warning?.includes(active));
-    assert.equal(plan.target?.vaultPath, moved ? paths.defaultVaultDir : active);
+    assert.equal(plan.target?.vaultPath, paths.defaultVaultDir);
     workspace(paths.defaultVaultDir);
     const other = planStartupVault(paths, loaded);
-    if (moved) assert.ok(other.warning?.includes(active));
-    else assert.deepEqual(other, { target: { vaultPath: active, mode: 'open' }, warning: null });
+    assert.ok(other.warning?.includes(active));
+  }
+
+  // 2) 整个安装目录被复制到新位置且旧安装目录仍在磁盘（旧目录含 shinian.exe）：指向随行副本但先请用户确认
+  {
+    const { paths, root, loaded } = inputs();
+    const oldInstallDir = path.join(root, '旧版安装目录');
+    writeTextFile(path.join(oldInstallDir, 'shinian.exe'), 'old-exe');
+    const active = path.join(oldInstallDir, 'data');
+    const ref = workspace(active);
+    loaded.config.activeVaultPath = active;
+    loaded.config.vaults = [ref];
+    workspace(paths.defaultVaultDir, ref.vaultId);
+    const plan = planStartupVault(paths, loaded);
+    assert.equal(plan.target?.vaultPath, paths.defaultVaultDir);
+    assert.match(plan.warning ?? '', /原安装目录/);
+  }
+
+  // 3) 用户将默认 data/ 复制到外部目录并显式切换使用（保留了默认 data/ 副本）：
+  //    绝不得在 warning===null 下静默劫持回 defaultVaultDir，应保持指向外部目录并提醒存在同身份副本
+  {
+    const { paths, root, loaded } = inputs();
+    const externalVault = path.join(root, 'MyExternalVault');
+    const ref = workspace(externalVault);
+    loaded.config.activeVaultPath = externalVault;
+    loaded.config.vaults = [ref];
+    workspace(paths.defaultVaultDir, ref.vaultId);
+    const plan = planStartupVault(paths, loaded);
+    assert.equal(plan.target?.vaultPath, externalVault, '外部工作空间健康存在时绝不得静默切回默认 data/');
+    assert.equal(plan.target?.mode, 'open');
+    assert.match(plan.warning ?? '', /默认 data\//);
   }
 });
 
@@ -202,4 +246,103 @@ test('启动失败时支持直接重新选择工作空间，无需退出重启',
     choose: async () => null,
   });
   assert.deepEqual(cancelled, { kind: 'exit' });
+});
+
+test('缺密钥或 DPAPI 解密失败时打破启动死锁：提供导入恢复密钥入口并严格校验 vaultId 与指纹', async () => {
+  assert.equal(isKeyRecoveryErrorCode('vault_key_missing'), true);
+  assert.equal(isKeyRecoveryErrorCode('vault_key_corrupt'), true);
+  assert.equal(isKeyRecoveryErrorCode('vault_key_unavailable'), true);
+  assert.equal(isKeyRecoveryErrorCode('vault_fingerprint_mismatch'), true);
+  assert.equal(isKeyRecoveryErrorCode('vault_locked'), false);
+  assert.equal(isKeyRecoveryErrorCode(null), false);
+
+  const pickImport = await resolveStartupFailureAction({
+    canRetry: true,
+    canReselect: true,
+    canImportRecoveryKey: true,
+    ask: async (buttons, cancelId) => {
+      assert.deepEqual(buttons, ['导入恢复密钥', '重试', '重新选择工作空间', '退出']);
+      assert.equal(cancelId, 3);
+      return 0;
+    },
+    choose: async () => null,
+  });
+  assert.deepEqual(pickImport, { kind: 'import-recovery-key' });
+
+  // 端到端校验启动前恢复密钥导入：匹配时成功重封至本机 keyStoreDir，不匹配时 fail-closed 拒绝
+  const { root, paths } = inputs();
+  const vaultId = randomUUID();
+  const masterKey = generateMasterKey();
+  const expectedHex = masterKey.toString('hex');
+  const fingerprint = computeFingerprint(masterKey);
+  const passphrase = generateRecoveryPassphrase();
+  const envelope = await createRecoveryEnvelope(vaultId, masterKey, passphrase);
+  const envelopeFile = writeTextFile(path.join(root, 'recovery.json'), JSON.stringify(envelope));
+
+  // 目标工作空间 vault.json 与信封匹配
+  writeTextFile(path.join(paths.defaultVaultDir, '.shinian', 'vault.json'), JSON.stringify({
+    vaultId, formatVersion: 1, schemaVersion: 1, masterKeyFingerprint: fingerprint,
+    createdAt: '2026-02-01T08:00:00Z',
+  }));
+
+  // 另一个不同 vaultId 的工作空间必须拒绝导入
+  const otherVault = workspace(path.join(root, 'other-vault'));
+  await assert.rejects(
+    () => importRecoveryEnvelopeFileForVault({
+      filePath: envelopeFile,
+      passphrase,
+      vaultPath: otherVault.vaultPath,
+      keyStoreDir: paths.keyStoreDir,
+    }),
+    /vaultId 不匹配/,
+  );
+  assert.equal(fs.existsSync(paths.keyStoreDir), false, '拒绝导入时不得写入任何密钥文件');
+
+  // 指纹不一致的 vault.json 必须拒绝导入
+  const tamperedDir = path.join(root, 'tampered-fp');
+  writeTextFile(path.join(tamperedDir, '.shinian', 'vault.json'), JSON.stringify({
+    vaultId, formatVersion: 1, schemaVersion: 1, masterKeyFingerprint: 'mk1:' + 'f'.repeat(64),
+    createdAt: '2026-02-01T08:00:00Z',
+  }));
+  await assert.rejects(
+    () => importRecoveryEnvelopeFileForVault({
+      filePath: envelopeFile,
+      passphrase,
+      vaultPath: tamperedDir,
+      keyStoreDir: paths.keyStoreDir,
+    }),
+    /指纹与当前工作空间/,
+  );
+
+  const mockSafeStorage: SafeStorageLike = {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain) => Buffer.from(`MOCK_DPAPI:${plain}`, 'utf8'),
+    decryptString: (buf) => {
+      const s = buf.toString('utf8');
+      if (!s.startsWith('MOCK_DPAPI:')) throw new Error('corrupt');
+      return s.slice('MOCK_DPAPI:'.length);
+    },
+  };
+  setSafeStorage(mockSafeStorage);
+  try {
+    const imported = await importRecoveryEnvelopeFileForVault({
+      filePath: envelopeFile,
+      passphrase,
+      vaultPath: paths.defaultVaultDir,
+      keyStoreDir: paths.keyStoreDir,
+    });
+    assert.equal(imported.vaultId, vaultId);
+    assert.equal(imported.masterKeyFingerprint, fingerprint);
+    assert.equal(imported.backend, 'safeStorage');
+
+    const loadedKey = await loadVaultMasterKey(vaultId, paths.keyStoreDir);
+    try {
+      assert.equal(loadedKey.toString('hex'), expectedHex);
+    } finally {
+      loadedKey.fill(0);
+    }
+  } finally {
+    setSafeStorage(null);
+    masterKey.fill(0);
+  }
 });

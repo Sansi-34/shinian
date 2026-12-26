@@ -194,7 +194,7 @@ internal static partial class InstallGuard
             writer.Flush();
             stream.Flush(true);
         }
-        File.Move(temp, index);
+        RetryTransientIo(() => File.Move(temp, index));
     }
 
     static void RemoveEmpty(string path)
@@ -360,6 +360,7 @@ internal static partial class InstallGuard
     static void Rollback(List<Change> changes)
     {
         string conflict = null;
+        var untouched = new List<Change>();
         // Restore the executable last so it cannot start against mixed resources.
         foreach (Change c in changes.AsEnumerable().Reverse())
         {
@@ -375,22 +376,25 @@ internal static partial class InstallGuard
             }
             else
             {
-                // No backup means this original was not moved or is already restored.
-                // A later file may be locked or edited. Never overwrite it, and do
-                // not let that prevent earlier backups from returning to their places.
-                Require(Exists(c.File.Target), "原文件和备份均缺失，请保留目录。\r\n" + work);
-                try
-                {
-                    string actual = Hash(c.File.Target);
-                    Require(removing || actual != c.File.Hash || actual == c.Original || Exists(c.Staged),
-                        "原文件备份缺失，请保留目录。\r\n" + work);
-                    if (actual != c.Original) conflict = c.File.Target;
-                }
-                catch (Exception error)
-                {
-                    if (!IsTransientLock(error)) throw;
-                    conflict = c.File.Target;
-                }
+                untouched.Add(c);
+            }
+        }
+        // First restore all moved originals. Only now inspect later files which
+        // may have been edited or exclusively locked before we ever touched them.
+        foreach (Change c in untouched)
+        {
+            Require(Exists(c.File.Target), "原文件和备份均缺失，请保留目录。\r\n" + work);
+            try
+            {
+                string actual = Hash(c.File.Target);
+                Require(removing || actual != c.File.Hash || actual == c.Original || Exists(c.Staged),
+                    "原文件备份缺失，请保留目录。\r\n" + work);
+                if (actual != c.Original) conflict = c.File.Target;
+            }
+            catch (Exception error)
+            {
+                if (!IsTransientLock(error)) throw;
+                conflict = c.File.Target;
             }
         }
         if (!removing)
@@ -402,7 +406,7 @@ internal static partial class InstallGuard
         Set(Pending, null);
         RemoveEmptyInstallKey();
         RemoveEmpty(work);
-        Require(conflict == null, "已恢复移走的文件。以下文件已变化或被占用，已保留原位。请核对后重试。\r\n" + conflict);
+        Require(conflict == null, "已恢复移走的文件。以下文件已变化或存在文件占用，已保留原位。请核对后重试。\r\n" + conflict);
     }
 
     static void VerifyInstalled()
