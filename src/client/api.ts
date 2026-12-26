@@ -2758,10 +2758,12 @@ export const api = {
   /** 中断本轮：只有真在跑的那一轮能被中断；返回被中断的消息 id。 */
   async cancelConversationTurn(
     id: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operationId?: string
   ): Promise<{ cancelled: boolean; messageId: string | null }> {
+    const suffix = operationId ? '?operationId=' + encodeURIComponent(operationId) : '';
     return request<{ cancelled: boolean; messageId: string | null }>(
-      `/conversations/${encodeURIComponent(id)}/cancel`,
+      `/conversations/${encodeURIComponent(id)}/cancel${suffix}`,
       { method: 'POST', signal }
     );
   },

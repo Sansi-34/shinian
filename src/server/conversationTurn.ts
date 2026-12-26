@@ -11,7 +11,7 @@
  *  7. 正常完成后刷新长会话持久化摘要（保留全部原始消息不删任何一条）。
  */
 import { z } from 'zod';
-import { getSettingsRow } from './aiSettings';
+import { getConfiguredModelId } from './aiSettings';
 import { COMPANION_PROMPT_VERSION, respond, type CompanionResponse, type chatInput } from './companion';
 import type { ContextDisclosure } from './contextEngine';
 import {
@@ -202,7 +202,7 @@ async function executePersistedTurn(params: {
     notifyInflightStatus(conversationId, 'streaming', streamingMsg);
 
     const persistDelta = (visible: string) => {
-      if (!visible) return;
+      if (!visible || taskController.signal.aborted) return;
       latestVisible = visible;
       notifyInflightDelta(conversationId, assistantMessage.id, visible);
       const now = Date.now();
@@ -217,12 +217,15 @@ async function executePersistedTurn(params: {
     };
 
     try {
+      taskController.signal.throwIfAborted();
       const response = await respond(accountId, input, taskController.signal, {
         conversationId,
         excludeUserSeq: userMessage.seq,
         ...(input.partnerMode ? { partnerMode: input.partnerMode as PartnerModeName } : {}),
         onDelta: (visible: string) => persistDelta(visible),
       });
+      // 本地澄清与部分上游即使在取消后也会正常返回。写入完成状态前再确认一次。
+      taskController.signal.throwIfAborted();
 
       // 删除竞态防护：模型返回后若会话已被删除，绝不重建也不写库！
       if (!conversationExists(conversationId)) {
@@ -277,6 +280,8 @@ async function executePersistedTurn(params: {
       };
     } catch (error) {
       const cancelled = taskController.signal.aborted;
+      // 停机已封存当前消息，或同一消息已由重试接管。迟到的异常不能覆盖它。
+      if (getInflightRecord(conversationId)?.controller !== taskController) throw error;
       const code = cancelled ? 'cancelled' : errorCodeOf(error);
 
       // 会话已删除时直接退出，绝不重建任何记录
@@ -302,7 +307,9 @@ async function executePersistedTurn(params: {
         callerSignal.removeEventListener('abort', detachListener);
       }
       detachListener();
-      releaseTurn(conversationId, assistantMessage.id);
+      if (getInflightRecord(conversationId)?.controller === taskController) {
+        releaseTurn(conversationId, assistantMessage.id);
+      }
     }
   })();
 
@@ -367,8 +374,7 @@ export async function sendTurn(
         };
       }
       // 同一 operationId 上次失败或中断：不重复插用户消息，原地重试助手消息
-      const settings = await getSettingsRow().catch(() => null);
-      const modelId = settings?.modelId ?? null;
+      const modelId = getConfiguredModelId();
       const partnerMode = (input.partnerMode ?? conversation.partnerMode) as PartnerModeName;
       const assistant = existing.assistantMessage
         ? resetAssistantMessageForRetry(existing.assistantMessage.id, {
@@ -401,12 +407,9 @@ export async function sendTurn(
     }
   }
 
-  // 3) 正常新轮次：用户原话发送前落库（模型失败也不会丢）
+  // 从检查在途任务到登记轮次保持同步，不能让并发请求插入另一条用户消息。
+  const modelId = getConfiguredModelId();
   const userMessage = appendUserMessage(conversationId, input.input, { operationId });
-
-  // 4) 本轮使用的模型：没有配置就是 null，不猜。
-  const settings = await getSettingsRow().catch(() => null);
-  const modelId = settings?.modelId ?? null;
 
   const assistant = beginAssistantMessage({
     conversationId,
@@ -447,8 +450,7 @@ export async function retryTurn(
   }
 
   const { userMessage, assistantMessage } = findRetryTarget(conversationId, options.messageId);
-  const settings = await getSettingsRow().catch(() => null);
-  const modelId = settings?.modelId ?? null;
+  const modelId = getConfiguredModelId();
   const partnerMode = (options.partnerMode ?? conversation.partnerMode) as PartnerModeName;
   const intentForRetry = (assistantMessage?.intent as z.infer<typeof chatInput>['intent']) ?? undefined;
 
@@ -498,6 +500,6 @@ export async function retryTurn(
 }
 
 /** 供路由使用：用户点「停止」时如实返回是否真有一轮在跑。 */
-export function cancelConversationTurn(conversationId: string): { cancelled: boolean; messageId: string | null } {
-  return cancelTurn(conversationId);
+export function cancelConversationTurn(conversationId: string, operationId?: string): { cancelled: boolean; messageId: string | null } {
+  return cancelTurn(conversationId, operationId);
 }

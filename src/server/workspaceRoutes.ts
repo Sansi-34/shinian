@@ -886,10 +886,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
 
   bind('POST', '/api/conversations/:id/cancel', 'Interrupt the running turn of a conversation', {
     result: z.object({ cancelled: z.boolean(), messageId: resourceId.nullable() }),
-    errors: conversationErrors,
+    query: conversations.cancelQuery, errors: conversationErrors,
   }, (req) => {
     conversations.getConversation(id(req));
-    return conversationTurn.cancelConversationTurn(id(req));
+    return conversationTurn.cancelConversationTurn(id(req), conversations.cancelQuery.parse(req.query).operationId);
   });
 
   bind('POST', '/api/conversations/:id/context', 'Preview the context and budget this conversation would send', {

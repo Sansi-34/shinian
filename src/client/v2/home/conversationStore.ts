@@ -1608,7 +1608,7 @@ export async function cancelPersistedTurn(
     : null;
   let res: { cancelled: boolean; messageId: string | null };
   try {
-    res = await api.cancelConversationTurn(targetId, cancelCtrl.signal);
+    res = await api.cancelConversationTurn(targetId, cancelCtrl.signal, active?.operationId);
   } catch {
     res = { cancelled: false, messageId: null };
   } finally {

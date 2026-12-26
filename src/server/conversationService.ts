@@ -54,6 +54,7 @@ export const conversationCreate = z.strictObject({
   /** 是否同时设为当前 Vault 活跃会话（默认 true）。 */
   setActive: z.boolean().optional(),
 });
+export const cancelQuery = z.strictObject({ operationId: text(200).optional() });
 export const conversationList = z.strictObject({
   ...pageInput,
   status: conversationStatusName.optional(),
@@ -239,25 +240,20 @@ export function deriveTitle(firstUserMessage: string): string {
  * 完整保留已经增量写入 SQLite 的真实文本，绝不伪装成 complete 也不清空已保存部分内容。
  */
 export function recoverInterruptedTurns(): { recovered: number; messageIds: string[] } {
-  return sqlite.transaction(() => {
-    const rows = sqlite.prepare(`SELECT id, conversation_id AS conversationId, content
-      FROM conversation_messages
-      WHERE role = 'assistant' AND status IN ('pending', 'streaming')`).all() as Array<{
-        id: string; conversationId: string; content: string;
-      }>;
-    if (rows.length === 0) return { recovered: 0, messageIds: [] };
-    const now = Date.now();
-    const update = sqlite.prepare(`UPDATE conversation_messages
-      SET status = 'interrupted',
-          degraded = COALESCE(degraded, 'interrupted'),
-          error_code = COALESCE(error_code, 'interrupted_by_restart'),
-          updated_at = ?
-      WHERE id = ? AND status IN ('pending', 'streaming')`);
-    for (const row of rows) {
-      update.run(now, row.id);
-    }
-    return { recovered: rows.length, messageIds: rows.map((row) => row.id) };
-  }).immediate();
+  const messageIds = interruptPendingMessages('interrupted_by_restart');
+  return { recovered: messageIds.length, messageIds };
+}
+
+/** 单次更新只处理未完成的助手消息。取消旧请求时按操作编号限定范围。 */
+function interruptPendingMessages(reason: string, conversationId?: string, operationId?: string): string[] {
+  const rows = sqlite.prepare(`UPDATE conversation_messages
+    SET status = 'interrupted', degraded = COALESCE(degraded, 'interrupted'),
+        error_code = COALESCE(error_code, ?), updated_at = ?
+    WHERE role = 'assistant' AND status IN ('pending', 'streaming')
+      AND (? IS NULL OR conversation_id = ?) AND (? IS NULL OR request_id = ?)
+    RETURNING id`).all(reason, Date.now(), conversationId ?? null, conversationId ?? null,
+      operationId ?? null, operationId ?? null) as Array<{ id: string }>;
+  return rows.map(row => row.id);
 }
 
 /**
@@ -803,13 +799,14 @@ export function inflightTurn(conversationId: string): { messageId: string; start
   return turn ? { messageId: turn.messageId, startedAt: turn.startedAt } : null;
 }
 
-/** 用户主动中断或删除会话：仅真在跑的那一轮返回 cancelled=true；若库中残留僵死 pending/streaming 则顺手收敛为 interrupted。 */
-export function cancelTurn(conversationId: string): { cancelled: boolean; messageId: string | null } {
+/** 旧客户端可取消当前会话。带有操作编号时仅允许停止对应轮次。 */
+export function cancelTurn(conversationId: string, operationId?: string): { cancelled: boolean; messageId: string | null } {
   const turn = inflight.get(conversationId);
-  if (turn) { turn.controller.abort(); return { cancelled: true, messageId: turn.messageId }; }
-  try {
-    sqlite.prepare(`UPDATE conversation_messages SET status = 'interrupted', degraded = COALESCE(degraded, 'interrupted'), error_code = COALESCE(error_code, 'cancelled'), updated_at = ? WHERE conversation_id = ? AND role = 'assistant' AND status IN ('pending', 'streaming')`).run(Date.now(), conversationId);
-  } catch { /* ignore */ }
+  if (turn && (operationId === undefined || turn.operationId === operationId)) {
+    turn.controller.abort();
+    return { cancelled: true, messageId: turn.messageId };
+  }
+  if (!turn) interruptPendingMessages('cancelled', conversationId, operationId);
   return { cancelled: false, messageId: null };
 }
 

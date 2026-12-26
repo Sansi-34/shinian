@@ -903,3 +903,58 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
   assert.match(homeSrc, /preStreamAbortRef\.current\?\.abort\(\)/);
   assert.match(homeSrc, /preStreamSignal:\s*preStreamController\.signal/);
 });
+
+// 「继续」配合本地多个主题会走澄清分支，不需要模型、外部服务或密钥。
+async function localTurns() {
+  const svc = await import('../../src/server/conversationService.ts');
+  const turn = await import('../../src/server/conversationTurn.ts');
+  const conv = svc.createConversation({ title: '离线并发对话' });
+  sqlite.prepare('INSERT INTO topics (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .run('topic_' + conv.id, '本地澄清', Date.now(), Date.now());
+  const input = { input: '继续', resolveHistory: false, useWeb: false, useMcp: false, useMemory: false };
+  assert.equal(intentMod.resolveIntent(input).needsConfirmation, true);
+  const send = (id: string, hooks = {}) =>
+    turn.sendTurn('isolated', conv.id, { ...input, operationId: id }, new AbortController().signal, hooks);
+  return { svc, turn, conv, send };
+}
+
+test('同一会话的同步重发共用一轮，另一条操作不会插入孤立的用户消息', () => withDb(async () => {
+  const { svc, conv, send } = await localTurns();
+  const [one, two, extra] = await Promise.allSettled([send('first'), send('first'), send('second')]);
+  assert.equal(one.status, 'fulfilled');
+  assert.equal(two.status, 'fulfilled');
+  assert.equal(extra.status, 'rejected');
+  assert.equal(extra.reason?.error, 'conversation_turn_in_progress');
+  assert.equal(one.value.assistantMessage.id, two.value.assistantMessage.id);
+  assert.equal(svc.getConversation(conv.id).messageCount, 2);
+  assert.equal(svc.getInflightRecord(conv.id), null);
+}));
+
+test('点击停止后即使本地答复恰好返回，也要落成 interrupted，不能伪装为完成', () => withDb(async () => {
+  const { svc, turn, conv, send } = await localTurns();
+  let cancelled = false;
+  const result = await Promise.allSettled([send('cut', {
+    onStatus(status: string) {
+      if (status === 'streaming') queueMicrotask(() => { cancelled = turn.cancelConversationTurn(conv.id, 'cut').cancelled; });
+    },
+  })]);
+  assert.equal(cancelled, true);
+  assert.equal(result[0].status, 'rejected');
+  const message = svc.findTurnByOperationId(conv.id, 'cut')?.assistantMessage;
+  assert.equal(message?.status, 'interrupted');
+  assert.equal(message?.content, '');
+  assert.equal(message?.errorCode, 'cancelled');
+  assert.equal(svc.getInflightRecord(conv.id), null);
+}));
+
+test('上一轮的迟到停止请求不能中止新一轮', () => withDb(async () => {
+  const { turn, conv, send } = await localTurns();
+  let cancellation;
+  const resolved = await send('next', {
+    onStatus(status: string) {
+      if (status === 'streaming') cancellation = turn.cancelConversationTurn(conv.id, 'previous');
+    },
+  });
+  assert.deepEqual(cancellation, { cancelled: false, messageId: null });
+  assert.equal(resolved.assistantMessage.status, 'complete');
+}));
