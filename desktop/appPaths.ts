@@ -202,7 +202,6 @@ function normalizeNonEmptyDir(raw: string | null | undefined): string | null {
  *     默认数据目录为 `<userData>/data`。
  */
 export function resolveDesktopRuntimePaths(input: DesktopRuntimePathsInput): DesktopRuntimePaths {
-  const fallbackUserData = path.resolve(input.fallbackUserDataDir);
   const explicitUserData = normalizeNonEmptyDir(input.explicitUserDataDir);
 
   if (explicitUserData !== null) {
@@ -265,6 +264,7 @@ export function resolveDesktopRuntimePaths(input: DesktopRuntimePathsInput): Des
       };
     }
 
+    const fallbackUserData = path.resolve(input.fallbackUserDataDir);
     const reason = vaultCheck.reason ?? appDataCheck.reason ?? '安装目录不可写';
     const artifacts = inspectReadOnlyCandidateArtifacts(candidateAppData, candidateVault);
     const artifactNotes: string[] = [];
@@ -300,6 +300,7 @@ export function resolveDesktopRuntimePaths(input: DesktopRuntimePathsInput): Des
     };
   }
 
+  const fallbackUserData = path.resolve(input.fallbackUserDataDir);
   return {
     mode: 'dev-user-data',
     installRoot: null,
