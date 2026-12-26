@@ -3842,7 +3842,9 @@ async function bootstrap(): Promise<void> {
       const rejection = workspaceRejection;
       const canReselect = !exitLatch && core === null && vaultSession === null;
       const canRetry = canReselect && (rejection === null || rejection.retryable);
-      const canImportRecoveryKey = canReselect && isKeyRecoveryErrorCode(rejection?.code);
+      const canImportRecoveryKey = canReselect
+        && isKeyRecoveryErrorCode(rejection?.code)
+        && (mode === 'open' || fs.existsSync(vaultJsonPathOf(vaultPath)));
       let action: Awaited<ReturnType<typeof resolveStartupFailureAction>> = { kind: 'exit' };
       try {
         action = await resolveStartupFailureAction({
@@ -3870,11 +3872,17 @@ async function bootstrap(): Promise<void> {
         action = { kind: 'exit' };
       }
       if (action.kind === 'import-recovery-key') {
-        const imported = await runStartupRecoveryKeyImportDialog({
-          vaultPath,
-          keyStoreDir,
-          onImported: (res) => logLine('info', `启动前已通过恢复密钥重封主密钥：vaultId=${res.vaultId} backend=${res.backend}`),
-        });
+        suppressWindowAllClosedCount += 1;
+        let imported = false;
+        try {
+          imported = await runStartupRecoveryKeyImportDialog({
+            vaultPath,
+            keyStoreDir,
+            onImported: (res) => logLine('info', `启动前已通过恢复密钥重封主密钥：vaultId=${res.vaultId} backend=${res.backend}`),
+          });
+        } finally {
+          suppressWindowAllClosedCount -= 1;
+        }
         if (imported) mode = 'open';
         continue;
       }
@@ -3909,6 +3917,8 @@ function fatal(error: unknown): void {
  * 入口
  * ========================================================================== */
 
+let suppressWindowAllClosedCount = 0;
+
 function main(): void {
   // 必须在 requestSingleInstanceLock() 之前设定一体式 userData 目录，
   // 保证单实例锁、配置、密钥信封与日志都落在同一安装文件夹内。
@@ -3933,6 +3943,7 @@ function main(): void {
   });
 
   app.on('window-all-closed', () => {
+    if (suppressWindowAllClosedCount > 0) return;
     void shutdown('window-all-closed', 0);
   });
 

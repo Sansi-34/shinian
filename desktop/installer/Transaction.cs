@@ -137,7 +137,8 @@ internal static partial class InstallGuard
         string indexFile = Path.Combine(folder, "files.tsv");
         string hash = Hash(indexFile);
         if (hash == null) return;
-        string[] lines = File.ReadAllLines(indexFile, Encoding.UTF8);
+        string[] lines = null;
+        RetryTransientIo(() => { lines = File.ReadAllLines(indexFile, Encoding.UTF8); });
         Change[] retained = changes.Where(c => c.Original != null).ToArray();
         // Clean up empty or truncated files.tsv left by interrupted writes while preserving user-edited files.
         if (lines.Length == 0)
@@ -329,9 +330,10 @@ internal static partial class InstallGuard
     static void Rollback(List<Change> changes)
     {
         // Phase 1: Restore every entry that was actually moved/written (reverse order so the executable
-        // returns last and cannot start against mixed resources). Never let an untouched later entry block
-        // restoring already-moved backups such as shinian.exe.
+        // returns last and cannot start against mixed resources). Keep *.new staging files intact until
+        // Phase 2 finishes so an interrupted rollback re-entry still knows which entries were never moved.
         var verifyUntouched = new List<Change>();
+        var stagedToRemove = new List<Change>();
         foreach (Change c in changes.AsEnumerable().Reverse())
         {
             bool hadBackup = Exists(c.Backup);
@@ -352,11 +354,15 @@ internal static partial class InstallGuard
                 // shinian.exe) have been restored so a modified untouched file can never strand shinian.exe.
                 verifyUntouched.Add(c);
             }
-            if (hadStaged) RemoveKnownFile(c.Staged, c.File.Hash);
+            if (hadStaged) stagedToRemove.Add(c);
         }
         foreach (Change c in verifyUntouched)
         {
             Require(Hash(c.File.Target) == c.Original, "原文件已发生变化，请保留目录。\r\n" + work);
+        }
+        foreach (Change c in stagedToRemove)
+        {
+            RemoveKnownFile(c.Staged, c.File.Hash);
         }
         if (!removing) RemoveIndexFile(work, changes);
         Set(Pending, null);
@@ -622,6 +628,8 @@ internal static partial class InstallGuard
                             string kind = previousOfficialHashes.Contains(c.Original + "\t" + c.File.Name) ? "official" : "modified-or-legacy";
                             writer.WriteLine("{0}.bak\t{1}\t{2}\t{3}", c.Index, c.Original, kind, c.File.Name);
                         }
+                        writer.Flush();
+                        stream.Flush(true);
                     }
                     RetryTransientIo(() => File.Move(tmpIndexPath, indexPath));
                 }

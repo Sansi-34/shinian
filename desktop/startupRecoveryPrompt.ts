@@ -3,8 +3,9 @@
  *
  * 安全基线：
  *  - 独立沙盒化模态窗口（sandbox: true / contextIsolation: true / nodeIntegration: false）；
- *  - 不依赖任何外部网络、不写入磁盘、不新增 IPC 通道；
- *  - 仅通过拦截自定义 `shinian-recovery-prompt://<nonce>/submit` 导航取回本次口令并立即销毁窗口。
+ *  - 使用非持久化内存 partition（绝不在 app-data 落盘默认 Profile）并显式拒绝全部权限请求；
+ *  - 不依赖任何外部网络、不新增 IPC 通道；
+ *  - 先暂存口令并关闭窗口，统一在 `closed` 事件后 resolve，确保外层 window-all-closed 抑制计数覆盖完整窗口销毁周期。
  */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -16,7 +17,8 @@ function escapeHtml(text: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function promptRecoveryPassphrase(options: {
@@ -29,6 +31,7 @@ export function promptRecoveryPassphrase(options: {
 
   return new Promise<string | null>((resolve) => {
     let settled = false;
+    let pendingResult: string | null = null;
     const finish = (value: string | null) => {
       if (settled) return;
       settled = true;
@@ -37,7 +40,7 @@ export function promptRecoveryPassphrase(options: {
 
     const win = new BrowserWindow({
       width: 460,
-      height: 290,
+      height: 320,
       resizable: false,
       minimizable: false,
       maximizable: false,
@@ -45,6 +48,7 @@ export function promptRecoveryPassphrase(options: {
       title: '拾念 SHINIAN · 导入恢复密钥',
       show: false,
       webPreferences: {
+        partition: 'startup-recovery-prompt',
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -54,25 +58,33 @@ export function promptRecoveryPassphrase(options: {
       },
     });
 
+    win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-redirect', (event) => event.preventDefault());
     win.webContents.on('will-navigate', (event, url) => {
       event.preventDefault();
       if (url === cancelUrl) {
-        finish(null);
-        win.close();
+        pendingResult = null;
+        if (!win.isDestroyed()) win.close();
         return;
       }
       if (url.startsWith(submitPrefix)) {
         const encoded = url.slice(submitPrefix.length);
         try {
-          finish(decodeURIComponent(encoded));
+          pendingResult = decodeURIComponent(encoded);
         } catch {
-          finish(null);
+          pendingResult = null;
         }
-        win.close();
+        if (!win.isDestroyed()) win.close();
       }
     });
-    win.on('closed', () => finish(null));
+    win.webContents.on('render-process-gone', () => {
+      pendingResult = null;
+      if (!win.isDestroyed()) win.destroy();
+      finish(null);
+    });
+    // 统一在窗口彻底 closed 后再 resolve，确保主进程 window-all-closed 抑制窗口仍处于激活状态。
+    win.on('closed', () => finish(pendingResult));
     win.once('ready-to-show', () => win.show());
 
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
@@ -80,7 +92,7 @@ export function promptRecoveryPassphrase(options: {
 <style>
   body { margin: 0; padding: 20px 22px; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: #181b22; color: #f1f5f9; }
   h1 { margin: 0 0 8px; font-size: 16px; }
-  p { margin: 0 0 12px; font-size: 12.5px; color: #cbd5e1; line-height: 1.5; word-break: break-all; }
+  p { margin: 0 0 12px; font-size: 12.5px; color: #cbd5e1; line-height: 1.5; word-break: break-all; max-height: 76px; overflow-y: auto; }
   label { display: block; font-size: 12.5px; margin-bottom: 6px; color: #e2e8f0; }
   input { width: 100%; box-sizing: border-box; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #334155; background: #0f1218; color: #f8fafc; font-size: 13.5px; }
   .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
@@ -98,7 +110,9 @@ export function promptRecoveryPassphrase(options: {
   </div>
 </form>
 <script>
-  document.getElementById('c').addEventListener('click', () => { window.location.href = ${JSON.stringify(cancelUrl)}; });
+  const cancel = () => { window.location.href = ${JSON.stringify(cancelUrl)}; };
+  document.getElementById('c').addEventListener('click', cancel);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } });
   document.getElementById('f').addEventListener('submit', (e) => {
     e.preventDefault();
     const v = document.getElementById('p').value;
@@ -108,8 +122,9 @@ export function promptRecoveryPassphrase(options: {
 </script></body></html>`;
 
     void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {
-      finish(null);
+      pendingResult = null;
       if (!win.isDestroyed()) win.close();
+      else finish(null);
     });
   });
 }

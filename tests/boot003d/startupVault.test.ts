@@ -328,3 +328,124 @@ test('缺密钥或 DPAPI 解密失败时打破启动死锁：提供导入恢复�
     masterKey.fill(0);
   }
 });
+
+test('安装启动保护严审回归：外部盘缺失/原目录损坏绝不静默切回旧副本，恢复导入缺失 vault.json/联接/UNC 与 window-all-closed 全防护', async () => {
+  // 1) 外部工作空间目录暂时缺失（如移动盘拔出）或原目录 blocked 时，绝不静默切回本地旧 data/ 副本
+  const { root, paths, loaded } = inputs();
+  const local = workspace(paths.defaultVaultDir);
+  const missingExternal = path.join(root, 'MyExternalVault'); // 目录不存在且非 data/
+  const extMissingPlan = planStartupVault(paths, {
+    ...loaded,
+    config: { ...loaded.config, activeVaultPath: missingExternal, vaults: [{ vaultId: local.vaultId, vaultPath: missingExternal }] },
+  });
+  assert.equal(extMissingPlan.target?.vaultPath, local.vaultPath);
+  assert.match(extMissingPlan.warning ?? '', /不可用或为空|数据分叉/, '外部盘暂时拔出绝不得无警告静默切回本地旧 data/');
+
+  // 原目录存在但损坏（blocked），绝不静默切回本地旧 data/
+  const blockedPrev = path.join(root, 'prev-install', 'data');
+  writeTextFile(path.join(blockedPrev, '.shinian', 'vault.json'), '{broken-json');
+  const blockedPlan = planStartupVault(paths, {
+    ...loaded,
+    config: { ...loaded.config, activeVaultPath: blockedPrev, vaults: [{ vaultId: local.vaultId, vaultPath: blockedPrev }] },
+  });
+  assert.match(blockedPlan.warning ?? '', /无法打开|请先核对/);
+
+  // 原目录被替换为另一 vaultId，绝不静默打开也不误报同身份
+  const swappedPrev = workspace(path.join(root, 'swapped-prev'));
+  const swappedPlan = planStartupVault(paths, {
+    ...loaded,
+    config: { ...loaded.config, activeVaultPath: swappedPrev.vaultPath, vaults: [{ vaultId: local.vaultId, vaultPath: swappedPrev.vaultPath }] },
+  });
+  assert.match(swappedPlan.warning ?? '', /已更换为其他身份/);
+
+  // 2) importRecoveryEnvelopeFileForVault：缺失 vault.json、字段缺失、祖先目录联接、UNC 与 keyStoreDir 落入 vaultPath 全部 fail-closed
+  const vaultId = randomUUID();
+  const masterKey = generateMasterKey();
+  const passphrase = generateRecoveryPassphrase();
+  try {
+    const envelope = await createRecoveryEnvelope(vaultId, masterKey, passphrase);
+    const envelopeFile = writeTextFile(path.join(root, 'strict-recovery.json'), JSON.stringify(envelope));
+
+    // 缺失 vault.json 必须拒绝（绝不 Fail-Open）
+    const emptyVaultDir = path.join(root, 'empty-vault-no-json');
+    fs.mkdirSync(emptyVaultDir, { recursive: true });
+    await assert.rejects(
+      () => importRecoveryEnvelopeFileForVault({
+        filePath: envelopeFile,
+        passphrase,
+        vaultPath: emptyVaultDir,
+        keyStoreDir: paths.keyStoreDir,
+      }),
+      /vault\.json/,
+    );
+
+    // vault.json 为空对象 {} 必须拒绝
+    const blankMetaDir = path.join(root, 'blank-meta-vault');
+    writeTextFile(path.join(blankMetaDir, '.shinian', 'vault.json'), '{}');
+    await assert.rejects(
+      () => importRecoveryEnvelopeFileForVault({
+        filePath: envelopeFile,
+        passphrase,
+        vaultPath: blankMetaDir,
+        keyStoreDir: paths.keyStoreDir,
+      }),
+      /缺少有效的 vaultId/,
+    );
+
+    // keyStoreDir 位于 vaultPath 内部必须拒绝
+    const validVaultDir = path.join(root, 'valid-for-ks-check');
+    writeTextFile(path.join(validVaultDir, '.shinian', 'vault.json'), JSON.stringify({
+      vaultId, formatVersion: 1, schemaVersion: 1, masterKeyFingerprint: computeFingerprint(masterKey),
+      createdAt: '2026-02-01T08:00:00Z',
+    }));
+    await assert.rejects(
+      () => importRecoveryEnvelopeFileForVault({
+        filePath: envelopeFile,
+        passphrase,
+        vaultPath: validVaultDir,
+        keyStoreDir: path.join(validVaultDir, 'nested-keys'),
+      }),
+      /密钥目录不得位于工作空间目录内部/,
+    );
+
+    // 祖先目录联接必须拒绝
+    const realEnvDir = path.join(root, 'real-env-dir');
+    writeTextFile(path.join(realEnvDir, 'env.json'), JSON.stringify(envelope));
+    const linkedEnvDir = path.join(root, 'linked-env-dir');
+    fs.symlinkSync(realEnvDir, linkedEnvDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(
+      () => importRecoveryEnvelopeFileForVault({
+        filePath: path.join(linkedEnvDir, 'env.json'),
+        passphrase,
+        vaultPath: validVaultDir,
+        keyStoreDir: paths.keyStoreDir,
+      }),
+      /符号链接|目录联接|重解析点/,
+    );
+
+    // Windows 下拒绝 UNC 共享路径
+    if (process.platform === 'win32') {
+      await assert.rejects(
+        () => importRecoveryEnvelopeFileForVault({
+          filePath: '\\\\server\\share\\recovery.json',
+          passphrase,
+          vaultPath: validVaultDir,
+          keyStoreDir: paths.keyStoreDir,
+        }),
+        /网络共享路径|UNC/,
+      );
+    }
+  } finally {
+    masterKey.fill(0);
+  }
+
+  // 3) 静态护栏：验证 desktop/main.ts 抑制恢复口令弹窗关闭触发 window-all-closed，且 startupRecoveryPrompt 使用内存 partition 与 closed 后 resolve
+  const mainSrc = fs.readFileSync(path.resolve('desktop/main.ts'), 'utf8');
+  const promptSrc = fs.readFileSync(path.resolve('desktop/startupRecoveryPrompt.ts'), 'utf8');
+  assert.match(mainSrc, /if \(suppressWindowAllClosedCount > 0\) return;/);
+  assert.match(mainSrc, /suppressWindowAllClosedCount \+= 1;[\s\S]*runStartupRecoveryKeyImportDialog[\s\S]*suppressWindowAllClosedCount -= 1;/);
+  assert.match(promptSrc, /partition:\s*'startup-recovery-prompt'/);
+  assert.match(promptSrc, /setPermissionRequestHandler/);
+  assert.match(promptSrc, /render-process-gone/);
+  assert.match(promptSrc, /win\.on\('closed',\s*\(\)\s*=>\s*finish\(pendingResult\)\)/);
+});

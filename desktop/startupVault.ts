@@ -22,7 +22,7 @@ export interface StartupPlan {
 
 type Inspection =
   | { kind: 'vault'; id: string }
-  | { kind: 'empty' }
+  | { kind: 'empty'; exists?: boolean }
   | { kind: 'blocked'; reason: string };
 
 const KEY_RECOVERY_ERROR_CODES = new Set([
@@ -39,7 +39,8 @@ export function isKeyRecoveryErrorCode(code: string | null | undefined): boolean
 function inspect(dir: string): Inspection {
   try {
     const probe = probeVaultDirectory(dir);
-    if (probe.kind === 'absent' || probe.kind === 'empty') return { kind: 'empty' };
+    if (probe.kind === 'absent') return { kind: 'empty', exists: false };
+    if (probe.kind === 'empty') return { kind: 'empty', exists: true };
     if (probe.kind !== 'existing-vault' || probe.formatVersion === null) {
       return { kind: 'blocked', reason: probe.reason };
     }
@@ -102,25 +103,51 @@ export function planStartupVault(
     const expectedId = expected ?? (previous.kind === 'vault' ? previous.id : null);
 
     if (paths.mode === 'portable-install-dir' && here.kind === 'vault' && expectedId && here.id === expectedId) {
-      if (isSameAsLocal || previous.kind !== 'vault') {
-        // 原目录与默认目录相同，或整个安装目录已搬家（原路径不再存在）：无缝打开随行副本。
+      if (isSameAsLocal) {
         return open(local);
       }
-      if (looksLikeInstallDirDefaultVault(active)) {
-        // 整个安装目录被复制到新位置且旧安装目录仍存在：优先指向随行副本，但先请用户确认避免写错副本。
+      if (previous.kind === 'empty' && previous.exists === false && path.basename(active).toLowerCase() === 'data') {
+        // 整个安装目录已搬家（原安装目录默认 data/ 路径已不存在）：无缝打开随行副本。
+        return open(local);
+      }
+      if (previous.kind === 'vault') {
+        if (previous.id !== here.id) {
+          warnings.push(
+            '原目录里的工作空间已更换为其他身份，同时当前默认 data/ 存在原身份副本，请核对要打开的位置。\n'
+              + `原目录：${active}`,
+          );
+          return open(local);
+        }
+        if (looksLikeInstallDirDefaultVault(active)) {
+          // 整个安装目录被复制到新位置且旧安装目录仍存在：优先指向随行副本，但先请用户确认避免写错副本。
+          warnings.push(
+            '检测到当前安装目录与原安装目录均存在同一身份的工作空间副本，请核对要打开的位置。\n'
+              + `原位置：${active}`,
+          );
+          return open(local);
+        }
+        // 上次显式使用的外部工作空间仍然健康存在：绝不静默切回默认 data/ 劫持最新数据，提示存在旧副本并保持指向原外部目录。
         warnings.push(
-          '检测到当前安装目录与原安装目录均存在同一身份的工作空间副本，请核对要打开的位置。\n'
+          '上次使用的外部工作空间仍然可用，但当前安装目录的默认 data/ 也存在同一身份的副本。'
+            + '为避免误打开旧副本导致数据分叉，默认保持打开外部工作空间。\n'
+            + `默认目录副本：${local}`,
+        );
+        return open(active);
+      }
+      if (previous.kind === 'blocked') {
+        warnings.push(
+          `上次使用的工作空间无法打开（${previous.reason}），当前默认 data/ 存在同一身份副本，继续前请先核对。\n`
             + `原位置：${active}`,
         );
         return open(local);
       }
-      // 上次显式使用的外部工作空间仍然健康存在：绝不静默切回默认 data/ 劫持最新数据，提示存在旧副本并保持指向原外部目录。
+      // 外部工作空间暂时缺失（如移动盘未挂载）或原目录变空：绝不静默切回可能过期的默认 data/ 副本，先请用户确认。
       warnings.push(
-        '上次使用的外部工作空间仍然可用，但当前安装目录的默认 data/ 也存在同一身份的副本。'
-          + '为避免误打开旧副本导致数据分叉，默认保持打开外部工作空间。\n'
-          + `默认目录副本：${local}`,
+        '上次使用的工作空间当前不可用或为空，但当前安装目录的默认 data/ 存在同一身份副本。'
+          + '为避免误写旧副本造成数据分叉，继续前请先核对。\n'
+          + `原位置：${active}`,
       );
-      return open(active);
+      return open(local);
     }
     if (previous.kind === 'vault') {
       if (expected && previous.id !== expected) warnings.push('原目录里的工作空间已更换。\n' + active);
@@ -218,10 +245,19 @@ export interface StartupRecoveryImportResult {
   readonly backend: string;
 }
 
+function isInsideOrEqualPath(parentDir: string, candidateDir: string): boolean {
+  const norm = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+  const p = norm(parentDir);
+  const c = norm(candidateDir);
+  if (p === c) return true;
+  const rel = path.relative(p, c);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 /**
  * 启动前阶段将恢复密钥信封解封并重封写入本机 keyStoreDir。
- * 强制校验常规非链接文件（≤64 KB）及与目标工作空间 vault.json 的 vaultId / 主密钥指纹完全一致，
- * 绝不静默生成新密钥或覆盖其他工作空间的密钥信封。
+ * 强制校验常规非链接文件（≤64 KB，经句柄读取消除 TOCTOU）、拒绝 UNC/祖先目录联接、
+ * 强制要求目标工作空间 vault.json 存在且 vaultId / 主密钥指纹完整匹配，绝不 Fail-Open 或覆盖其他工作空间密钥。
  */
 export async function importRecoveryEnvelopeFileForVault(options: {
   readonly filePath: string;
@@ -229,39 +265,85 @@ export async function importRecoveryEnvelopeFileForVault(options: {
   readonly vaultPath: string;
   readonly keyStoreDir: string;
 }): Promise<StartupRecoveryImportResult> {
-  const resolved = path.resolve(options.filePath);
-  const stat = await fs.promises.lstat(resolved);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error('所选路径不是有效的常规文件。');
+  if (process.platform === 'win32' && (/^\\\\/.test(options.filePath) || /^\/\//.test(options.filePath))) {
+    throw new Error('拒绝从网络共享路径（UNC）读取恢复密钥文件，请先复制到本机目录。');
   }
-  if (stat.size > 64 * 1024) {
-    throw new Error('所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
+  const safeFilePath = assertNoLinkChain('恢复密钥文件', options.filePath);
+  const maxBytes = 64 * 1024;
+  let rawText: string;
+  const fh = await fs.promises.open(safeFilePath, 'r');
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error('所选路径不是有效的常规文件。');
+    }
+    if (st.size > maxBytes) {
+      throw new Error('所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await fh.read(buf, offset, buf.length - offset, null);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > maxBytes) {
+      throw new Error('所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
+    }
+    rawText = buf.subarray(0, offset).toString('utf8');
+  } finally {
+    await fh.close();
   }
-  const rawText = await fs.promises.readFile(resolved, 'utf8');
+
   const parsed = parseRecoveryEnvelopeJson(rawText);
   if (!parsed.ok) {
     throw new Error(parsed.message);
   }
   const envelope = parsed.envelope;
 
-  const vaultJsonFile = path.join(assertNoLinkChain('工作空间目录', options.vaultPath), SHINIAN_DIR_NAME, VAULT_JSON_FILE_NAME);
-  if (fs.existsSync(vaultJsonFile)) {
-    const meta = JSON.parse(await fs.promises.readFile(vaultJsonFile, 'utf8')) as {
-      vaultId?: string;
-      masterKeyFingerprint?: string;
-    };
-    if (meta.vaultId && meta.vaultId.toLowerCase() !== envelope.vaultId.toLowerCase()) {
-      throw new Error('所选恢复密钥信封属于另一个工作空间（vaultId 不匹配），已拒绝写入。');
+  const safeVaultPath = assertNoLinkChain('工作空间目录', options.vaultPath);
+  const safeKeyStoreDir = assertNoLinkChain('密钥目录', options.keyStoreDir);
+  if (isInsideOrEqualPath(safeVaultPath, safeKeyStoreDir)) {
+    throw new Error('本机密钥目录不得位于工作空间目录内部，已拒绝写入。');
+  }
+  const vaultJsonFile = assertNoLinkChain(
+    '目标工作空间元数据',
+    path.join(safeVaultPath, SHINIAN_DIR_NAME, VAULT_JSON_FILE_NAME),
+  );
+  let metaRaw: unknown;
+  try {
+    const metaStat = await fs.promises.lstat(vaultJsonFile);
+    if (metaStat.isSymbolicLink() || !metaStat.isFile() || metaStat.size > 64 * 1024) {
+      throw new Error('目标工作空间缺少有效的 .shinian/vault.json 元数据文件，已拒绝导入恢复密钥。');
     }
-    if (meta.masterKeyFingerprint && meta.masterKeyFingerprint !== envelope.masterKeyFingerprint) {
-      throw new Error('所选恢复密钥信封的指纹与当前工作空间 vault.json 记录不一致，已拒绝写入。');
-    }
+    metaRaw = JSON.parse(await fs.promises.readFile(vaultJsonFile, 'utf8')) as unknown;
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message.includes('vault.json')) throw err;
+    throw new Error('目标工作空间缺少或无法读取合法的 .shinian/vault.json，无法校验工作空间身份，已拒绝写入密钥。');
+  }
+  const meta = (metaRaw && typeof metaRaw === 'object' && !Array.isArray(metaRaw))
+    ? metaRaw as { vaultId?: unknown; masterKeyFingerprint?: unknown }
+    : null;
+  if (
+    !meta
+    || typeof meta.vaultId !== 'string'
+    || !meta.vaultId.trim()
+    || typeof meta.masterKeyFingerprint !== 'string'
+    || !meta.masterKeyFingerprint.trim()
+  ) {
+    throw new Error('目标工作空间 vault.json 缺少有效的 vaultId 或 masterKeyFingerprint，已拒绝写入密钥。');
+  }
+  if (meta.vaultId.trim().toLowerCase() !== envelope.vaultId.toLowerCase()) {
+    throw new Error('所选恢复密钥信封属于另一个工作空间（vaultId 不匹配），已拒绝写入。');
+  }
+  if (meta.masterKeyFingerprint.trim() !== envelope.masterKeyFingerprint) {
+    throw new Error('所选恢复密钥信封的指纹与当前工作空间 vault.json 记录不一致，已拒绝写入。');
   }
 
   let unlocked: Buffer | null = null;
   try {
     unlocked = await unlockWithRecoveryKey(envelope, options.passphrase);
-    const saved = await saveVaultMasterKey(envelope.vaultId, options.keyStoreDir, unlocked);
+    const saved = await saveVaultMasterKey(envelope.vaultId, safeKeyStoreDir, unlocked);
     return {
       vaultId: envelope.vaultId,
       masterKeyFingerprint: envelope.masterKeyFingerprint,
