@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import api from '../../src/client/api.ts';
+import { consumeSseEventStream } from '../../src/client/api/transport/index.ts';
 import {
   getVaultConversationSnapshot, hydrateVaultConversations, loadOlderConversationMessages,
-  refreshConversationList, selectVaultConversation, startNewBlankConversation,
+  refreshConversationList, selectVaultConversation, startNewBlankConversation, getVaultSelectionSeq, sendPersistedTurn,
 } from '../../src/client/v2/home/conversationStore.ts';
 
 function deferred<T>() {
@@ -105,4 +106,52 @@ test('搜索列表只接受最近一次请求的结果，迟到的旧列表不�
   assert.equal(snapshot.searchQuery, '新');
   assert.deepEqual(snapshot.conversations.map(c => c.id), ['b']);
   assert.equal(snapshot.loadingList, false);
+});
+
+test('跨多行 data 的 SSE 事件仍作为单条 JSON 解析', async () => {
+  const enc = new TextEncoder();
+  const multiEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const multiStream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(enc.encode('event: delta\ndata: {"a":\ndata: 1,\ndata: "b":"ok"}\n\n'));
+      ctrl.close();
+    },
+  });
+  await consumeSseEventStream(multiStream, (event, data) => multiEvents.push({ event, data }));
+  assert.equal(multiEvents.length, 1);
+  assert.deepEqual(multiEvents[0], { event: 'delta', data: { a: 1, b: 'ok' } });
+});
+
+test('更换会话和返回同一个会话后，拒收切换前的预览，后台生成不阻塞新会话', async t => {
+  const { vault, snapshot } = prepare(t);
+  t.mock.method(api, 'getConversation', async (id: string) => detail(id));
+  const sent: string[] = [];
+  const waitA = deferred<void>();
+  t.mock.method(api, 'streamConversationMessage', async (id: string) => {
+    sent.push(id);
+    if (id === 'a') await waitA.promise;
+  });
+  await selectVaultConversation(vault, 'a');
+  const origin = getVaultSelectionSeq(vault);
+  const send = (id: string, seq: number) => sendPersistedTurn(vault, {
+    turnId: 'turn-' + id, input: { input: '本地消息' },
+    topicId: null, topicTitle: null, modelId: 'test',
+    longTermMemoryEnabled: false, allowLongTermMemory: false, allowHistoryRetrieval: false,
+    selectedResourceCount: 0, targetConversationId: id, expectedSelectionSeq: seq,
+  });
+  await selectVaultConversation(vault, 'b');
+  assert.equal(await send('a', origin), null);
+  await selectVaultConversation(vault, 'a');
+  assert.equal(await send('a', origin), null);
+  assert.deepEqual(sent, []);
+  const active = send('a', getVaultSelectionSeq(vault));
+  assert.equal(snapshot().generating, true);
+  await selectVaultConversation(vault, 'b');
+  assert.equal(snapshot().generating, false);
+  await send('b', getVaultSelectionSeq(vault));
+  assert.deepEqual(sent, ['a', 'b']);
+  waitA.resolve();
+  await active;
+  assert.equal(snapshot().activeConversationId, 'b');
+  assert.equal(snapshot().generating, false);
 });

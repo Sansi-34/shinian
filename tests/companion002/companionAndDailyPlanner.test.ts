@@ -964,3 +964,18 @@ test('上一轮的迟到停止请求不能中止新一轮', () => withDb(async (
   assert.deepEqual(cancellation, { cancelled: false, messageId: null });
   assert.equal(resolved.assistantMessage.status, 'complete');
 }));
+
+test('规划清单按完整优先级标签分类，发送前核对目标会话并响应取消', () => {
+  const meta = { dateKey: '2026-12-26', weekday: '周六', timezone: 'Asia/Shanghai', modelId: 'test', durationMs: 50 };
+  const mdPlan = dailyMod.parseDailyPlanOutput(
+    '- 完成 step0 环境检查 20分钟\n- 排查 http2 代理超时 30分钟\n- [P0] 修复核心登录接口 40分钟\n- P2 清理旧截图',
+    meta,
+  );
+  assert.deepEqual(mdPlan.items.map((i) => i.priority), ['P1', 'P1', 'P0', 'P2']);
+
+  const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'HomeV2Page.tsx'), 'utf8');
+  assert.match(homeSrc, /api\.previewAiContext\(\{[\s\S]*?\},\s*preStreamController\.signal\)/);
+  assert.match(homeSrc, /targetConversationId:\s*originConvId/);
+  assert.match(homeSrc, /expectedSelectionSeq:\s*originSelectionSeq/);
+  assert.match(homeSrc, /setSubmitting\(false\);[\s\S]*?selectVaultConversation\(vaultId,\s*conv\.id\)/);
+});

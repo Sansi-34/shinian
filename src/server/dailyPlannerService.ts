@@ -371,7 +371,7 @@ function parseMarkdownDailyPlanFallback(rawText: string): DailyPlanItem[] {
     const text = m[1]!.replace(/\*\*/g, '').replace(/\x60/g, '').trim();
     if (text.length < 2 || /^\x22[a-zA-Z_]+\x22\s*:/.test(text)) continue;
     const itemBucket: TimeBucket = /^\[?(?:上午|早间|早上|morning)/i.test(text) ? 'morning' : /^\[?(?:下午|午后|afternoon)/i.test(text) ? 'afternoon' : /^\[?(?:晚上|晚间|夜|evening)/i.test(text) ? 'evening' : /^\[?(?:暂缓|备选|稍后|later)/i.test(text) ? 'later' : bucket;
-    const prio: PlanPriority = /P0|必做|紧急/i.test(text) ? 'P0' : /P2|低优|备选|暂缓/i.test(text) ? 'P2' : 'P1';
+    const prio: PlanPriority = normalizePriority(text, true);
     const h = extractInlineHints(text);
     items.push({ id: `item-${items.length + 1}`, title: text.slice(0, 180), bucket: itemBucket, priority: prio, estimatedMinutes: h.estimatedMinutes ?? 30, why: '', suggestedStartTime: h.suggestedStartTime, suggestedEndTime: h.suggestedEndTime, scheduleByDefault: false });
     if (items.length >= 10) break;

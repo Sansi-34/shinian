@@ -209,12 +209,16 @@ export async function consumeSseEventStream(
   const dispatch = (rawChunk: string) => {
     const chunk = rawChunk.trim();
     if (!chunk) return;
-    const eventLine = /^event:\s*(.+)$/m.exec(chunk);
-    const dataLine = /^data:\s*(.+)$/m.exec(chunk);
-    if (!eventLine || !dataLine) return;
+    let eventName = '';
+    const dataLines: string[] = [];
+    for (const line of chunk.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+    }
+    if (!eventName || dataLines.length === 0) return;
     try {
-      const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
-      onEvent(eventLine[1]!.trim(), data);
+      const data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+      onEvent(eventName, data);
     } catch {
       /* 忽略单条非 JSON SSE 片段 */
     }

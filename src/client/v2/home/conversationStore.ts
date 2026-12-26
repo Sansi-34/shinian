@@ -662,11 +662,9 @@ export async function refreshConversationList(
   }
 }
 
-/**
- * 首次挂载 / 切页回归 / 重启换端口恢复：
- *  - 始终以服务端 SQLite 为准恢复当前 Vault 的活跃会话和完整历史记录；
- *  - 若当前会话有客户端 SSE 正在运行，不打断也不覆盖实时增量，仅刷新列表。
- */
+export function getVaultSelectionSeq(vaultId: string | null | undefined): number { return getStore(vaultId).selectionSeq; }
+
+/** 首次挂载 / 切页回归 / 重启换端口恢复：以服务端 SQLite 为准，且带 selectionSeq 乱序保护。 */
 export async function hydrateVaultConversations(
   vaultId: string | null | undefined,
   options?: { force?: boolean; requestedConversationId?: string | null },
@@ -1378,10 +1376,14 @@ export async function sendPersistedTurn(
     contextFailed?: boolean;
     previewScene?: string | null;
     preStreamSignal?: AbortSignal;
+    targetConversationId?: string | null;
+    expectedSelectionSeq?: number;
   },
 ): Promise<PersistedSendResult | null> {
   if (params.preStreamSignal?.aborted) return null;
   const store = getStore(vaultId);
+  if (params.expectedSelectionSeq !== undefined && store.selectionSeq !== params.expectedSelectionSeq) return null;
+  if (params.targetConversationId !== undefined && store.snapshot.activeConversationId !== params.targetConversationId) return null;
   const turnOpId = params.input.operationId || newOperationId();
   if (store.snapshot.loadingThread || (store.snapshot.activeConversationId && store.activeStreams.has(store.snapshot.activeConversationId))) return null;
 
