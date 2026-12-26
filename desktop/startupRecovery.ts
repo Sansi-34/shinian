@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeFingerprint, keyFilePath, loadVaultMasterKey, saveVaultMasterKey } from './keyStore.js';
+import { computeFingerprint, ensureKeyStoreDir, keyFilePath, loadVaultMasterKey, saveVaultMasterKey } from './keyStore.js';
 import { parseRecoveryEnvelopeJson, unlockWithRecoveryKey, type RecoveryKeyEnvelope } from './recoveryKey.js';
 import { assertNoLinkChain, inspectVaultForOpen } from './vaultManager.js';
 
@@ -50,10 +50,10 @@ function assertUnchanged(file: string, expected: Buffer | null) {
 
 function matchIdentity(target: { vaultId: string; masterKeyFingerprint: string }, envelope: RecoveryKeyEnvelope) {
   if (target.vaultId.toLowerCase() !== envelope.vaultId.toLowerCase()) {
-    throw new RecoveryInputError('该恢复密钥属于另一个工作空间，请选择当前工作空间导出的文件。');
+    throw new RecoveryInputError('该恢复密钥属于另一个工作空间（vaultId 不匹配），请选择当前工作空间导出的文件。');
   }
   if (target.masterKeyFingerprint !== envelope.masterKeyFingerprint) {
-    throw new RecoveryInputError('恢复密钥的指纹与工作空间不符，请核对导出文件和原工作空间。');
+    throw new RecoveryInputError('恢复密钥的指纹与当前工作空间不符，请核对导出文件和原工作空间。');
   }
 }
 
@@ -65,8 +65,31 @@ export interface StartupRecoveryRequest {
   canWrite: () => boolean;
 }
 
+interface StartupRecoveryImportResult {
+  vaultId: string;
+  masterKeyFingerprint: string;
+  backend: 'safeStorage' | 'passphrase';
+}
+
+export async function importRecoveryEnvelopeFileForVault(options: {
+  filePath: string;
+  passphrase: string;
+  vaultPath: string;
+  keyStoreDir: string;
+}): Promise<StartupRecoveryImportResult> {
+  const result = await restoreFromEnvelope({
+    ...options, chooseFile: async () => options.filePath, prompt: async () => options.passphrase, canWrite: () => true,
+  });
+  if (!result || result === 'already-openable') throw new RecoveryInputError('未执行导入，请先核对当前密钥和恢复文件。');
+  return result;
+}
+
 /** 返回 true 后调用方仍须走正常的 openVault、锁、Core 和启动校验。 */
 export async function recoverStartupKey(request: StartupRecoveryRequest): Promise<boolean> {
+  return (await restoreFromEnvelope(request)) !== false;
+}
+
+async function restoreFromEnvelope(request: StartupRecoveryRequest): Promise<StartupRecoveryImportResult | 'already-openable' | false> {
   const { vaultPath, keyStoreDir } = request;
   const target = await inspectVaultForOpen(vaultPath, { keyStoreDir });
   const { vaultId } = target.document;
@@ -80,7 +103,7 @@ export async function recoverStartupKey(request: StartupRecoveryRequest): Promis
       if (computeFingerprint(current) !== target.document.masterKeyFingerprint) {
         throw new RecoveryInputError('现有密钥可以解密，但与当前工作空间不匹配。请核对工作空间，保留原密钥。');
       }
-      return true;
+      return 'already-openable';
     } catch (error) {
       if (!canRecoverStartupKey('open', (error as { code?: string }).code ?? null)) throw error;
     } finally {
@@ -102,8 +125,9 @@ export async function recoverStartupKey(request: StartupRecoveryRequest): Promis
     const checked = await inspectVaultForOpen(vaultPath, { keyStoreDir });
     matchIdentity(checked.document, envelope);
     assertUnchanged(live, original);
-    stage = fs.mkdtempSync(path.join(checked.keyStoreDir, '.recovery-'));
-    await saveVaultMasterKey(vaultId, stage, unlocked);
+    const dir = ensureKeyStoreDir('密钥托管目录', checked.keyStoreDir);
+    stage = fs.mkdtempSync(path.join(dir, '.recovery-'));
+    const { backend } = await saveVaultMasterKey(vaultId, stage, unlocked);
     const verified = await loadVaultMasterKey(vaultId, stage);
     try {
       if (computeFingerprint(verified) !== envelope.masterKeyFingerprint) {
@@ -126,7 +150,7 @@ export async function recoverStartupKey(request: StartupRecoveryRequest): Promis
       assertUnchanged(live, original);
     }
     fs.renameSync(staged, live);
-    return true;
+    return { vaultId, masterKeyFingerprint: envelope.masterKeyFingerprint, backend };
   } finally {
     unlocked.fill(0);
     if (stage) {

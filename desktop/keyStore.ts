@@ -367,7 +367,7 @@ export function keyFilePath(vaultId: string, keyStoreDir: string): string {
  * 已存在段：`lstat` 拒绝符号链接/目录联接，`realpathSync.native` 必须与字面一致；
  * 缺失段：只在已验证的真实祖先下逐级 `mkdir`（非 recursive），不做字面路径回退。
  */
-function ensureKeyStoreDir(label: string, rawDir: string): string {
+export function ensureKeyStoreDir(label: string, rawDir: string): string {
   if (typeof rawDir !== 'string' || rawDir.length === 0) {
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, `${label} 为空`);
   }

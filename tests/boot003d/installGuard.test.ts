@@ -878,3 +878,79 @@ test('旧文件必须同时匹配原路径与内容，用户改过的文件对�
   assert.equal(read(secondMap), edited);
   assert.equal(read(path.join(dest, second, '0.bak')), 'exe-0.1.2');
 });
+
+test('多文件半移动回滚优先还原 shinian.exe 不被未动过的外部修改/独占文件死锁，且清理截断 files.tsv', { skip: !windows }, async t => {
+  const { dest, build, appKey } = scenario(t);
+  const current = await build('0.1.1');
+  const next = await build('0.1.2');
+  current.run('install');
+
+  const exe = path.join(dest, 'shinian.exe');
+  const readme = path.join(dest, 'readme.txt');
+
+  // 场景 A：0.bak 已有 shinian.exe（已移走），1.bak 不存在且 1.new 存在（尚未动 readme.txt），
+  // 同时外部修改了 readme.txt，且残留截断的 files.tsv 与 files.tsv.tmp。
+  const idA = randomUUID().replaceAll('-', '');
+  const workA = ensureDir(path.join(dest, 'Shinian-previous-' + idA));
+  const bak0A = path.join(workA, '0.bak');
+  fs.renameSync(exe, bak0A);
+  writeTextFile(path.join(workA, '0.new'), 'exe-0.1.2');
+  writeTextFile(path.join(workA, '1.new'), 'unchanged');
+  writeTextFile(path.join(workA, 'files.tsv'), 'Backup\tSHA256\tKind\tOriginal\n0.bak\t' + digest(bak0A).slice(0, 12));
+  writeTextFile(path.join(workA, 'files.tsv.tmp'), '\ufeffBackup\tSHA256\tKind\tOri');
+  const origReadmeHash = digest(readme);
+  writeTextFile(readme, 'user-edited-readme');
+  const journalA = [
+    dest, next.id, idA, 'install', 'moving', digest(next.un),
+    `0,${digest(bak0A)};1,${origReadmeHash}`,
+  ].join('|');
+  execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journalA, '/f'], { windowsHide: true });
+
+  // 先恢复并保留用户刚编辑的文件，用户核对后可再次运行同一包，且能找回编辑前的副本。
+  assert.match(next.run('install', 1), /已恢复/);
+  assert.equal(read(exe), 'exe-0.1.1');
+  assert.equal(read(readme), 'user-edited-readme');
+  assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+  next.run('install');
+  const backup = fs.readdirSync(dest).find(name => name.startsWith('Shinian-previous-'));
+  assert.ok(backup);
+  assert.equal(read(path.join(dest, backup, '1.bak')), 'user-edited-readme');
+  assert.equal(read(exe), 'exe-0.1.2');
+  assert.equal(fs.existsSync(workA), false, '截断 files.tsv 与旧半移动工作目录必须被彻底清理');
+  assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+
+  // 场景 B：模拟 0.bak 已移走 shinian.exe，未移动的 readme.txt 被独占占用，同时存在 0 字节 files.tsv。
+  // 即使后续新安装因 readme.txt 被锁而返回 1，Recover()->Rollback() 必须先把 shinian.exe 还原回原位而非滞留 .bak！
+  const third = await build('0.1.3');
+  const idB = randomUUID().replaceAll('-', '');
+  const workB = ensureDir(path.join(dest, 'Shinian-previous-' + idB));
+  const bak0B = path.join(workB, '0.bak');
+  fs.renameSync(exe, bak0B);
+  writeTextFile(path.join(workB, '0.new'), 'exe-0.1.3');
+  writeTextFile(path.join(workB, '1.new'), 'unchanged');
+  writeTextFile(path.join(workB, 'files.tsv'), '');
+  const journalB = [
+    dest, third.id, idB, 'install', 'moving', digest(third.un),
+    `0,${digest(bak0B)};1,${digest(readme)}`,
+  ].join('|');
+  execFileSync('reg.exe', ['add', appKey, '/v', 'ShinianPending', '/d', journalB, '/f'], { windowsHide: true });
+
+  const lock = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$f=[IO.File]::Open($env:TEST_LOCK_FILE,"Open","Read","None"); try { [Console]::WriteLine("locked"); [Console]::ReadLine() } finally { $f.Dispose() }'],
+    { windowsHide: true, env: { ...process.env, TEST_LOCK_FILE: readme }, timeout: 30_000 });
+  const done = once(lock, 'exit');
+  try {
+    const [signal] = await Promise.race([once(lock.stdout, 'data'), done]);
+    assert.match(String(signal), /locked/);
+    // 新安装自身因 readme.txt 被锁而失败，但 shinian.exe 必须已在 Recover 回滚阶段安全回到原位
+    assert.match(third.run('install', 1), /文件占用/);
+    assert.equal(read(exe), 'exe-0.1.2', '即使未移动文件被占用，已移走的 shinian.exe 也必须先还原回原位');
+    assert.equal(fs.existsSync(workB), false, '0 字节 files.tsv 与空 workB 必须清理完毕');
+    assert.equal(reg(['query', appKey, '/v', 'ShinianPending']).status, 1);
+  } finally {
+    lock.stdin.end('\n');
+    await done;
+  }
+
+  next.run('remove');
+});

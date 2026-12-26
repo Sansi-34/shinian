@@ -6,7 +6,7 @@ import { after, afterEach, test } from 'node:test';
 import { computeFingerprint, keyFilePath, loadVaultMasterKey, saveVaultMasterKey, setSafeStorage } from '../../desktop/keyStore.js';
 import { createRecoveryEnvelope } from '../../desktop/recoveryKey.js';
 import { canRecoverStartupKey, readRecoveryFile, recoverStartupKey, type StartupRecoveryRequest } from '../../desktop/startupRecovery.js';
-import { resolveStartupFailureAction } from '../../desktop/startupVault.js';
+import { promptStartupFailure } from '../../desktop/startupVault.js';
 import { openVault } from '../../desktop/vaultManager.js';
 import { cleanupTempRoots, ensureDir, makeTempRoot, writeTextFile } from './helpers.js';
 
@@ -56,7 +56,7 @@ test('启动失败只在打开既有库且本机密钥不可用时提供导入�
   }
   for (const success of [false, true]) {
     let calls = 0;
-    const action = await resolveStartupFailureAction({
+    const action = await promptStartupFailure({
       canRetry: false, canReselect: true, choose: async () => assert.fail(),
       ask: async (buttons, cancelId) => {
         assert.deepEqual(buttons, ['导入恢复密钥', '重新选择工作空间', '退出']);

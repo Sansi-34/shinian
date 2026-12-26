@@ -146,7 +146,7 @@ import {
   resolveDesktopRuntimePaths,
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
-import { confirmStartupVault, planStartupVault, resolveStartupFailureAction } from './startupVault.js';
+import { confirmStartupVault, isKeyRecoveryErrorCode, planStartupVault, promptStartupFailure } from './startupVault.js';
 import { canRecoverStartupKey, readRecoveryFile, RecoveryInputError } from './startupRecovery.js';
 import { hasRecoveryPrompt, offerStartupRecovery } from './window/recoveryPrompt.js';
 import { evaluateMigrationGate } from './migrationGate.js';
@@ -3817,9 +3817,9 @@ async function bootstrap(): Promise<void> {
       const recover = canReselect && canRecoverStartupKey(mode, nativeErrorCodeOf(error))
         ? () => offerStartupRecovery(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null)
         : undefined;
-      let action: Awaited<ReturnType<typeof resolveStartupFailureAction>> = { kind: 'exit' };
+      let action: Awaited<ReturnType<typeof promptStartupFailure>> = { kind: 'exit' };
       try {
-        action = await resolveStartupFailureAction({
+        action = await promptStartupFailure({
           canRetry,
           canReselect,
           recover,
@@ -3829,7 +3829,8 @@ async function bootstrap(): Promise<void> {
             message: rejection?.message ?? detail,
             detail: [
               `数据目录：${vaultPath}`,
-              ...(recover ? ['若有该工作空间导出的恢复密钥文件和口令，可直接导入后重试。'] : []),
+              ...(recover ? ['若有该工作空间导出的恢复密钥文件和口令，可直接导入后重试。']
+                : isKeyRecoveryErrorCode(nativeErrorCodeOf(error)) ? ['请先核对工作空间和原密钥。不会覆盖现有的可解密密钥。'] : []),
               ...(rejection?.detail ?? []),
               '',
               `日志：${logFilePath}`,

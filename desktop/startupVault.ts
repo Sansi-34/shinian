@@ -1,12 +1,12 @@
 /**
- * 启动前只读判断。安装器可能刚刚补建了空 data/，目录存在并不能证明仍是上次的工作空间。
- * 只有正常首启才静默新建。切换路径、身份变化或本机配置损坏时，让用户先确认。
+ * 启动前只读判断与恢复密钥引导。安装器可能刚刚补建了空 data/，目录存在并不能证明仍是上次的工作空间。
+ * 只有正常首启才静默新建。切换路径、同源双副本、身份变化或本机配置损坏时，让用户先确认。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DesktopRuntimePaths } from './appPaths.js';
 import { assertNoLinkChain, probeVaultDirectory } from './vaultManager.js';
-import { SHINIAN_DIR_NAME, VAULT_JSON_FILE_NAME } from './vaultTypes.js';
+import { APP_CONFIG_FILE_NAME, SHINIAN_DIR_NAME, VAULT_JSON_FILE_NAME } from './vaultTypes.js';
 import type { LoadAppConfigResult } from './vaultTypes.js';
 
 export interface StartupTarget {
@@ -22,6 +22,17 @@ type Inspection =
   | { kind: 'vault'; id: string }
   | { kind: 'empty' }
   | { kind: 'blocked'; reason: string };
+
+const KEY_RECOVERY_ERROR_CODES = new Set([
+  'vault_key_missing',
+  'vault_key_corrupt',
+  'vault_key_unavailable',
+  'vault_fingerprint_mismatch',
+]);
+
+export function isKeyRecoveryErrorCode(code: string | null | undefined): boolean {
+  return typeof code === 'string' && KEY_RECOVERY_ERROR_CODES.has(code);
+}
 
 function inspect(dir: string): Inspection {
   try {
@@ -41,6 +52,19 @@ function inspect(dir: string): Inspection {
 function samePath(a: string, b: string): boolean {
   const normalize = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
   return normalize(a) === normalize(b);
+}
+
+/** 判断某路径是否像是另一份拾念安装目录下的默认 data/（同级存在主程序或 app-data/app-config.json）。 */
+function looksLikeInstallDirDefaultVault(vaultDir: string): boolean {
+  if (path.basename(vaultDir).toLowerCase() !== 'data') return false;
+  const parent = path.dirname(vaultDir);
+  if (!parent || samePath(parent, vaultDir)) return false;
+  try {
+    return fs.existsSync(path.join(parent, 'shinian.exe'))
+      || fs.existsSync(path.join(parent, 'app-data', APP_CONFIG_FILE_NAME));
+  } catch {
+    return false;
+  }
 }
 
 /** 卸载重装后若只剩密钥信封，配置丢失也不能把它当成从未使用过的安装。 */
@@ -70,17 +94,26 @@ export function planStartupVault(
 
   const here = probe(local);
   if (active) {
-    const previous = samePath(active, local) ? here : probe(active);
+    const isSameAsLocal = samePath(active, local);
+    const previous = isSameAsLocal ? here : probe(active);
     const expected = vaults.find(v => samePath(v.vaultPath, active))?.vaultId.toLowerCase();
+
+    // 路径失效和移动磁盘暂时离线难以区分。只有上次选择仍可核实时才自动继续。
+    if (!isSameAsLocal && previous.kind === 'vault' && here.kind === 'vault' && here.id === previous.id &&
+        (!expected || expected === previous.id) &&
+        !vaults.some(v => samePath(v.vaultPath, local) && v.vaultId.toLowerCase() === here.id)) {
+      // 既有两条记录时，以用户最后一次选择为准。首次发现随行副本时先核实。
+      if (paths.mode === 'portable-install-dir' && looksLikeInstallDirDefaultVault(active)) {
+        warnings.push('当前安装目录和原安装目录有同一工作空间的两份副本，内容可能不同。请确认要打开的位置。' +
+          '\n原安装目录中的工作空间：' + active);
+        return open(local);
+      }
+      warnings.push('发现同一工作空间的两份副本，内容可能不同。请确认是否继续使用上次的目录。' +
+        '\n上次使用：' + active + '\n默认 data/ 中的副本：' + local);
+      return open(active);
+    }
     if (previous.kind === 'vault') {
       if (expected && previous.id !== expected) warnings.push('原目录里的工作空间已更换。\n' + active);
-      // 同一 vaultId 的两份数据库可以独立增长。两条路径均已打开过时尊重最后一次选择。
-      // 整个安装目录被复制到新位置时，新副本还未登记，先让用户核实两个路径。
-      if (!samePath(active, local) && here.kind === 'vault' && here.id === previous.id &&
-          !vaults.some(v => samePath(v.vaultPath, local) && v.vaultId.toLowerCase() === here.id)) {
-        warnings.push('发现同一工作空间的两份副本，内容可能不同。请确认要继续使用的目录。' +
-          '\n上次使用：' + active + '\n当前安装目录中的副本：' + local);
-      }
       return open(active);
     }
     warnings.push('上次使用的工作空间无法打开。\n' + active +
@@ -136,37 +169,46 @@ export async function confirmStartupVault(
 
 export type StartupFailureAction =
   | { readonly kind: 'retry' }
+  | { readonly kind: 'import-recovery-key' }
   | { readonly kind: 'reselect'; readonly vaultPath: string }
   | { readonly kind: 'exit' };
 
 /**
- * 启动打开工作空间失败时的交互决策：支持在误选非工作空间目录或不可用目录时直接重新选择，
- * 避免被迫退出重启。
+ * 启动打开工作空间失败时的交互决策：
+ * - 密钥缺失/无法解封时提供「导入恢复密钥」入口，打破启动死锁；
+ * - 误选非工作空间目录或不可用目录时支持直接重新选择工作空间，无需退出重启。
  */
 export async function resolveStartupFailureAction(options: {
   readonly canRetry: boolean;
   readonly canReselect: boolean;
-  readonly recover?: () => Promise<boolean>;
+  readonly canImportRecoveryKey?: boolean;
   readonly ask: (buttons: string[], cancelId: number) => Promise<number>;
   readonly choose: () => Promise<string | null>;
 }): Promise<StartupFailureAction> {
   const buttons: string[] = [];
-  if (options.recover) buttons.push('导入恢复密钥');
+  if (options.canImportRecoveryKey) buttons.push('导入恢复密钥');
   if (options.canRetry) buttons.push('重试');
   if (options.canReselect) buttons.push('重新选择工作空间');
   buttons.push('退出');
   const cancelId = buttons.length - 1;
+  const choice = await options.ask(buttons, cancelId);
+  const label = buttons[choice];
+  if (label === '导入恢复密钥') return { kind: 'import-recovery-key' };
+  if (label === '重试') return { kind: 'retry' };
+  if (label === '重新选择工作空间') {
+    const picked = await options.choose();
+    if (picked) return { kind: 'reselect', vaultPath: picked };
+  }
+  return { kind: 'exit' };
+}
+
+/** 取消或导入失败后回到原选择框，不重复启动、不写配置。 */
+export async function promptStartupFailure(options: Omit<Parameters<typeof resolveStartupFailureAction>[0], 'canImportRecoveryKey'> & {
+  readonly recover?: () => Promise<boolean>;
+}): Promise<Exclude<StartupFailureAction, { kind: 'import-recovery-key' }>> {
   for (;;) {
-    const label = buttons[await options.ask(buttons, cancelId)];
-    if (label === '导入恢复密钥' && options.recover) {
-      if (await options.recover()) return { kind: 'retry' };
-      continue;
-    }
-    if (label === '重试') return { kind: 'retry' };
-    if (label === '重新选择工作空间') {
-      const picked = await options.choose();
-      if (picked) return { kind: 'reselect', vaultPath: picked };
-    }
-    return { kind: 'exit' };
+    const action = await resolveStartupFailureAction({ ...options, canImportRecoveryKey: Boolean(options.recover) });
+    if (action.kind !== 'import-recovery-key') return action;
+    if (await options.recover?.()) return { kind: 'retry' };
   }
 }
