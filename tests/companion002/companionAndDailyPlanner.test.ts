@@ -870,3 +870,108 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
   assert.match(homeSrc, /preStreamAbortRef\.current\?\.abort\(\)/);
   assert.match(homeSrc, /preStreamSignal:\s*preStreamController\.signal/);
 });
+
+test('C16 独立复审闭环回归：前置切会话防串台、后台流期间切空闲会话可发、hydrate 乱序防护、step0/http2 与多行 data SSE', async () => {
+  const { consumeSseEventStream } = await import('../../src/client/api/transport/index.ts');
+  const dailyMod = await import('../../src/server/dailyPlannerService.ts');
+  const apiMod = (await import('../../src/client/api.ts')).default;
+  const convStore = await import('../../src/client/v2/home/conversationStore.ts');
+
+  // 1) 多行 data: SSE 事件块按规范用 \n 拼接后正确解析
+  const enc = new TextEncoder();
+  const multiEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const multiStream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(enc.encode('event: delta\ndata: {"a":\ndata: 1,\ndata: "b":"ok"}\n\n'));
+      ctrl.close();
+    },
+  });
+  await consumeSseEventStream(multiStream, (event, data) => multiEvents.push({ event, data }));
+  assert.equal(multiEvents.length, 1);
+  assert.deepEqual(multiEvents[0], { event: 'delta', data: { a: 1, b: 'ok' } });
+
+  // 2) Markdown 列表兜底复用词边界 normalizePriority：step0 / http2 不误判为 P0/P2
+  const meta = { dateKey: '2026-12-26', weekday: '周六', timezone: 'Asia/Shanghai', modelId: 'test', durationMs: 50 };
+  const mdPlan = dailyMod.parseDailyPlanOutput(
+    '- 完成 step0 环境检查 20分钟\n- 排查 http2 代理超时 30分钟\n- [P0] 修复核心登录接口 40分钟\n- P2 清理旧截图',
+    meta,
+  );
+  assert.deepEqual(mdPlan.items.map((i) => i.priority), ['P1', 'P1', 'P0', 'P2']);
+
+  // 3) 前置期切会话不串台 + 后台流期间切空闲会话可正常发送 + hydrate 慢回包不覆写已切会话
+  const vault = `vault-c16-${Date.now()}`;
+  const makeConv = (id: string) => ({
+    id, title: id, titleSource: 'auto' as const, status: 'active' as const, topicId: null,
+    partnerMode: 'auto' as const, modelId: 'test', messageCount: 0, lastMessageAt: Date.now(),
+    archivedAt: null, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  const origSetActive = apiMod.setActiveConversation;
+  const origGetActive = apiMod.getActiveConversation;
+  const origGetConv = apiMod.getConversation;
+  const origStreamMsg = apiMod.streamConversationMessage;
+  const origList = apiMod.listConversations;
+  const streamedTargets: string[] = [];
+  let releaseHydrate!: () => void;
+  try {
+    apiMod.setActiveConversation = async (id: string) => ({ activeConversationId: id });
+    apiMod.listConversations = async () => ({ items: [makeConv('conv-a'), makeConv('conv-b')] });
+    apiMod.getConversation = async (id: string) => ({
+      conversation: makeConv(id),
+      messages: { items: [], nextBeforeSeq: null },
+      summary: null,
+      status: {
+        conversationId: id, generating: false, activeMessageId: null, userMessageId: null,
+        status: 'idle', content: '', startedAt: null, errorCode: null, degraded: null, lastMessage: null, summary: null,
+      },
+    });
+    apiMod.getActiveConversation = async () => {
+      await new Promise<void>((r) => { releaseHydrate = r; });
+      return {
+        conversation: makeConv('conv-a'),
+        messages: { items: [], nextBeforeSeq: null },
+        summary: null,
+        status: {
+          conversationId: 'conv-a', generating: false, activeMessageId: null, userMessageId: null,
+          status: 'idle', content: '', startedAt: null, errorCode: null, degraded: null, lastMessage: null, summary: null,
+        },
+      };
+    };
+    apiMod.streamConversationMessage = async (convId) => {
+      streamedTargets.push(convId);
+    };
+
+    // 3a) hydrateVaultConversations 挂起期间用户切到 conv-b，慢回包 conv-a 不得覆写回 conv-a
+    const hydPromise = convStore.hydrateVaultConversations(vault, { force: true });
+    await new Promise((r) => setTimeout(r, 10));
+    await convStore.selectVaultConversation(vault, 'conv-b');
+    releaseHydrate();
+    await hydPromise;
+    assert.equal(convStore.getVaultConversationSnapshot(vault).activeConversationId, 'conv-b');
+
+    // 3b) 在 conv-a 发起前置请求期间切到 conv-b：带 targetConversationId/expectedSelectionSeq 的 sendPersistedTurn 绝不串台发往 conv-b
+    await convStore.selectVaultConversation(vault, 'conv-a');
+    const originSeq = convStore.getVaultSelectionSeq(vault);
+    await convStore.selectVaultConversation(vault, 'conv-b');
+    const staleSend = await convStore.sendPersistedTurn(vault, {
+      turnId: 'turn-stale', input: { input: '旧会话消息' },
+      topicId: null, topicTitle: null, modelId: 'test',
+      longTermMemoryEnabled: false, allowLongTermMemory: false, allowHistoryRetrieval: false,
+      selectedResourceCount: 0, targetConversationId: 'conv-a', expectedSelectionSeq: originSeq,
+    });
+    assert.equal(staleSend, null, '前置期切会话后绝不得把原会话消息串台写入新会话');
+    assert.deepEqual(streamedTargets, []);
+  } finally {
+    apiMod.setActiveConversation = origSetActive;
+    apiMod.getActiveConversation = origGetActive;
+    apiMod.getConversation = origGetConv;
+    apiMod.streamConversationMessage = origStreamMsg;
+    apiMod.listConversations = origList;
+  }
+
+  // 4) HomeV2Page P2 静态护栏：previewAiContext 透传 signal、切会话中止前置请求并释放 submitting、锁定 targetConversationId
+  const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'HomeV2Page.tsx'), 'utf8');
+  assert.match(homeSrc, /api\.previewAiContext\(\{[\s\S]*?\},\s*preStreamController\.signal\)/);
+  assert.match(homeSrc, /targetConversationId:\s*originConvId/);
+  assert.match(homeSrc, /expectedSelectionSeq:\s*originSelectionSeq/);
+  assert.match(homeSrc, /setSubmitting\(false\);[\s\S]*?selectVaultConversation\(vaultId,\s*conv\.id\)/);
+});

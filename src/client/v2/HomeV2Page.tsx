@@ -79,6 +79,7 @@ import {
   cancelPersistedTurn,
   deleteVaultConversation,
   getVaultConversationSnapshot,
+  getVaultSelectionSeq,
   loadOlderConversationMessages,
   refreshConversationList,
   renameVaultConversation,
@@ -1177,7 +1178,9 @@ export default function HomeV2Page() {
 
   function startNewChat() {
     chatSessionRef.current += 1;
-    // 只中止旧的非持久化临时请求，绝不破坏/取消已有持久化会话的后台生成
+    // 只中止旧的前置路由与非持久化临时请求，绝不破坏/取消已有持久化会话的后台生成
+    preStreamAbortRef.current?.abort();
+    preStreamAbortRef.current = null;
     assistAbortRef.current?.abort();
     assistAbortRef.current = null;
     setSubmitting(false);
@@ -1674,7 +1677,9 @@ export default function HomeV2Page() {
     skipAmbiguity = false
   ) {
     const sessionToken = chatSessionRef.current;
-    // CONVERSATION-001：持久化会话生成脱离页面组件卸载，仅在用户主动点击「停止」时由 preStreamAbortRef 中止前置步骤
+    const originConvId = getVaultConversationSnapshot(vaultId).activeConversationId;
+    const originSelectionSeq = getVaultSelectionSeq(vaultId);
+    // CONVERSATION-001：持久化会话生成脱离页面组件卸载，仅在用户主动点击「停止」或前置期切换会话时由 preStreamAbortRef 中止前置步骤
     const preStreamController = new AbortController();
     preStreamAbortRef.current?.abort();
     preStreamAbortRef.current = preStreamController;
@@ -1798,7 +1803,7 @@ export default function HomeV2Page() {
             topicId: topicIdForTurn ?? undefined,
             refs: explicitRefsForSend,
             useMemory: allowLongTermMemory,
-          });
+          }, preStreamController.signal);
           candidateSources = ctxBundle.sources ?? [];
           droppedCandidates = (ctxBundle.dropped ?? []).map((d) => ({
             ref: d.ref,
@@ -1821,6 +1826,7 @@ export default function HomeV2Page() {
             resolvedTopicTitle = ctxBundle.topicState.title || resolvedTopicTitle;
           }
         } catch (ctxErr) {
+          if (preStreamController.signal.aborted || sessionToken !== chatSessionRef.current) return;
           if (ctxErr instanceof ApiError && ctxErr.status === 401) {
             throw ctxErr;
           }
@@ -1872,6 +1878,8 @@ export default function HomeV2Page() {
         contextFailed,
         previewScene,
         preStreamSignal: preStreamController.signal,
+        targetConversationId: originConvId,
+        expectedSelectionSeq: originSelectionSeq,
       });
 
       const chatRes = persisted?.response;
@@ -5774,6 +5782,13 @@ export default function HomeV2Page() {
                     aria-current={isActiveConv ? 'page' : undefined}
                     style={{ '--i': Math.min(i, 8) } as React.CSSProperties}
                     onClick={() => {
+                      // 切会话时递增会话令牌、中止未进入流式的前置请求并释放组件级 submitting，确保空闲目标会话可立即发送且零串台
+                      chatSessionRef.current += 1;
+                      preStreamAbortRef.current?.abort();
+                      preStreamAbortRef.current = null;
+                      assistAbortRef.current?.abort();
+                      assistAbortRef.current = null;
+                      setSubmitting(false);
                       setConfirmDeleteConvId(null);
                       setActiveAskId(null);
                       clearExtraTurns();

@@ -637,19 +637,17 @@ export async function refreshConversationList(
   }
 }
 
-/**
- * 首次挂载 / 切页回归 / 重启换端口恢复：
- *  - 始终以服务端 SQLite 为准恢复当前 Vault 的活跃会话和完整历史记录；
- *  - 若当前会话有客户端 SSE 正在运行，不打断也不覆盖实时增量，仅刷新列表。
- */
+export function getVaultSelectionSeq(vaultId: string | null | undefined): number { return getStore(vaultId).selectionSeq; }
+
+/** 首次挂载 / 切页回归 / 重启换端口恢复：以服务端 SQLite 为准，且带 selectionSeq 乱序保护。 */
 export async function hydrateVaultConversations(
   vaultId: string | null | undefined,
   options?: { force?: boolean; requestedConversationId?: string | null },
 ): Promise<void> {
   const store = getStore(vaultId);
   if (store.hydratePromise && !options?.force) return store.hydratePromise;
-
   const task = (async () => {
+    const hydrateSeq = store.selectionSeq;
     const firstHydrate = !store.snapshot.hydrated;
     emit(store, { hydrating: true, loadingThread: firstHydrate && store.snapshot.turns.length === 0 });
     try {
@@ -660,23 +658,11 @@ export async function hydrateVaultConversations(
           limit: 50,
         })
         .catch(() => null);
-
       const requestedId = options?.requestedConversationId?.trim() || null;
-
-      // 如果当前活跃会话已经有本客户端活着的 SSE 正在流式接收，保持零闪烁、不覆盖正在跳动的流！
       const currentActiveId = store.snapshot.activeConversationId;
-      if (
-        !requestedId
-        && currentActiveId
-        && store.activeStreams.has(currentActiveId)
-      ) {
+      if (!requestedId && currentActiveId && store.activeStreams.has(currentActiveId)) {
         const listRes = await listPromise;
-        emit(store, {
-          hydrated: true,
-          hydrating: false,
-          loadingThread: false,
-          ...(listRes ? { conversations: listRes.items ?? [] } : {}),
-        });
+        emit(store, { hydrated: true, hydrating: false, loadingThread: false, ...(listRes ? { conversations: listRes.items ?? [] } : {}) });
         return;
       }
 
@@ -686,6 +672,10 @@ export async function hydrateVaultConversations(
           api.getConversation(requestedId, { limit: 100 }),
           listPromise,
         ]);
+        if (store.selectionSeq !== hydrateSeq) {
+          emit(store, { hydrated: true, hydrating: false, ...(listRes ? { conversations: listRes.items ?? [] } : {}) });
+          return;
+        }
         const hasActiveStream = store.activeStreams.has(requestedId);
         const merged = mergePersistedMessagesToTurns(
           detail.conversation,
@@ -719,6 +709,10 @@ export async function hydrateVaultConversations(
         api.getActiveConversation({ limit: 100 }),
         listPromise,
       ]);
+      if (store.selectionSeq !== hydrateSeq) {
+        emit(store, { hydrated: true, hydrating: false, ...(listRes ? { conversations: listRes.items ?? [] } : {}) });
+        return;
+      }
 
       if (!activeRes.conversation || !activeRes.messages) {
         emit(store, {
@@ -747,10 +741,7 @@ export async function hydrateVaultConversations(
         activeRes.status ?? null,
         { keepOptimisticLoading: hasActiveStream },
       );
-      const generating =
-        activeRes.status?.generating === true
-        || hasActiveStream
-        || merged.some((t) => t.loading);
+      const generating = activeRes.status?.generating === true || hasActiveStream || merged.some((t) => t.loading);
 
       emit(store, {
         hydrated: true,
@@ -1451,10 +1442,14 @@ export async function sendPersistedTurn(
     contextFailed?: boolean;
     previewScene?: string | null;
     preStreamSignal?: AbortSignal;
+    targetConversationId?: string | null;
+    expectedSelectionSeq?: number;
   },
 ): Promise<PersistedSendResult | null> {
   if (params.preStreamSignal?.aborted) return null;
   const store = getStore(vaultId);
+  if (params.expectedSelectionSeq !== undefined && store.selectionSeq !== params.expectedSelectionSeq) return null;
+  if (params.targetConversationId !== undefined && store.snapshot.activeConversationId !== params.targetConversationId) return null;
   const turnOpId = params.input.operationId || newOperationId();
 
   // 1) 确保已有一个 SQLite 持久化的 conversationId
