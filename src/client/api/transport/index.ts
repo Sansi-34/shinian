@@ -219,25 +219,32 @@ export async function consumeSseEventStream(
       /* 忽略单条非 JSON SSE 片段 */
     }
   };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
-      let idx = buffer.indexOf('\n\n');
-      while (idx >= 0) {
-        dispatch(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 2);
-        idx = buffer.indexOf('\n\n');
-      }
-      if (buffer.trim()) dispatch(buffer);
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+  const drainEvents = () => {
     let index = buffer.indexOf('\n\n');
     while (index >= 0) {
       dispatch(buffer.slice(0, index));
       buffer = buffer.slice(index + 2);
       index = buffer.indexOf('\n\n');
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+        drainEvents();
+        if (buffer.trim()) dispatch(buffer);
+        break;
+      }
+      // 先拼接再规范化 CRLF，避免 \r\n 跨 chunk 边界时遗漏换行转换
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+      drainEvents();
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
     }
   }
 }

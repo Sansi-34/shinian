@@ -667,7 +667,7 @@ code {
   padding: 1px 5px;
   word-break: break-all;
 }
-pre:not(.v2-root *):not(.v2-chrome *) {
+pre:where(:not(.v2-root *):not(.v2-chrome *):not(.legacy-with-rail *)) {
   font-family: var(--font-mono);
   background: var(--ink);
   color: var(--paper);

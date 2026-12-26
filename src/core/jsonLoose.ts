@@ -36,7 +36,32 @@ export function stripThinkTagsStreaming(raw: string): string {
   return text.trimStart();
 }
 
-/** 安全清理非标准 JSON 语法（去 `//` 与块注释、转义字符串内裸换行/制表符、去尾逗号；不破坏字符串内 `https://`）。 */
+/** 从非字符串位置起跳过空白与 `//` / `/* *\/` 注释，返回下一个有效字符索引。 */
+function skipTrivia(raw: string, start: number): number {
+  let i = start;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i = i < raw.length ? i + 2 : raw.length;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/** 安全清理非标准 JSON 语法（去 `//` 与块注释、转义字符串内裸换行/制表符、仅在字符串外去尾逗号；绝不篡改字符串内内容）。 */
 export function sanitizeJsonCandidate(raw: string): string {
   let out = '';
   let inString = false;
@@ -64,21 +89,42 @@ export function sanitizeJsonCandidate(raw: string): string {
       i += 1;
       continue;
     }
+    if (ch === ',') {
+      const nextIdx = skipTrivia(raw, i + 1);
+      const nextCh = nextIdx < raw.length ? raw[nextIdx] : '';
+      if (nextCh === '}' || nextCh === ']') {
+        // 仅在字符串外部剥离尾逗号
+        continue;
+      }
+    }
     out += ch;
   }
-  return out.replace(/,\s*([}\]])/g, '$1').trim();
+  return out.trim();
 }
 
+/**
+ * 线性预算内扫描顶层平衡 JSON 切片（跳过字符串与 `//` / `/* *\/` 注释）：
+ * - 遇到顶层容器扫到末尾仍未闭合（典型 maxOutputTokens 截断），停止向其内部深入切取子数组/子对象，
+ *   既避免将 `requirements` 误抽为顶层数组，也防止连续未闭合 `{` 引发 O(N^2) 退化。
+ */
 function scanBalancedJsonSlices(text: string, allowArray: boolean): string[] {
   const slices: string[] = [];
-  for (let i = 0; i < text.length; i += 1) {
+  const stepBudget = Math.max(text.length * 4, 200_000);
+  let steps = 0;
+
+  for (let i = 0; i < text.length && steps < stepBudget; i += 1) {
+    steps += 1;
     const startCh = text[i];
     if (startCh !== '{' && (!allowArray || startCh !== '[')) continue;
+
     const stack: string[] = [startCh === '{' ? '}' : ']'];
     let inStr = false;
     let esc = false;
     let matchedEnd = -1;
-    for (let j = i + 1; j < text.length; j += 1) {
+    let mismatch = false;
+
+    for (let j = i + 1; j < text.length && steps < stepBudget; j += 1) {
+      steps += 1;
       const ch = text[j]!;
       if (inStr) {
         if (esc) esc = false;
@@ -87,6 +133,16 @@ function scanBalancedJsonSlices(text: string, allowArray: boolean): string[] {
         continue;
       }
       if (ch === '"') { inStr = true; continue; }
+      if (ch === '/' && text[j + 1] === '/') {
+        while (j + 1 < text.length && text[j + 1] !== '\n') { j += 1; steps += 1; }
+        continue;
+      }
+      if (ch === '/' && text[j + 1] === '*') {
+        j += 2;
+        while (j < text.length && !(text[j] === '*' && text[j + 1] === '/')) { j += 1; steps += 1; }
+        j += 1;
+        continue;
+      }
       if (ch === '{') stack.push('}');
       else if (ch === '[') stack.push(']');
       else if (ch === '}' || ch === ']') {
@@ -94,13 +150,18 @@ function scanBalancedJsonSlices(text: string, allowArray: boolean): string[] {
           stack.pop();
           if (stack.length === 0) { matchedEnd = j; break; }
         } else {
+          mismatch = true;
           break;
         }
       }
     }
+
     if (matchedEnd > i) {
       slices.push(text.slice(i, matchedEnd + 1));
       i = matchedEnd;
+    } else if (!mismatch && stack.length > 0) {
+      // 扫至文本末尾仍未闭合：视为截断容器，绝不继续钻入其内部抽取局部子数组/子对象
+      break;
     }
   }
   return slices;
@@ -120,7 +181,7 @@ function collectJsonCandidates(raw: string): string[] {
   };
   const jsonFences: string[] = [];
   const otherFences: string[] = [];
-  for (const m of text.matchAll(/\x60{3}([a-zA-Z0-9_-]*)\s*\r?\n?([\s\S]*?)\x60{3}/g)) {
+  for (const m of text.matchAll(/```([a-zA-Z0-9_-]*)\s*\r?\n?([\s\S]*?)```/g)) {
     const lang = (m[1] ?? '').trim().toLowerCase();
     const body = (m[2] ?? '').trim();
     if (!body) continue;
@@ -129,8 +190,8 @@ function collectJsonCandidates(raw: string): string[] {
   }
   jsonFences.forEach(push);
   otherFences.forEach(push);
-  const unclosed = text.match(/\x60{3}(?:jsonc?|json5)?\s*\r?\n?([\s\S]+)$/i);
-  if (unclosed?.[1]) push(unclosed[1].replace(/\x60{3}\s*$/, ''));
+  const unclosed = text.match(/```(?:jsonc?|json5)?\s*\r?\n?([\s\S]+)$/i);
+  if (unclosed?.[1]) push(unclosed[1].replace(/```\s*$/, ''));
   push(text);
   return out;
 }
@@ -158,7 +219,7 @@ export function parseJsonLoose(raw: string): unknown | null {
     if (trimmed.startsWith('{')) {
       const top = scanBalancedJsonSlices(trimmed, false);
       const firstIsRoot = top.length > 0 && trimmed.startsWith(top[0]!);
-      if (!firstIsRoot) return null;
+      if (!firstIsRoot) continue;
       const parsedRoot = tryParseJsonString(top[0]!);
       if (parsedRoot.ok && parsedRoot.value !== null && typeof parsedRoot.value === 'object') return parsedRoot.value;
     }

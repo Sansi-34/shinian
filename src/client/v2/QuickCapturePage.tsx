@@ -1,11 +1,11 @@
 // 拾念 V2 · 全局速记浮窗页（/quick-capture）
 // 供 Electron 全局快捷键（Alt+Shift+N / Ctrl+Shift+Space）秒开调用，也可在浏览器中直接使用：
-// - 自动聚焦多行输入框，Ctrl+Enter 1 秒记下念头；
+// - 自动聚焦多行输入框，Ctrl+Enter 1 秒记下念头（严格保护中文 IME 组合态 + 同步防重复提交锁）；
 // - 识别到 http(s):// 网址时支持一键存为「外部资料」或「记成念头」；
 // - 保存成功后通过同源 BroadcastChannel('shinian:data-sync') 通知主窗口即时刷新。
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import api from '../api';
+import api, { ApiError } from '../api';
 import { newOperationId, type Topic } from '../types';
 import { isDesktopRuntime } from '../desktop/bridge';
 import { useV2Theme } from './theme';
@@ -31,11 +31,21 @@ function broadcastDataSync(kind: 'capture_created' | 'resource_created') {
   }
 }
 
+function formatQuickCaptureError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    const bodyMsg = typeof err.body?.message === 'string' && err.body.message.trim() ? err.body.message.trim() : '';
+    return bodyMsg || err.message || fallback;
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export default function QuickCapturePage() {
   const [theme] = useV2Theme();
   const navigate = useNavigate();
   const desktop = isDesktopRuntime();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const savingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
 
   const [text, setText] = useState('');
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -45,6 +55,15 @@ export default function QuickCapturePage() {
   const [error, setError] = useState<string | null>(null);
 
   const detectedUrl = useMemo(() => extractFirstUrl(text), [text]);
+
+  const clearScheduledClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearScheduledClose, [clearScheduledClose]);
 
   useEffect(() => {
     const focusBox = () => {
@@ -72,16 +91,18 @@ export default function QuickCapturePage() {
     };
   }, []);
 
-  function dismissWindow() {
+  const dismissWindow = useCallback(() => {
+    clearScheduledClose();
     if (desktop) {
       window.close();
     } else {
       navigate('/', { replace: false });
     }
-  }
+  }, [clearScheduledClose, desktop, navigate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         dismissWindow();
@@ -89,11 +110,22 @@ export default function QuickCapturePage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [dismissWindow]);
+
+  function scheduleCloseAfterSave() {
+    clearScheduledClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setDoneNotice(null);
+      if (desktop) window.close();
+    }, 650);
+  }
 
   async function handleSaveCapture() {
     const clean = text.trim();
-    if (!clean || savingMode) return;
+    if (!clean || savingRef.current || savingMode) return;
+    clearScheduledClose();
+    savingRef.current = true;
     setSavingMode('capture');
     setError(null);
     setDoneNotice(null);
@@ -112,19 +144,19 @@ export default function QuickCapturePage() {
       broadcastDataSync('capture_created');
       setText('');
       setDoneNotice('✓ 已记入念头');
-      window.setTimeout(() => {
-        setDoneNotice(null);
-        if (desktop) window.close();
-      }, 650);
+      scheduleCloseAfterSave();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败，请稍后重试');
+      setError(formatQuickCaptureError(err, '保存失败，请稍后重试'));
     } finally {
+      savingRef.current = false;
       setSavingMode(null);
     }
   }
 
   async function handleSaveResource() {
-    if (!detectedUrl || savingMode) return;
+    if (!detectedUrl || savingRef.current || savingMode) return;
+    clearScheduledClose();
+    savingRef.current = true;
     setSavingMode('resource');
     setError(null);
     setDoneNotice(null);
@@ -145,13 +177,11 @@ export default function QuickCapturePage() {
       broadcastDataSync('resource_created');
       setText('');
       setDoneNotice('✓ 已存入外部资料库');
-      window.setTimeout(() => {
-        setDoneNotice(null);
-        if (desktop) window.close();
-      }, 650);
+      scheduleCloseAfterSave();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存外部资料失败');
+      setError(formatQuickCaptureError(err, '保存外部资料失败'));
     } finally {
+      savingRef.current = false;
       setSavingMode(null);
     }
   }
@@ -192,10 +222,13 @@ export default function QuickCapturePage() {
             className={styles.textarea}
             value={text}
             onChange={(e) => {
+              clearScheduledClose();
               setText(e.target.value);
               if (error) setError(null);
+              if (doneNotice) setDoneNotice(null);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                 e.preventDefault();
                 void handleSaveCapture();

@@ -184,11 +184,17 @@ function normalizeBucket(raw: unknown): TimeBucket {
   return 'afternoon';
 }
 
-function normalizePriority(raw: unknown): PlanPriority {
+function normalizePriority(raw: unknown, strict = false): PlanPriority {
   if (typeof raw !== 'string') return 'P1';
-  const v = raw.trim().toUpperCase();
-  if (v === 'P0' || /紧急|必做|高/.test(v)) return 'P0';
-  if (v === 'P2' || /低|备选|缓/.test(v)) return 'P2';
+  const v = raw.trim();
+  const upper = v.toUpperCase();
+  if (strict) {
+    if (/\bP0\b|\[P0\]|【P0】|必做|紧急/i.test(v)) return 'P0';
+    if (/\bP2\b|\[P2\]|【P2】|低优|备选|暂缓/i.test(v)) return 'P2';
+    return 'P1';
+  }
+  if (upper === 'P0' || /^(?:高|高优|高优先级|紧急|必做|HIGH|URGENT)$/i.test(v) || /\bP0\b|紧急|必做/i.test(v)) return 'P0';
+  if (upper === 'P2' || /^(?:低|低优|低优先级|备选|暂缓|LOW|OPTIONAL)$/i.test(v) || /\bP2\b|低优|备选|暂缓/i.test(v)) return 'P2';
   return 'P1';
 }
 
@@ -337,16 +343,14 @@ function parseMarkdownDailyPlanFallback(rawText: string): DailyPlanItem[] {
         cols = { b: idx(/时段|阶段|bucket/i), p: idx(/优先|级别|priority/i), t: idx(/事项|任务|动作|行动|内容|待办|目标|title|task/i), d: idx(/耗时|时长|预计|分钟|duration|time/i), w: idx(/理由|说明|原因|备注|why|note/i), tm: idx(/时间段|钟点|起止|排期|时间$/i) };
         continue;
       }
+      if (!cols || cols.t < 0) continue;
       let rowBucket: TimeBucket = bucket; let prio: PlanPriority = 'P1'; let title = ''; let mins: number | null = null; let why = ''; let tm = '';
-      if (cols) {
-        if (cols.b >= 0 && cells[cols.b]) { rowBucket = normalizeBucket(cells[cols.b]); bucket = rowBucket; }
-        if (cols.p >= 0 && cells[cols.p]) prio = normalizePriority(cells[cols.p]);
-        if (cols.t >= 0 && cells[cols.t]) title = cells[cols.t]!;
-        if (cols.d >= 0 && cells[cols.d]) mins = normalizeMinutes(cells[cols.d]);
-        if (cols.w >= 0 && cells[cols.w]) why = cells[cols.w]!;
-        if (cols.tm >= 0 && cells[cols.tm]) tm = cells[cols.tm]!;
-      }
-      if (!title) title = cells.filter((c) => c.length >= 2).sort((a, b) => b.length - a.length)[0] ?? '';
+      if (cols.b >= 0 && cells[cols.b]) { rowBucket = normalizeBucket(cells[cols.b]); bucket = rowBucket; }
+      if (cols.p >= 0 && cells[cols.p]) prio = normalizePriority(cells[cols.p]);
+      if (cols.t >= 0 && cells[cols.t]) title = cells[cols.t]!;
+      if (cols.d >= 0 && cells[cols.d]) mins = normalizeMinutes(cells[cols.d]);
+      if (cols.w >= 0 && cells[cols.w]) why = cells[cols.w]!;
+      if (cols.tm >= 0 && cells[cols.tm]) tm = cells[cols.tm]!;
       if (title.length >= 2) {
         const h = extractInlineHints(`${tm} ${title} ${why}`);
         items.push({ id: `item-${items.length + 1}`, title: title.slice(0, 180), bucket: rowBucket, priority: prio, estimatedMinutes: mins ?? h.estimatedMinutes ?? 30, why: why.slice(0, 240), suggestedStartTime: h.suggestedStartTime, suggestedEndTime: h.suggestedEndTime, scheduleByDefault: false });
@@ -362,7 +366,7 @@ function parseMarkdownDailyPlanFallback(rawText: string): DailyPlanItem[] {
       if (/晚上|晚间|夜|收尾|evening/i.test(plain)) { bucket = 'evening'; continue; }
       if (/暂缓|备选|稍后|以后|待定|later/i.test(plain)) { bucket = 'later'; continue; }
     }
-    const m = line.match(/^(?:(?:\d{1,2}[.、)）])|(?:[（(]\d{1,2}[）)])|(?:[①②③④⑤⑥⑦⑧⑨⑩])|(?:[-*•·▪▸>]\s*(?:\[[ xX]\]\s*)?))\s*(.+)$/) ?? line.match(/^(\[?(?:P[012])\]?[：:\s]+.+)$/i);
+    const m = line.match(/^(?:(?:\d{1,2}[.、)）])|(?:[（(]\d{1,2}[）)])|(?:[①②③④⑤⑥⑦⑧⑨⑩])|(?:[-*•·▪▸]\s*(?:\[[ xX]\]\s*)?))\s*(.+)$/) ?? line.match(/^(\[?(?:P[012])\]?[：:\s]+.+)$/i);
     if (!m) continue;
     const text = m[1]!.replace(/\*\*/g, '').replace(/\x60/g, '').trim();
     if (text.length < 2 || /^\x22[a-zA-Z_]+\x22\s*:/.test(text)) continue;
@@ -380,8 +384,11 @@ export function parseDailyPlanOutput(
   rawText: string,
   meta: { dateKey: string; weekday: string; timezone: string; modelId: string; durationMs: number },
 ): DailyPlanProposal {
+  const planListKeys = ['items', 'tasks', 'steps', 'actions', 'actionItems', 'todos', 'todoList', 'schedule', 'priorities', 'list'] as const;
   let rawObj = unwrapDailyPlanObject(parseJsonLoose(rawText));
-  if (!rawObj) {
+  const hasExplicitListField = (obj: Record<string, unknown> | null): boolean =>
+    Boolean(obj && planListKeys.some((k) => Array.isArray(obj[k])));
+  if (!rawObj || !hasExplicitListField(rawObj)) {
     const recovered = recoverTruncatedDailyPlanJson(rawText);
     if (recovered) rawObj = unwrapDailyPlanObject(recovered);
   }
@@ -392,6 +399,7 @@ export function parseDailyPlanOutput(
     }
     return { ...meta, summary: '已从模型回复中为你提取可执行行动项，勾选确认后再写入工作空间。', requirements: [], items: fallbackItems };
   }
+  const explicitEmptyArrayDeclared = hasExplicitListField(rawObj);
   const summary = typeof rawObj.summary === 'string' && rawObj.summary.trim()
     ? rawObj.summary.trim().slice(0, 400) : '已为你提炼核心需求并按时段排好优先级，勾选确认后再写入工作空间。';
   const requirements: DailyPlanRequirement[] = [];
@@ -409,14 +417,14 @@ export function parseDailyPlanOutput(
     const d = rec.detail ?? rec.description ?? rec.scope ?? rec.criteria;
     requirements.push({ id: `req-${requirements.length + 1}`, title, detail: typeof d === 'string' ? d.trim().slice(0, 300) : '', priority: normalizePriority(rec.priority) });
   }
-  const rawItems = (['items', 'tasks', 'steps', 'actions', 'actionItems', 'todos', 'todoList', 'schedule', 'priorities', 'list'] as const)
+  const rawItems = planListKeys
     .map((k) => rawObj![k]).find((v) => Array.isArray(v)) as unknown[] | undefined ?? [];
   const items: DailyPlanItem[] = [];
   for (const entry of rawItems) {
     if (items.length >= 10) break;
     if (typeof entry === 'string' && entry.trim()) {
       const h = extractInlineHints(entry);
-      items.push({ id: `item-${items.length + 1}`, title: entry.trim().slice(0, 200), bucket: 'afternoon', priority: normalizePriority(entry), estimatedMinutes: h.estimatedMinutes ?? 30, why: '', suggestedStartTime: h.suggestedStartTime, suggestedEndTime: h.suggestedEndTime, scheduleByDefault: false });
+      items.push({ id: `item-${items.length + 1}`, title: entry.trim().slice(0, 200), bucket: 'afternoon', priority: normalizePriority(entry, true), estimatedMinutes: h.estimatedMinutes ?? 30, why: '', suggestedStartTime: h.suggestedStartTime, suggestedEndTime: h.suggestedEndTime, scheduleByDefault: false });
       continue;
     }
     if (!entry || typeof entry !== 'object') continue;
@@ -435,8 +443,10 @@ export function parseDailyPlanOutput(
     });
   }
   if (items.length === 0) {
-    const fallbackItems = parseMarkdownDailyPlanFallback(rawText);
-    if (fallbackItems.length > 0) return { ...meta, summary, requirements, items: fallbackItems };
+    if (!explicitEmptyArrayDeclared) {
+      const fallbackItems = parseMarkdownDailyPlanFallback(rawText);
+      if (fallbackItems.length > 0) return { ...meta, summary, requirements, items: fallbackItems };
+    }
     throw new WorkspaceError(502, 'daily_plan_empty_items', { message: '这次没有从对话中提炼出可执行行动项，可以补充更多具体事项后再试。' });
   }
   return { ...meta, summary, requirements, items };
