@@ -570,7 +570,7 @@ export async function proposeDailyPlan(
       throw firstErr;
     }
     console.warn(
-      `[dailyPlanner.propose] first_parse_failed model=${row.modelId} len=${response.text.length} finish=${response.finishReason ?? 'unknown'} reasoningFallback=${Boolean(response.usedReasoningFallback)}`,
+      `[dailyPlanner.propose] first_parse_failed model=${row.modelId} len=${response.text.length} finish=${response.finishReason ?? 'unknown'}`,
     );
     // 严格遵守 P0-01 出站门禁：复用同一出站授权封装，仅收紧系统格式约束，零额外数据出站
     const retryResp = await invokePlannerModel(DAILY_PLAN_STRICT_RETRY_PROMPT, 0.1);

@@ -91,6 +91,39 @@ test('C01 思考模型 <think> 标签安全剥离（流式/非流式与 extractJ
   assert.deepEqual(JSON.parse(extracted), { summary: '先聚焦主线', items: [{ title: '修 bug' }] });
 });
 
+test('只有思考块时不返回隐藏内容，也不能把其中的 JSON 或清单作为正式规划', () => {
+  const meta = { dateKey: '2026-12-26', weekday: '周六', timezone: 'Asia/Shanghai', modelId: 'test', durationMs: 1 };
+  const plan = JSON.stringify({ items: [{ title: '未确认的计划' }] });
+  for (const raw of [
+    '<think>' + plan + '</think>', '<think>' + plan,
+    '<THINK mode="slow">\n- 未确认的计划\n</THINK >',
+    '<think>隐藏<think>内部</think>仍隐藏</think>',
+  ]) {
+    assert.equal(aiProvMod.stripThinkTags(raw), '');
+    assert.equal(aiProvMod.stripThinkTagsStreaming(raw), '');
+    assert.equal(aiProvMod.parseJsonLoose(raw), null);
+    assert.throws(() => aiProvMod.extractJsonText(raw));
+    assert.throws(() => aiProvMod.parseAssistCaptureOutput(raw));
+    assert.throws(() => companionMod.parseCompanionOutput(raw), /empty_companion_response/);
+    assert.throws(() => dailyMod.parseDailyPlanOutput(raw, meta), { error: 'daily_plan_invalid_json' });
+  }
+});
+
+test('分块、带属性、嵌套和截断时只展示标签外的正文', () => {
+  const raw = '开始<Think data-x="a">隐藏<think>内部</think>仍隐藏</THINK >结束<think>截断';
+  for (let i = 0; i <= raw.length; i += 1) {
+    const prefix = raw.slice(0, i);
+    for (const visible of [aiProvMod.stripThinkTagsStreaming(prefix), aiProvMod.visibleReplyPrefix(prefix), companionMod.partialAnswerText(prefix)]) {
+      assert.ok('开始结束'.startsWith(visible), '流式展示应始终为最终正文的前缀');
+    }
+  }
+  assert.equal(aiProvMod.stripThinkTags(raw), '开始结束');
+  assert.equal(aiProvMod.stripThinkTags('普通比较 2 < 3，保留 <thinking>'), '普通比较 2 < 3，保留 <thinking>');
+  assert.equal(aiProvMod.stripThinkTags('<think/>正文'), '正文');
+  assert.equal(aiProvMod.stripThinkTags('  正文  <think mode="unfinished"'), '正文');
+  assert.equal(aiProvMod.stripThinkTagsStreaming('正文  <thi'), '正文  ');
+});
+
 test('C02 自然 Markdown 伙伴回答解析（绝不因无 JSON 壳而丢弃回答，并兼容旧 JSON）', () => {
   // 1) 自然 Markdown + 末尾引用标记
   const res1 = companionMod.parseCompanionOutput(

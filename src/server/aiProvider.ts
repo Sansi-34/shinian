@@ -251,8 +251,6 @@ export type ModelCallResult = {
   outbound: OutboundLedger | null;
   /** 模型结束原因（如 stop / length），用于判断是否被 maxOutputTokens 截断。 */
   finishReason?: string;
-  /** 正文为空而回落到 reasoningText 时为 true，供结构化解析层判断是否需要格式纠偏重试。 */
-  usedReasoningFallback?: boolean;
 };
 
 /**
@@ -380,14 +378,8 @@ export async function callModel(
       maxRetries: 0,
       abortSignal: controller.signal,
     });
-    const rawText = (result.text ?? '').trim();
-    // 兼容部分思考模型或中转站把输出放进 reasoningText 导致 result.text 为空
-    const fallbackReasoning =
-      typeof (result as { reasoningText?: unknown }).reasoningText === 'string'
-        ? ((result as { reasoningText?: string }).reasoningText ?? '').trim()
-        : '';
-    const usedReasoningFallback = !rawText && Boolean(fallbackReasoning);
-    const text = rawText || fallbackReasoning;
+    // 仅接受模型正文。推理通道可能带有未选用的候选操作或结构化草案。
+    const text = stripThinkTags(result.text ?? '');
     if (!text) {
       throw invalidResponse('模型返回了空文本（可能是思考过程耗尽输出长度或上游模型无响应）。');
     }
@@ -401,7 +393,6 @@ export async function callModel(
       durationMs: Date.now() - startedAt,
       outbound: ledger,
       ...(finishReason ? { finishReason } : {}),
-      ...(usedReasoningFallback ? { usedReasoningFallback: true } : {}),
     };
   } catch (error) {
     // 超时优先于取消判断：超时也通过 abort 触发，但必须归类为 timeout。
@@ -472,6 +463,7 @@ export async function streamModelText(
 
   const startedAt = Date.now();
   let full = '';
+  let visibleLength = 0;
   try {
     const result = streamText({
       model: provider.chatModel(config.modelId),
@@ -488,7 +480,11 @@ export async function streamModelText(
       resetIdle();
       if (part.type === 'text-delta') {
         full += part.text;
-        onDelta(part.text, full);
+        const visible = stripThinkTagsStreaming(full);
+        if (visible.length > visibleLength) {
+          onDelta(visible.slice(visibleLength), visible);
+          visibleLength = visible.length;
+        }
       } else if (part.type === 'error') {
         streamError = part.error;
         break;
@@ -500,9 +496,10 @@ export async function streamModelText(
     if (!sawFinish) {
       throw new AiError('incomplete_stream', '流式回复在完成前中断。', '模型响应流在结束信号前断开。');
     }
-    if (!full.trim()) throw invalidResponse('模型返回了空文本。');
+    const text = stripThinkTags(full);
+    if (!text) throw invalidResponse('模型没有返回可展示的正文。');
     const usage = await Promise.resolve(result.totalUsage).catch(() => undefined);
-    return { text: full, usage: usage ? mapUsage(usage) : null, durationMs: Date.now() - startedAt, outbound: ledger };
+    return { text, usage: usage ? mapUsage(usage) : null, durationMs: Date.now() - startedAt, outbound: ledger };
   } catch (error) {
     if (timedOut) throw new AiError('timeout', '请求超时。', `流式请求超过 ${idleTimeoutMs}ms 无数据。`);
     if (options.signal?.aborted) throw new AiError('cancelled', '已取消本次生成。', '用户已取消本次生成。');
@@ -665,6 +662,7 @@ function normalizeAssistDraft(rawDraft: z.infer<typeof assistDraftSchema>): Assi
 
 export function parseAssistCaptureOutput(raw: string): { reply: string; draft: AssistDraft | null } {
   const trimmed = stripThinkTags(raw);
+  if (!trimmed) throw invalidResponse('模型没有返回可展示的正文。');
 
   // 1) 新协议：正文在前，末尾附带 <shinian_draft>...</shinian_draft>
   const tagMatch = trimmed.match(/<shinian_draft>\s*([\s\S]*?)\s*<\/shinian_draft>/i);
@@ -1393,12 +1391,13 @@ export async function streamAssistCaptureWithAi(
       throw streamError;
     }
 
-    if (!fullRaw.trim()) {
-      throw invalidResponse('模型返回了空文本。');
+    const fullText = stripThinkTags(fullRaw);
+    if (!fullText) {
+      throw invalidResponse('模型没有返回可展示的正文。');
     }
 
     const hasUnclosedDraft =
-      fullRaw.includes('<shinian_draft>') && !fullRaw.includes('</shinian_draft>');
+      fullText.includes('<shinian_draft>') && !fullText.includes('</shinian_draft>');
     if (!sawFinish || finishReason === 'error' || hasUnclosedDraft) {
       throw new AiError(
         'incomplete_stream',
@@ -1410,7 +1409,7 @@ export async function streamAssistCaptureWithAi(
     }
 
     const totalUsage = await Promise.resolve(result.totalUsage).catch(() => undefined);
-    const parsed = parseAssistCaptureOutput(fullRaw);
+    const parsed = parseAssistCaptureOutput(fullText);
     const outbound = assistOutboundReport(grant, filter, (input.history ?? []).length, gate);
     return {
       reply: parsed.reply,

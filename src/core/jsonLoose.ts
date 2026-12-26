@@ -5,35 +5,59 @@
  * 外围杂文、字符串内裸换行、尾逗号的非标准 JSON 进行安全提取与解析。
  */
 
-/** 剥离思考模型 `<think>...</think>` 推理标签，保留正文；若全文都在 `<think>` 内则回退去标签壳。 */
-export function stripThinkTags(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || !/<think\b/i.test(trimmed)) return trimmed;
-  const withoutClosed = trimmed.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '').trim();
-  if (withoutClosed) {
-    const danglingIdx = withoutClosed.search(/<think\b/i);
-    if (danglingIdx > 0) return withoutClosed.slice(0, danglingIdx).trim();
-    if (danglingIdx === 0) return withoutClosed.replace(/^<think\b[^>]*>/i, '').trim();
-    return withoutClosed;
+/**
+ * 流式与最终结果共用一套可见性规则。思考块可以嵌套，缺少结束标签时丢弃余下内容。
+ * 正文为空也不把思考内容送回调用方，避免从中解析出看似有效的计划或来源。
+ */
+function visibleModelText(raw: string, streaming: boolean): string {
+  if (!raw.includes('<')) return streaming ? raw.trimStart() : raw.trim();
+  const tags = /<(\/?)think(?=[\s/>]|$)/gi;
+  const visible: string[] = [];
+  let depth = 0;
+  let cursor = 0;
+  for (let match = tags.exec(raw); match; match = tags.exec(raw)) {
+    if (depth === 0) visible.push(raw.slice(cursor, match.index));
+    // 引号中的 > 属于标签属性，不结束当前标签。
+    let quote = '';
+    let end = tags.lastIndex;
+    for (; end < raw.length; end += 1) {
+      const ch = raw[end]!;
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+    }
+    if (end === raw.length) {
+      cursor = end;
+      break;
+    }
+    const tail = raw.slice(tags.lastIndex, end).trim();
+    if (match[1]) {
+      if (!tail && depth > 0) depth -= 1;
+    } else if (!tail.endsWith('/')) depth += 1;
+    cursor = tags.lastIndex = end + 1;
   }
-  return trimmed.replace(/<\/?think\b[^>]*>/gi, '').trim();
+  if (depth === 0) {
+    let rest = raw.slice(cursor);
+    if (streaming) {
+      const lt = rest.lastIndexOf('<');
+      if (lt >= 0 && rest.length - lt < 8) {
+        const fragment = rest.slice(lt).toLowerCase();
+        if ('<think>'.startsWith(fragment) || '</think>'.startsWith(fragment)) rest = rest.slice(0, lt);
+      }
+    }
+    visible.push(rest);
+  }
+  const text = visible.join('');
+  return streaming ? text.trimStart() : text.trim();
 }
 
-/** 流式输出期间安全隐藏 `<think>...</think>`（含尚未闭合的思考块及半截标签前缀）。 */
+export function stripThinkTags(raw: string): string {
+  return visibleModelText(raw, false);
+}
+
 export function stripThinkTagsStreaming(raw: string): string {
-  if (!raw) return '';
-  let text = raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
-  const openIdx = text.search(/<think\b/i);
-  if (openIdx >= 0) {
-    text = text.slice(0, openIdx);
-  } else {
-    const lastLt = text.lastIndexOf('<');
-    if (lastLt >= Math.max(0, text.length - 8)) {
-      const tail = text.slice(lastLt).toLowerCase();
-      if ('<think>'.startsWith(tail) || '<think '.startsWith(tail)) text = text.slice(0, lastLt);
-    }
-  }
-  return text.trimStart();
+  return visibleModelText(raw, true);
 }
 
 /** 从非字符串位置起跳过空白与 `//` / `/* *\/` 注释，返回下一个有效字符索引。 */
