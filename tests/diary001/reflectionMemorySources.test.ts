@@ -102,6 +102,29 @@ test('来源更新后清空的字段不能再从日记或旧事件中补出', ()
   }
 });
 
+test('日记已获知更新版本时，缓存的较旧时间线和索引不能覆盖新标题或带回旧摘要', () => {
+  const ref = 'attempt:stale-preview';
+  const source: GrowthDiarySourceRef = {
+    sourceRef: ref, sourceRevision: 1, currentRevision: 4, title: '最新标题',
+    excerptSnapshot: '旧摘录', sourceStatus: 'updated', epistemicKind: 'fact',
+  };
+  const old = makeEvent({
+    sourceRef: ref, entityKind: 'attempt', title: '旧标题', factContent: '旧正文',
+    state: 'done', sourceRevision: 2,
+  });
+  const staleIndex = new Map([[ref, { ref, revision: 3, title: '旧索引', excerpt: '旧索引正文', href: null }]]);
+  for (const factEvents of [[], [old]]) {
+    for (const liveIndex of [undefined, staleIndex]) {
+      const result = buildDiaryMemorySourceCandidates({ diarySources: [source], factEvents, liveIndex, timezone: 'Asia/Shanghai' });
+      assert.equal(result.defaultSourceRef, ref);
+      assert.equal(result.options[0].revision, 4);
+      assert.equal(result.options[0].label, '最新标题');
+      assert.equal(result.options[0].excerpt, null);
+      assert.doesNotMatch(JSON.stringify(result.options), /旧|已完成/);
+    }
+  }
+});
+
 test('同一来源多次变更时优先保留新版本，时间线排序不能反转行动状态', () => {
   const sourceRef = 'attempt:once';
   const latest = makeEvent({

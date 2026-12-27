@@ -295,9 +295,13 @@ export function buildDiaryMemorySourceCandidates(input: {
   const deletedRefs = new Set<string>();
   const sourceStatusByRef = new Map<string, DiaryMemorySourceStatus>();
   const recordedRevisionByRef = new Map<string, number>();
+  const currentRevisionByRef = new Map<string, number>();
   for (const s of diarySources) {
     const ref = s.sourceRef.trim();
     if (!ref) continue;
+    if (s.currentRevision != null) {
+      currentRevisionByRef.set(ref, Math.max(currentRevisionByRef.get(ref) ?? 0, s.currentRevision));
+    }
     if (s.sourceRevision !== null && s.sourceRevision !== undefined) {
       recordedRevisionByRef.set(ref, s.sourceRevision);
     }
@@ -313,6 +317,13 @@ export function buildDiaryMemorySourceCandidates(input: {
 
   const byRef = new Map<string, CandidateBuildEntry>();
   let orderSeq = 0;
+
+  // 工作空间索引和当日日记可能来自两次请求，旧索引不能带回已经清空的标题、摘录或状态。
+  function latestIndex(ref: string, minRevision = 0) {
+    const live = liveIndex?.get(ref);
+    const known = Math.max(currentRevisionByRef.get(ref) ?? 0, minRevision);
+    return live && (live.revision ?? 0) >= known ? live : undefined;
+  }
 
   // 时间线可能按倒序返回。同一引用只采用最新版本，避免旧事件覆盖已完成的行动。
   const currentEvents = new Map<string, GrowthTimelineEvent>();
@@ -332,7 +343,11 @@ export function buildDiaryMemorySourceCandidates(input: {
   // 1. 当日真实投影事件（含状态、观察结果与发生时间）
   for (const [ref, evt] of currentEvents) {
     const isDeleted = deletedRefs.has(ref);
-    const live = liveIndex?.get(ref);
+    const eventRevision = evt.sourceRevision ?? evt.revision ?? 0;
+    // 日记服务已返回更新版本。由下方的日记来源分支展示最新可用标题和摘要。
+    if (eventRevision < (currentRevisionByRef.get(ref) ?? 0)) continue;
+    const live = latestIndex(ref, eventRevision);
+    const staleEvent = (live?.revision ?? 0) > eventRevision;
     const sourceType = diaryMemorySourceTypeOf(ref);
     const rawStatus = sourceStatusByRef.get(ref) ?? 'active';
     const baseRevision = recordedRevisionByRef.get(ref) ?? evt.sourceRevision;
@@ -345,15 +360,15 @@ export function buildDiaryMemorySourceCandidates(input: {
       live.revision > baseRevision;
     const option: DiaryMemorySourceOption = {
       sourceRef: ref,
-      label: isDeleted ? '原始来源已删除' : ((live ? live.title : evt.title) || ref),
+      label: isDeleted ? '原始来源已删除' : ((live ? live.title : evt.title) || '未命名记录'),
       excerpt: isDeleted ? null : ((live ? live.excerpt : evt.factContent.slice(0, 160)) || null),
       revision: isDeleted ? null : (live?.revision ?? evt.sourceRevision ?? evt.revision ?? null),
       status: isDeleted ? 'deleted' : (updatedFromLive ? 'updated' : rawStatus),
-      meta: isDeleted ? null : buildEventMeta(evt, timezone),
+      meta: isDeleted || staleEvent ? null : buildEventMeta(evt, timezone),
     };
     byRef.set(ref, {
       option,
-      priority: priorityForSource(sourceType, evt.state, ref === syncedCaptureRef),
+      priority: priorityForSource(sourceType, staleEvent ? null : evt.state, ref === syncedCaptureRef),
       occurredAt: Number.isFinite(evt.occurredAt) ? evt.occurredAt : 0,
       order: orderSeq++,
     });
@@ -363,8 +378,9 @@ export function buildDiaryMemorySourceCandidates(input: {
   for (const s of diarySources) {
     const ref = s.sourceRef.trim();
     if (!ref || byRef.has(ref)) continue;
+    if ((s.currentRevision ?? 0) < (currentRevisionByRef.get(ref) ?? 0)) continue;
     const isDeleted = deletedRefs.has(ref);
-    const live = liveIndex?.get(ref);
+    const live = latestIndex(ref);
     const sourceType = diaryMemorySourceTypeOf(ref);
     const updatedFromLive =
       !isDeleted &&
@@ -380,7 +396,7 @@ export function buildDiaryMemorySourceCandidates(input: {
     byRef.set(ref, {
       option: {
         sourceRef: ref,
-        label: isDeleted ? '原始来源已删除' : ((live ? live.title : s.title) || ref),
+        label: isDeleted ? '原始来源已删除' : ((live ? live.title : s.title) || '未命名记录'),
         excerpt: isDeleted ? null : ((live ? live.excerpt : status === 'updated' ? null : s.excerptSnapshot) || null),
         revision: isDeleted ? null : (live?.revision ?? s.currentRevision ?? s.sourceRevision ?? null),
         status,

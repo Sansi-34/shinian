@@ -363,13 +363,6 @@
   white-space: nowrap;
 }
 
-.sourceRefCode {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-3);
-  overflow-wrap: anywhere;
-}
-
 .sourceMetaText {
   font-size: 11px;
   color: var(--ink-3);

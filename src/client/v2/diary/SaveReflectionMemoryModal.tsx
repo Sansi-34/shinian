@@ -1,6 +1,6 @@
 /**
  * src/client/v2/diary/SaveReflectionMemoryModal.tsx
- * 独立「保存为个人记忆」弹窗组件（暂未接入页面）。
+ * 每日日记确认后使用的「保存为个人记忆」弹窗。
  *
  * 设计与安全约束：
  *  - 由父组件传入已确认的个人反思、可选的真实来源候选列表与保存回调；
@@ -674,9 +674,8 @@ export default function SaveReflectionMemoryModal({
                     <div className={styles.sourcePreview} data-testid="save-reflection-memory-source-preview">
                       <div className={styles.sourcePreviewMeta}>
                         <span className={styles.sourceTypeTag}>{selectedSource.typeLabel}</span>
-                        <span className={styles.sourceRefCode}>{selectedSource.sourceRef}</span>
                         {selectedSource.revision !== undefined && selectedSource.revision !== null && (
-                          <span className={styles.sourceMetaText}>v{selectedSource.revision}</span>
+                          <span className={styles.sourceMetaText}>第 {selectedSource.revision} 版</span>
                         )}
                         {selectedSource.status === 'updated' && (
                           <span className={styles.sourceUpdatedTag}>源记录已更新</span>
@@ -738,11 +737,8 @@ export default function SaveReflectionMemoryModal({
                       <li key={`${item.option.sourceRef || 'invalid'}-${idx}`} className={styles.excludedItem}>
                         <div className={styles.excludedHead}>
                           <span className={styles.excludedLabel}>
-                            {item.option.label || item.option.sourceRef || '未命名来源'}
+                            {item.option.label || '未命名来源'}
                           </span>
-                          {item.option.sourceRef && (
-                            <code className={styles.sourceRefCode}>{item.option.sourceRef}</code>
-                          )}
                         </div>
                         <p className={styles.excludedReason}>{item.reason}</p>
                       </li>
