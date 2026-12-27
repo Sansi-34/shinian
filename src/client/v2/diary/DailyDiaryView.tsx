@@ -13,30 +13,42 @@ import { timeInTimezone } from '../../scheduleTime';
 import {
   newOperationId,
   type DiaryDraftDisclosureApi,
-  type GrowthDiarySourceInput,
 } from '../../types';
 import { dayTimeLabel } from '../format';
 import { useLongTermMemoryEnabled } from '../preferences';
 import Button from '../ui/Button';
 import Pill from '../ui/Pill';
-import Spinner from '../ui/Spinner';
 import { withReturnTo } from '../ui/ReturnBar';
 import { useUnsavedWarning } from '../desktop/draftStore';
 import type {
   DailyDiaryRecord,
   DailyDiaryRevisionSnapshot,
-  GrowthDiarySourceRef,
   GrowthTimelineEvent,
   LiveSourceIndexEntry,
 } from './contracts';
 import {
+  buildSourceInputsFromDayEvents,
+  describeDiaryErrorCode,
   DIMENSION_LABEL,
   ENTITY_KIND_LABEL,
   formatDateHeading,
   OUTCOME_TEXT,
   shiftDateKey,
 } from './diaryProjection';
+import DailyDiaryAiDraftSection from './DailyDiaryAiDraftSection';
+import SaveReflectionMemoryModal, {
+  buildDiaryMemorySourceCandidates,
+  toCreateMemoryInput,
+  type DiaryTopicOption,
+  type SaveReflectionMemoryPayload,
+} from './SaveReflectionMemoryModal';
 import styles from '../GrowthDiaryV2Page.module.css';
+
+type DiaryNotice = {
+  tone: 'ok' | 'warn' | 'error';
+  text: string;
+  link?: { to: string; label: string; testId?: string };
+};
 
 interface DailyDiaryViewProps {
   dateKey: string;
@@ -53,67 +65,14 @@ interface DailyDiaryViewProps {
   onReloadWorkspace: () => Promise<void>;
   onOpenSourcesPanel: () => void;
   onSyncCaptureCreated?: () => void;
+  onMemoryCreated?: () => void;
+  topics?: readonly DiaryTopicOption[];
   aiReady?: boolean;
 }
 
 function describeDiaryApiError(err: unknown, fallback: string): string {
   if (!(err instanceof ApiError)) return fallback;
-  const code = err.body?.error;
-  const msg = err.body?.message;
-  switch (code) {
-    case 'revision_conflict':
-      return '这篇日记在其他标签页或操作中已被更新，请刷新后核对最新版本再保存。';
-    case 'diary_empty':
-      return msg || '正文与个人反思不能同时为空。';
-    case 'diary_no_day_sources':
-      return msg || '这一天在本地库中还没有可依据的念头、行动、资料或计划记录，AI 不会凭空编造经历。';
-    case 'ai_not_configured':
-      return '尚未配置 AI 模型。你仍可纯手动书写日记，或在「设置 → AI 模型」中按需配置。';
-    case 'ai_disabled':
-      return '当前 AI 模型配置已停用，未发起生成请求。';
-    case 'desktop_offline_remote_blocked':
-      return '当前处于严格离线模式，已阻止连接远程模型；你仍可纯手动书写日记。';
-    case 'network_level_not_granted':
-      return '当前联网级别未授权连接外部模型，未发起任何外部请求。';
-    case 'outbound_memory_denied':
-    case 'outbound_grant_violation':
-    case 'outbound_grant_missing':
-      return '出站安全门禁已拦截本次请求（0 字节外发），请检查个人记忆授权设置后重试。';
-    case 'cancelled':
-      return '已中止本次 AI 草稿生成。';
-    default:
-      return msg || fallback;
-  }
-}
-
-function buildSourceInputsFromDayEvents(
-  events: GrowthTimelineEvent[],
-  existingSources: readonly GrowthDiarySourceRef[]
-): GrowthDiarySourceInput[] {
-  const byRef = new Map<string, GrowthDiarySourceInput>();
-  for (const s of existingSources) {
-    if (s.sourceStatus === 'deleted') continue;
-    byRef.set(s.sourceRef, {
-      sourceRef: s.sourceRef,
-      sourceRevision: s.sourceRevision,
-      epistemicKind: s.epistemicKind,
-      excerptSnapshot: s.excerptSnapshot,
-      ...(s.title ? { title: s.title } : {}),
-      href: s.href ?? null,
-    });
-  }
-  for (const evt of events) {
-    if (evt.entityKind === 'diary_reflection') continue;
-    byRef.set(evt.sourceRef, {
-      sourceRef: evt.sourceRef,
-      sourceRevision: evt.sourceRevision,
-      epistemicKind: evt.epistemicKind,
-      excerptSnapshot: evt.factContent.slice(0, 180),
-      title: evt.title,
-      href: evt.href,
-    });
-  }
-  return [...byRef.values()];
+  return describeDiaryErrorCode(err.body?.error, err.body?.message, fallback);
 }
 
 export default function DailyDiaryView({
@@ -131,6 +90,8 @@ export default function DailyDiaryView({
   onReloadWorkspace,
   onOpenSourcesPanel,
   onSyncCaptureCreated,
+  onMemoryCreated,
+  topics = [],
   aiReady,
 }: DailyDiaryViewProps) {
   const heading = useMemo(() => formatDateHeading(dateKey, todayKey), [dateKey, todayKey]);
@@ -149,15 +110,44 @@ export default function DailyDiaryView({
   const [revisionNote, setRevisionNote] = useState('');
   const [originDraft, setOriginDraft] = useState<'manual' | 'ai_assisted_edited'>('manual');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<DiaryNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [refreshingSources, setRefreshingSources] = useState(false);
+
+  // 按需将已确认的个人反思保存为个人记忆（显式弹窗确认，绝不自动写入或调用 AI）
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [savingMemory, setSavingMemory] = useState(false);
+  const savingMemoryRef = useRef(false);
+  const syncCaptureBtnRef = useRef<HTMLButtonElement>(null);
+  const guideFocusTimerRef = useRef<number | null>(null);
 
   // 按需 AI 日记草稿生成状态（直连 POST /api/diaries/:dateKey/ai-draft）
   const [aiBusy, setAiBusy] = useState(false);
   const [lastDisclosure, setLastDisclosure] = useState<DiaryDraftDisclosureApi | null>(null);
   const [syncingCapture, setSyncingCapture] = useState(false);
   const aiAbortRef = useRef<AbortController | null>(null);
+
+  const canSaveReflectionToMemory = Boolean(
+    !previewRevision &&
+      !editing &&
+      diary &&
+      diary.status === 'user_confirmed' &&
+      diary.revision > 0 &&
+      diary.userReflection.trim().length > 0
+  );
+
+  const memorySourceCandidates = useMemo(
+    () =>
+      buildDiaryMemorySourceCandidates({
+        factEvents,
+        diarySources: diary?.sources ?? [],
+        syncedCaptureId: diary?.syncedCaptureId ?? null,
+        liveIndex,
+        dateKey,
+        timezone,
+      }),
+    [factEvents, diary?.sources, diary?.syncedCaptureId, liveIndex, dateKey, timezone]
+  );
 
   const diaryReturnTo = `/diary?view=daily&date=${encodeURIComponent(dateKey)}`;
   const hasUnsavedDiary =
@@ -166,8 +156,21 @@ export default function DailyDiaryView({
       reflectionDraft !== (diary?.userReflection ?? ''));
   useUnsavedWarning(hasUnsavedDiary);
 
-  // 换日时清掉上一天的提示。同一天提交成功后，版本变化不能清掉刚返回的反馈。
-  useEffect(() => { setNotice(null); }, [dateKey]);
+  // 换日时清掉上一天的提示与弹窗。同一天提交成功后，版本变化不能清掉刚返回的反馈。
+  useEffect(() => {
+    if (guideFocusTimerRef.current !== null) {
+      window.clearTimeout(guideFocusTimerRef.current);
+      guideFocusTimerRef.current = null;
+    }
+    setNotice(null);
+    setMemoryModalOpen(false);
+  }, [dateKey]);
+
+  useEffect(() => {
+    if (!canSaveReflectionToMemory && memoryModalOpen && !savingMemory) {
+      setMemoryModalOpen(false);
+    }
+  }, [canSaveReflectionToMemory, memoryModalOpen, savingMemory]);
 
   useEffect(() => {
     setBodyDraft(diary?.bodyMarkdown ?? '');
@@ -181,6 +184,10 @@ export default function DailyDiaryView({
 
   useEffect(() => {
     return () => {
+      if (guideFocusTimerRef.current !== null) {
+        window.clearTimeout(guideFocusTimerRef.current);
+        guideFocusTimerRef.current = null;
+      }
       if (aiAbortRef.current) {
         aiAbortRef.current.abort();
         aiAbortRef.current = null;
@@ -338,6 +345,47 @@ export default function DailyDiaryView({
     } finally {
       setSyncingCapture(false);
     }
+  }
+
+  // 按需将已确认的个人反思保存为个人记忆（真实 POST /api/memories；失败时抛出错误由弹窗保留输入）
+  async function handleSaveReflectionMemory(payload: SaveReflectionMemoryPayload) {
+    if (savingMemoryRef.current) return;
+    savingMemoryRef.current = true;
+    setSavingMemory(true);
+    try {
+      const res = await api.createMemory(toCreateMemoryInput(payload));
+      setMemoryModalOpen(false);
+      setNotice({
+        tone: 'ok',
+        text: '反思已保存到个人记忆，可以随时回看来源。',
+        link: {
+          to: withReturnTo(`/memories?focus=${encodeURIComponent(res.memory.id)}`, diaryReturnTo),
+          label: '查看记忆 →',
+          testId: 'diary-view-saved-memory-link',
+        },
+      });
+      onMemoryCreated?.();
+    } finally {
+      savingMemoryRef.current = false;
+      setSavingMemory(false);
+    }
+  }
+
+  // 无可用来源时仅关闭弹窗并引导用户手动点击「另存为念头」，绝不自动写入库
+  function handleGuideSyncCapture() {
+    setMemoryModalOpen(false);
+    setNotice({
+      tone: 'warn',
+      text: '核对正文后点击「另存为念头」，再用这条念头作为反思的来源。',
+    });
+    if (guideFocusTimerRef.current !== null) {
+      window.clearTimeout(guideFocusTimerRef.current);
+    }
+    guideFocusTimerRef.current = window.setTimeout(() => {
+      guideFocusTimerRef.current = null;
+      syncCaptureBtnRef.current?.scrollIntoView?.({ block: 'nearest' });
+      syncCaptureBtnRef.current?.focus();
+    }, 0);
   }
 
   // 按需调用专用后端接口 POST /api/diaries/:dateKey/ai-draft 生成当日 AI 草稿（P0-01 显式 grant）
@@ -536,7 +584,16 @@ export default function DailyDiaryView({
 
       {notice && (
         <div className={styles.inlineNotice} data-tone={notice.tone} role="status">
-          {notice.text}
+          <span>{notice.text}</span>
+          {notice.link && (
+            <Link
+              to={notice.link.to}
+              className={styles.textAction}
+              data-testid={notice.link.testId}
+            >
+              {notice.link.label}
+            </Link>
+          )}
         </div>
       )}
 
@@ -616,10 +673,12 @@ export default function DailyDiaryView({
                 </Link>
               ) : (
                 <button
+                  ref={syncCaptureBtnRef}
                   type="button"
                   className={styles.textAction}
                   disabled={syncingCapture}
                   onClick={() => void handleSyncToCapture()}
+                  data-testid="diary-sync-capture-btn"
                 >
                   {syncingCapture ? '保存中…' : '另存为念头'}
                 </button>
@@ -665,7 +724,19 @@ export default function DailyDiaryView({
 
             {activeReflection && (
               <div className={styles.reflectionBlock}>
-                <div className={styles.reflectionLabel}>个人感受与反思</div>
+                <div className={styles.reflectionHead}>
+                  <div className={styles.reflectionLabel}>个人感受与反思</div>
+                  {canSaveReflectionToMemory && (
+                    <button
+                      type="button"
+                      className={styles.textAction}
+                      onClick={() => setMemoryModalOpen(true)}
+                      data-testid="diary-save-memory-open"
+                    >
+                      保存为个人记忆
+                    </button>
+                  )}
+                </div>
                 <div className={styles.proseBody}>{activeReflection}</div>
               </div>
             )}
@@ -776,130 +847,28 @@ export default function DailyDiaryView({
       </section>
 
       {/* ===================== 三、按需 AI 日记草稿区（强制明确标注与删除清洗） ===================== */}
-      <section className={styles.aiDraftSection} aria-label="按需 AI 日记草稿">
-        <div className={styles.sectionRuleHead}>
-          <div className={styles.sectionTitleGroup}>
-            <span className={`${styles.epBar} ${styles.epBarAi}`} aria-hidden="true" />
-            <h2>AI 辅助草稿</h2>
-            <span className={styles.epBadgeAi}>AI 草稿 · 可选</span>
-          </div>
-          <div className={styles.inlineBtnRow}>
-            {aiBusy ? (
-              <button type="button" className={styles.textAction} onClick={() => void handleCancelAiDraft()}>
-                取消生成
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className={styles.quietBtn}
-                  disabled={factEvents.length === 0 || aiReady === false}
-                  onClick={() => void handleGenerateAiDraft()}
-                  title={
-                    aiReady === false
-                      ? '尚未配置或启用 AI 模型，或当前处于离线模式'
-                      : factEvents.length === 0
-                        ? '当天没有真实记录，AI 不会凭空起草'
-                        : '基于当天真实记录按需生成可溯源草稿'
-                  }
-                >
-                  {diary?.aiDraft && !diary.aiDraft.dismissed ? '重新起草 AI 草稿' : '基于当日记录起草 AI 草稿'}
-                </button>
-                {aiReady === false && (
-                  <span className={styles.mutedCount}>
-                    未配置 AI · <Link to="/settings?section=ai" className={styles.textAction}>去设置</Link>
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        {aiBusy && (
-          <div className={styles.loadingInline}>
-            <Spinner />
-            <span>正在依据当日真实记录起草（不会自动改写你的正文）…</span>
-          </div>
-        )}
-
-        {!aiBusy && diary?.aiDraft?.invalidated && (
-          <div className={styles.invalidatedBox} role="alert">
-            <strong>AI 派生草稿已失效并撤下</strong>
-            <p>
-              {diary.aiDraft.invalidReason ||
-                '所依据的原始记录已被删除，已失效的 AI 派生摘录不再展示。'}
-            </p>
-          </div>
-        )}
-
-        {!aiBusy &&
-          diary?.aiDraft &&
-          !diary.aiDraft.invalidated &&
-          !diary.aiDraft.dismissed && (
-            <div className={styles.aiDraftBody}>
-              <div className={styles.aiDraftMeta}>
-                <span>
-                  明确标注：以下内容为 <strong>AI 基于 {diary.aiDraft.sourceRefs.length} 条真实来源生成的草稿</strong>
-                  （{diary.aiDraft.modelLabel} · {dayTimeLabel(diary.aiDraft.generatedAt, timezone)}），未经你编辑确认前不属于正式日记。
-                  {lastDisclosure && (
-                    <>
-                      {' '}· 实际发送 {lastDisclosure.sent.length} 条、直接引用 {lastDisclosure.cited.length} 条
-                      {lastDisclosure.withheld.length > 0 ? `、扣留 ${lastDisclosure.withheld.length} 条未授权记忆` : ''}
-                      {lastDisclosure.dropped.length > 0 ? `、预算裁剪 ${lastDisclosure.dropped.length} 条` : ''}
-                    </>
-                  )}
-                </span>
-              </div>
-
-              {diary.aiDraft.summaryText && (
-                <p className={styles.aiDraftOverview}>{diary.aiDraft.summaryText}</p>
-              )}
-
-              {diary.aiDraft.bullets.length > 0 && (
-                <ul className={styles.aiBulletList}>
-                  {diary.aiDraft.bullets.map((b, idx) => (
-                    <li key={idx}>
-                      <span className={styles.aiBasisTag} data-basis={b.basis}>
-                        {b.basis === 'observation' ? '来源观察' : 'AI 推断'}
-                      </span>
-                      <span>{b.text}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {diary.aiDraft.uncertainties.length > 0 && (
-                <div className={styles.aiUncertaintyBox}>
-                  <span>记录不足或待你亲自判断：</span>
-                  {diary.aiDraft.uncertainties.join('；')}
-                </div>
-              )}
-
-              <div className={styles.aiDraftActions}>
-                <Button onClick={handleAdoptAiDraftToEditor}>载入正文并由我修改</Button>
-                <button
-                  type="button"
-                  className={styles.mutedAction}
-                  disabled={saving}
-                  onClick={() => void handleDismissAiDraft()}
-                >
-                  忽略此草稿
-                </button>
-                {diary.aiDraft.reviewId && (
-                  <Link to={`/review/${diary.aiDraft.reviewId}`} className={styles.sourceAnchor}>
-                    查看完整回顾来源 →
-                  </Link>
-                )}
-              </div>
-            </div>
-          )}
-
-        {!aiBusy && (!diary?.aiDraft || diary.aiDraft.dismissed) && (
-          <p className={styles.quietEmpty}>
-            默认不自动生成 AI 草稿。你可以只浏览当日真实事件或完全手写；需要整理线索时，再手动点击右上角起草。
-          </p>
-        )}
-      </section>
+      <DailyDiaryAiDraftSection
+        aiDraft={diary?.aiDraft ?? null}
+        generatedAtLabel={diary?.aiDraft ? dayTimeLabel(diary.aiDraft.generatedAt, timezone) : null}
+        aiBusy={aiBusy}
+        aiReady={aiReady}
+        saving={saving}
+        factCount={factEvents.length}
+        disclosureCounts={
+          lastDisclosure
+            ? {
+                sentCount: lastDisclosure.sent.length,
+                citedCount: lastDisclosure.cited.length,
+                withheldCount: lastDisclosure.withheld.length,
+                droppedCount: lastDisclosure.dropped.length,
+              }
+            : null
+        }
+        onGenerate={() => void handleGenerateAiDraft()}
+        onCancel={() => void handleCancelAiDraft()}
+        onAdopt={handleAdoptAiDraftToEditor}
+        onDismiss={() => void handleDismissAiDraft()}
+      />
 
       <footer className={styles.honestFoot}>
         <span>
@@ -907,6 +876,20 @@ export default function DailyDiaryView({
           {liveIndex.size > 0 ? ` 当前已联接 ${liveIndex.size} 条后端来源索引。` : ''}
         </span>
       </footer>
+
+      <SaveReflectionMemoryModal
+        open={memoryModalOpen && (canSaveReflectionToMemory || savingMemory)}
+        reflectionText={diary?.userReflection ?? ''}
+        dateKey={dateKey}
+        diaryRevision={diary?.revision ?? null}
+        sourceOptions={memorySourceCandidates.options}
+        defaultSourceRef={memorySourceCandidates.defaultSourceRef}
+        topics={topics}
+        saving={savingMemory}
+        onGuideSyncCapture={diary && !diary.syncedCaptureId ? handleGuideSyncCapture : undefined}
+        onCancel={() => setMemoryModalOpen(false)}
+        onSave={handleSaveReflectionMemory}
+      />
     </article>
   );
 }

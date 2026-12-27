@@ -54,7 +54,22 @@ async function main(): Promise<void> {
     },
   });
   bootstrapApp = core.app;
-  core.app.log.info(`拾念本地服务: http://${host}:${port}`);
+  core.app.log.info(`拾念本地服务: http://${host}:${core.port}`);
+  if (
+    process.env.NODE_ENV === 'test' &&
+    process.env.SHINIAN_TEST_MODE === '1' &&
+    typeof process.env.SHINIAN_TEST_INSTANCE_ID === 'string' &&
+    process.env.SHINIAN_TEST_INSTANCE_ID.length >= 16
+  ) {
+    // 隔离测试模式结构化就绪通知（零磁盘写入，供隔离启动器在 PORT=0 直接绑定后获取真实监听端口）
+    process.stdout.write(
+      `SHINIAN_TEST_READY ${JSON.stringify({
+        port: core.port,
+        pid: process.pid,
+        instanceId: process.env.SHINIAN_TEST_INSTANCE_ID,
+      })}\n`,
+    );
+  }
 
   /**
    * ARCH-001F 补充：Web CLI 此前**完全没有优雅停机**（基线 `index.ts` 亦然）。
