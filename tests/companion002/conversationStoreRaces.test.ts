@@ -345,3 +345,27 @@ test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨
   assert.match(homeSrc, /preStreamAbortRef\.current\?\.abort\(\)/);
   assert.match(homeSrc, /preStreamSignal:\s*preStreamController\.signal/);
 });
+
+test('删除返回不完整时不能自行移除会话，收到确认才清理当前视图', async t => {
+  const { vault, snapshot } = prepare(t);
+  t.mock.method(api, 'getConversation', async (id: string) => detail(id));
+  let confirmed = false;
+  t.mock.method(api, 'deleteConversation', async () => confirmed ? { ok: true } : {});
+  const conv = await selectVaultConversation(vault, 'a');
+  assert.ok(conv);
+  await assert.rejects(deleteVaultConversation(vault, conv), /未收到删除确认/);
+  assert.equal(snapshot().activeConversationId, 'a');
+  confirmed = true;
+  await deleteVaultConversation(vault, conv);
+  assert.equal(snapshot().activeConversationId, null);
+  assert.equal(snapshot().turns.length, 0);
+});
+
+test('服务返回的会话编号不一致时不展示内容并结束加载', async t => {
+  const { vault, snapshot } = prepare(t);
+  t.mock.method(api, 'getConversation', async () => detail('wrong'));
+  assert.equal(await selectVaultConversation(vault, 'expected'), null);
+  assert.equal(snapshot().loadingThread, false);
+  assert.equal(snapshot().activeConversationId, null);
+  assert.ok(snapshot().lastError);
+});
