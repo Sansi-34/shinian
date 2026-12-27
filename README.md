@@ -64,12 +64,12 @@
 
 ### 方式一：Windows 桌面版（推荐）
 
-- 安装版 `release/Shinian-0.1.3-win-x64-setup.exe` 支持当前用户安装和原目录升级，无需预装 Node.js。
-- 便携版 `release/Shinian-0.1.3-win-x64-portable.exe` 可在独立的可写文件夹内运行，数据写入可执行文件同级目录。
+- 安装版 `release/Shinian-0.1.4-win-x64-setup.exe` 支持当前用户安装和原目录升级，无需预装 Node.js。
+- 便携版 `release/Shinian-0.1.4-win-x64-portable.exe` 可在独立的可写文件夹内运行，数据写入可执行文件同级目录。
 
 换机或更换 Windows 账户后，若启动提示密钥缺失或打不开，可直接点「导入恢复密钥」，选择此前导出的 JSON 文件并输入恢复口令。原有的加密密钥文件会另存一份。
 
-**从 0.1.0 至 0.1.2 升级时，请先做完整备份，另行导出恢复密钥并完全退出拾念，直接运行新版安装包，保留原路径。** 0.1.0 卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](docs/WINDOWS-UPGRADE.md)。
+**从 0.1.0 至 0.1.3 升级时，请先做完整备份，另行导出恢复密钥并完全退出拾念，直接运行新版安装包，保留原路径。** 0.1.0 卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](docs/WINDOWS-UPGRADE.md)。
 
 > 说明：当前发行包尚未采购商业代码签名证书，Windows SmartScreen 首次运行可能出现未知发布者提示；请按 [真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md) 核验后使用。
 
@@ -147,7 +147,8 @@ npm run test:unit
 # 可单独运行的部分套件
 npm run test:memory001  # P0-01 出站安全、调用点零豁免覆盖与记忆生命周期（192 项）
 npm run test:boot003d   # 桌面核心生命周期、锁所有权、受控迁移、停机灾备与恢复密钥
-npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器、全 9 类来源核验与 AI 草稿门禁（10 项）
+npm run test:diary      # 成长日记 0028 迁移、删除清洗触发器、来源核验、保存个人记忆与 AI 草稿门禁
+npm run test:companion:v2  # 多轮对话、今日规划、并发切换和速记资料保存
 npm run test:stage4     # 全库 Markdown Vault 导出、防泄露/防复活与可清除体验样本（7 项）
 npm run test:search:fts # 本地 SQLite FTS5 中英分词、BM25 排序、10 触发器防删残留与性能基准（10 项）
 
