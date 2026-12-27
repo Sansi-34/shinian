@@ -51,6 +51,7 @@ export default function QuickCapturePage() {
   const closeTimerRef = useRef<number | null>(null);
 
   const [text, setText] = useState('');
+  const [composing, setComposing] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [topicId, setTopicId] = useState<string>('');
   const [savingMode, setSavingMode] = useState<'capture' | 'resource' | null>(null);
@@ -220,7 +221,12 @@ export default function QuickCapturePage() {
   }
 
   return (
-    <div className={`v2-root ${styles.shell}`} data-v2-theme={theme} data-testid="quick-capture-window">
+    <div
+      className={`v2-root ${styles.shell}`}
+      data-v2-theme={theme}
+      data-testid="quick-capture-window"
+      data-quick-capture-state={savingMode ? 'saving' : text.trim() || composing ? 'draft' : 'empty'}
+    >
       <div className={styles.window}>
         <header className={styles.titlebar}>
           <div className={styles.brand}>
@@ -255,9 +261,13 @@ export default function QuickCapturePage() {
             value={text}
             onCompositionStart={() => {
               composingRef.current = true;
+              setComposing(true);
               markEdited();
             }}
-            onCompositionEnd={() => { composingRef.current = false; }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              setComposing(false);
+            }}
             onChange={(e) => {
               markEdited();
               setText(e.target.value);

@@ -9,7 +9,7 @@
  * 所有状态与副作用都由调用方通过 deps 注入。
  */
 
-import { Menu, app, type MenuItemConstructorOptions } from 'electron';
+import { Menu, type MenuItemConstructorOptions } from 'electron';
 import path from 'node:path';
 
 /** 打开工作空间的目标模式（与 vaultTypes.VaultOpenMode 保持一致，含 auto）。 */
@@ -37,8 +37,8 @@ export interface MenuDeps {
   readonly toggleQuickCaptureWindow: (forceShow?: boolean) => void;
   readonly showAboutDialog: () => void;
   readonly logLine: (level: 'info' | 'warn' | 'error', message: string) => void;
-  /** 标记「用户显式请求退出」（区别于窗口全关导致的隐式退出）。 */
-  readonly markExplicitQuit: () => void;
+  /** 与托盘共用退出前的速记草稿确认。 */
+  readonly requestQuit: () => void;
 }
 
 export function installApplicationMenu(deps: MenuDeps): void {
@@ -130,10 +130,7 @@ export function installApplicationMenu(deps: MenuDeps): void {
         {
           label: '退出拾念',
           accelerator: 'CmdOrCtrl+Q',
-          click: () => {
-            deps.markExplicitQuit();
-            app.quit();
-          },
+          click: deps.requestQuit,
         },
       ],
     },

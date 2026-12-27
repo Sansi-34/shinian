@@ -149,6 +149,7 @@ import type { DesktopRuntimePaths } from './appPaths.js';
 import { confirmStartupVault, isKeyRecoveryErrorCode, planStartupVault, promptStartupFailure } from './startupVault.js';
 import { canRecoverStartupKey, readRecoveryFile, RecoveryInputError } from './startupRecovery.js';
 import { hasRecoveryPrompt, offerStartupRecovery } from './window/recoveryPrompt.js';
+import { checkQuickCaptureBeforeReload, confirmQuickCaptureQuit } from './window/quickCaptureGuard.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
@@ -2010,9 +2011,32 @@ function positionQuickCaptureWindow(win: BrowserWindow): void {
   }
 }
 
+async function protectQuickCaptureBeforeReload(): Promise<void> {
+  const message = await checkQuickCaptureBeforeReload(quickCaptureWindow, mainWindow, corePort);
+  assertNotExiting('检查速记草稿');
+  if (message) throw new IpcRejection('ipc_unsupported_in_state', message);
+}
+
+let checkingQuit = false;
+async function requestUserQuit(): Promise<void> {
+  if (checkingQuit || exitLatch || shuttingDown) return;
+  checkingQuit = true;
+  try {
+    const accepted = await confirmQuickCaptureQuit(quickCaptureWindow, mainWindow, corePort,
+      (owner, options) => owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+    if (!accepted) return;
+    explicitQuitRequested = true;
+    app.quit();
+  } catch {
+    logLine('warn', '未能确认速记草稿状态，已取消本次退出。');
+  } finally {
+    checkingQuit = false;
+  }
+}
+
 /** 呼出或切换「系统级速记浮窗」（加载 /quick-capture，1 秒随手记念头/存链接）。 */
 function toggleQuickCaptureWindow(forceShow = false): void {
-  if (exitLatch || shuttingDown) return;
+  if (exitLatch || shuttingDown || insideWorkspaceOp || vaultBusy || checkingQuit) return;
   const port = corePort;
   if (port === null) {
     focusMainWindow();
@@ -2212,10 +2236,7 @@ function ensureSystemTray(): void {
       { type: 'separator' },
       {
         label: '退出拾念',
-        click: () => {
-          explicitQuitRequested = true;
-          app.quit();
-        },
+        click: () => void requestUserQuit(),
       },
     ]);
     tray.setContextMenu(contextMenu);
@@ -2229,7 +2250,7 @@ function ensureSystemTray(): void {
     logLine('info', '系统托盘常驻已启用（点击主窗口关闭将退入托盘后台守护）。');
   } catch (error: unknown) {
     const detail = error instanceof Error ? error.message : 'unknown';
-    logLine('warn', `系统托盘初始化失败（回退为关闭窗口直接退出）：${detail}`);
+    logLine('warn', `系统托盘初始化失败（关闭窗口时走退出检查）：${detail}`);
     systemTray = null;
   }
 }
@@ -2310,8 +2331,12 @@ function createMainWindow(port: number): BrowserWindow {
   // 当系统托盘可用且非用户显式退出时，点击右上角 × 平滑退入托盘后台待命（随时 Alt+Shift+N 秒开速记）。
   window.on('close', (event) => {
     flushWindowGeometry(window);
-    if (!explicitQuitRequested && !exitLatch && !shuttingDown && systemTray !== null) {
+    if (!explicitQuitRequested && !exitLatch && !shuttingDown) {
       event.preventDefault();
+      if (systemTray === null) {
+        void requestUserQuit();
+        return;
+      }
       window.hide();
       if (!trayNotifiedOnce) {
         trayNotifiedOnce = true;
@@ -2538,9 +2563,7 @@ function installApplicationMenu(): void {
     toggleQuickCaptureWindow,
     showAboutDialog,
     logLine,
-    markExplicitQuit: () => {
-      explicitQuitRequested = true;
-    },
+    requestQuit: () => void requestUserQuit(),
   });
 }
 
@@ -2657,6 +2680,7 @@ async function withStoppedCoreForMaintenance<T>(
 ): Promise<T> {
   return await runWorkspaceExclusive(reason, async () => {
     assertNotExiting(reason);
+    await protectQuickCaptureBeforeReload();
     const active = vaultSession;
     if (active === null) {
       throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机维护操作。');
@@ -3382,6 +3406,7 @@ async function switchVaultToPath(nextVaultPath: string, options: SwitchVaultOpti
       throw new IpcRejection('ipc_unsupported_in_state', '该目录已经是当前正在使用的数据目录，无需重复创建。');
     }
 
+    await protectQuickCaptureBeforeReload();
     const generation = bumpVaultGeneration(`切换工作空间(${mode})`);
     vaultBusy = true;
     workspaceInitState = 'opening';
