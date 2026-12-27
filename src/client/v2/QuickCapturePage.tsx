@@ -4,7 +4,7 @@
 // - 识别到 http(s):// 网址时支持一键存为「外部资料」或「记成念头」；
 // - 保存成功后通过同源 BroadcastChannel('shinian:data-sync') 通知主窗口即时刷新。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import api, { ApiError } from '../api';
 import { newOperationId, type Topic } from '../types';
 import { isDesktopRuntime } from '../desktop/bridge';
@@ -43,6 +43,7 @@ export default function QuickCapturePage() {
   const [theme] = useV2Theme();
   const navigate = useNavigate();
   const desktop = isDesktopRuntime();
+  const floating = desktop && new URLSearchParams(window.location.search).get('floating') === '1';
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const savingRef = useRef(false);
   const draftRevision = useRef(0);
@@ -70,6 +71,11 @@ export default function QuickCapturePage() {
   useEffect(() => {
     let timer: number;
     const focusBox = () => {
+      // 刚收起又重新呼出时，旧保存的定时器不能再关掉这次打开的浮窗。
+      if (floating && closeTimerRef.current !== null) {
+        clearScheduledClose();
+        setDoneNotice(null);
+      }
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         textareaRef.current?.focus();
@@ -81,7 +87,7 @@ export default function QuickCapturePage() {
       window.clearTimeout(timer);
       window.removeEventListener('focus', focusBox);
     };
-  }, []);
+  }, [clearScheduledClose, floating]);
 
   useEffect(() => {
     let alive = true;
@@ -100,12 +106,17 @@ export default function QuickCapturePage() {
 
   const dismissWindow = useCallback(() => {
     clearScheduledClose();
-    if (desktop) {
-      window.close();
-    } else {
-      navigate('/', { replace: false });
+    if (floating) {
+      window.location.replace('/quick-capture?dismiss=1');
+      return;
     }
-  }, [clearScheduledClose, desktop, navigate]);
+    if (savingRef.current) return;
+    if (textareaRef.current?.value.trim() && !window.confirm('速记还没有保存。确定放弃这份草稿并返回今天吗？')) {
+      textareaRef.current?.focus();
+      return;
+    }
+    navigate('/', { replace: true });
+  }, [clearScheduledClose, floating, navigate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -136,13 +147,13 @@ export default function QuickCapturePage() {
       return;
     }
     setDoneNotice(edited ? '✓ 上一条' + notice : '✓ ' + notice);
-    if (edited) return;
+    if (edited || (floating && document.hidden)) return;
     clearScheduledClose();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
       if (!textareaRef.current || draftRevision.current !== revision) return;
       setDoneNotice(null);
-      if (desktop) window.close();
+      if (desktop) dismissWindow();
     }, 650);
   }
 
@@ -218,22 +229,21 @@ export default function QuickCapturePage() {
             <span className={styles.shortcutHint}>Alt+Shift+N / Ctrl+Shift+Space</span>
           </div>
           <div className={styles.titleActions}>
-            <Link
-              to="/"
-              className={styles.closeBtn}
-              title="返回今天主页"
-              data-testid="quick-capture-back-home"
-            >
-              ← 返回今天
-            </Link>
+            {floating && (
+              <a href="/" className={styles.closeBtn} data-testid="quick-capture-back-home">
+                ← 返回主窗口
+              </a>
+            )}
             <button
               type="button"
               className={styles.closeBtn}
               onClick={dismissWindow}
-              title="隐藏浮窗（Esc）"
-              aria-label="关闭速记浮窗"
+              disabled={!floating && savingMode !== null}
+              title={floating ? '隐藏浮窗（Esc）' : '返回今天（Esc）'}
+              aria-label={floating ? '隐藏速记浮窗' : '返回今天'}
+              data-testid={floating ? 'quick-capture-dismiss' : 'quick-capture-back-home'}
             >
-              Esc ×
+              {floating ? 'Esc ×' : '← 返回今天 (Esc)'}
             </button>
           </div>
         </header>

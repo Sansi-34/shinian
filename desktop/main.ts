@@ -2074,7 +2074,21 @@ function toggleQuickCaptureWindow(forceShow = false): void {
     win.focus();
   });
 
-  // 常规使用期间点击关闭或 Esc（window.close）时仅隐藏以实现 <30ms 秒开复用；停机或主窗已关时正常销毁
+  // 渲染页直接 window.close() 可能跳过 BrowserWindow 的 close 事件并销毁草稿。
+  // 浮窗仅允许收起或回到已有的主窗口，拦下这两个同源导航，保留输入框和进行中的保存。
+  const origin = `http://127.0.0.1:${port}`;
+  win.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    if (win !== quickCaptureWindow || exitLatch || shuttingDown || corePort !== port) return;
+    if (url === `${origin}/quick-capture?dismiss=1`) {
+      win.hide();
+    } else if (url === `${origin}/`) {
+      win.hide();
+      focusMainWindow();
+    }
+  });
+
+  // 系统关闭操作在正常使用时只隐藏浮窗，停机或主窗口已关时正常销毁。
   win.on('close', (event) => {
     if (!exitLatch && !shuttingDown && mainWindow !== null && !mainWindow.isDestroyed()) {
       event.preventDefault();
@@ -2088,7 +2102,7 @@ function toggleQuickCaptureWindow(forceShow = false): void {
     if (quickCaptureWindow === win) quickCaptureWindow = null;
   });
 
-  void win.loadURL(`http://127.0.0.1:${port}/quick-capture`).catch((error: unknown) => {
+  void win.loadURL(`${origin}/quick-capture?floating=1`).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : 'unknown';
     logLine('warn', `速记浮窗加载失败：${detail}`);
   });

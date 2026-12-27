@@ -800,6 +800,13 @@ test('A12 联网来源卡片透传与 Electron 全局快捷键速记浮窗生命
 
   const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/client/App.tsx'), 'utf8');
   assert.ok(appSrc.includes('path="/quick-capture"'), 'App.tsx 必须注册 /quick-capture 速记浮窗路由');
+  const page = fs.readFileSync(path.join(REPO_ROOT, 'src/client/v2/QuickCapturePage.tsx'), 'utf8');
+  const popup = mainSrc.slice(mainSrc.indexOf('function toggleQuickCaptureWindow('), mainSrc.indexOf('function registerQuickCaptureShortcuts('));
+  assert.doesNotMatch(page, /window\.close\s*\(/, '速记不得直接销毁窗口或退出主程序');
+  assert.match(popup, /quick-capture\?floating=1/);
+  assert.match(popup, /will-navigate[\s\S]*?event\.preventDefault\(\)[\s\S]*?win\.hide\(\)[\s\S]*?focusMainWindow\(\)/);
+  assert.ok(page.includes('/quick-capture?dismiss=1') && popup.includes('/quick-capture?dismiss=1'));
+  assert.ok(page.includes('draftRevision.current !== revision') && page.includes('onCompositionStart'));
 
   const turnViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/client/v2/companion/CompanionTurnView.tsx'), 'utf8');
   assert.ok(turnViewSrc.includes('WebSourcesCards'), 'CompanionTurnView 必须挂载联网来源卡片组件');
