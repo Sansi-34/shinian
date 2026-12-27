@@ -375,10 +375,8 @@ export function editConversation(id: string, input: z.infer<typeof conversationE
   }).immediate();
 }
 
-/** 删除会话：先中止在途生成，再连带删除消息（外键 CASCADE）、摘要、幂等映射与主来源记忆。 */
+/** 同步事务提交后才中止在途生成，避免版本冲突或回滚打断仍然有效的回复。 */
 export function deleteConversation(id: string, expectedRevision: number): void {
-  // 1) 立即取消该会话上正在进行的生成任务，防止迟到回调继续写库
-  cancelTurn(id);
   sqlite.transaction(() => {
     const current = conversationRow(id);
     assertRevision(current.revision, expectedRevision);
@@ -390,6 +388,7 @@ export function deleteConversation(id: string, expectedRevision: number): void {
       deleteSetting(ACTIVE_CONVERSATION_KEY);
     }
   }).immediate();
+  inflight.get(id)?.controller.abort();
 }
 
 export function listMessages(conversationId: string, input: z.infer<typeof messageList>) {

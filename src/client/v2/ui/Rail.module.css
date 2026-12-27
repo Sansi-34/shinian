@@ -424,11 +424,84 @@
   transition: opacity 120ms ease, color 120ms ease;
 }
 
-.recentRow:hover .recentDelBtn {
+.recentRow:hover .recentDelBtn,
+.recentRow:focus-within .recentDelBtn {
   opacity: 1;
 }
 
 .recentDelBtn:hover {
+  color: var(--st-fail);
+}
+
+.deleteDialog {
+  box-sizing: border-box;
+  width: min(432px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  background: var(--raise);
+  color: var(--ink);
+  border: 1px solid var(--line-2);
+  border-radius: 18px;
+  box-shadow: var(--shadow-pop);
+  overflow: auto;
+}
+
+.deleteDialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.deleteDialog h2 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+
+.deleteDialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.deleteDialog button {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 9px;
+  border: 1px solid var(--line-2);
+  padding: 8px 16px;
+  color: var(--ink);
+  background: var(--sunk);
+  cursor: pointer;
+}
+
+.deleteDialog button.confirmDelete {
+  border-color: transparent;
+  background: #ba303b;
+  color: white;
+}
+
+.deleteDialog button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.deleteTitle {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.deleteDetail,
+.deleteError {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+
+.deleteError {
+  margin-top: 12px;
   color: var(--st-fail);
 }
 

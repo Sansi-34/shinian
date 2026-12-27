@@ -3,7 +3,7 @@
 //  - 100% 延续拾念原有 1.75px 单色几何线性图标（今天、念头、日程、成长 + 默认折叠的「知识与工具」）；
 //  - 中部自然收纳「最近对话」轻量列表，取代首页原本占宽的第二侧栏；
 //  - 底部整合「设置」与「浅色/深色」单色线性切换图标，彻底取代旧底部状态栏。
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { Conversation } from '../../types';
 import { useDesktop } from '../desktop/DesktopContext';
@@ -11,6 +11,7 @@ import {
   deleteVaultConversation,
   getVaultConversationSnapshot,
   hydrateVaultConversations,
+  refreshConversationList,
   selectVaultConversation,
   startNewBlankConversation,
   subscribeVaultConversations,
@@ -122,6 +123,71 @@ function NavItem({
   );
 }
 
+function DeleteConversationDialog({ vaultId, conversation, onClose }: {
+  vaultId: string;
+  conversation: Conversation;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const description = useId();
+  const sending = useRef(false);
+  useLayoutEffect(() => {
+    const panel = dialog.current!;
+    panel.showModal();
+    return () => panel.close();
+  }, []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function remove() {
+    if (sending.current || error) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      await deleteVaultConversation(vaultId, conversation);
+      onClose();
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      setError(status === 409
+        ? '这段对话有更新，本次未删除。请关闭窗口，查看最新内容后再决定。'
+        : '未能确认删除结果。请关闭窗口，核对最近对话列表。');
+      setBusy(false);
+      void refreshConversationList(vaultId).catch(() => {});
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby={title}
+      aria-describedby={description}
+      className={styles.deleteDialog}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      <h2 id={title}>删除这段对话？</h2>
+      <div id={description}>
+        <p className={styles.deleteTitle}>「{conversation.title || '新对话'}」</p>
+        <p className={styles.deleteDetail}>
+          将删除全部 {conversation.messageCount} 条消息、摘要和以这段对话为主要来源的记忆。正在生成的回复也会停止。此操作无法撤销。
+        </p>
+      </div>
+      {error && <p className={styles.deleteError} role="alert">{error}</p>}
+      <footer>
+        <button type="button" onClick={onClose} disabled={busy}>{error ? '关闭' : '取消'}</button>
+        {!error && (
+          <button type="button" className={styles.confirmDelete} disabled={busy} onClick={() => void remove()}>
+            {busy ? '删除中…' : '确认删除'}
+          </button>
+        )}
+      </footer>
+    </dialog>
+  );
+}
+
 export default function Rail() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -140,8 +206,10 @@ export default function Rail() {
 
   const vaultId = workspace.vault?.vaultId ?? 'default';
   const [convSnap, setConvSnap] = useState(() => getVaultConversationSnapshot(vaultId));
+  const [pendingDelete, setPendingDelete] = useState<{ vaultId: string; conversation: Conversation } | null>(null);
 
   useEffect(() => {
+    setPendingDelete(null);
     setConvSnap(getVaultConversationSnapshot(vaultId));
     const unsub = subscribeVaultConversations(vaultId, () => {
       setConvSnap(getVaultConversationSnapshot(vaultId));
@@ -331,6 +399,7 @@ export default function Rail() {
                         <button
                           type="button"
                           className={styles.recentTitleBtn}
+                          aria-current={isSelected ? 'page' : undefined}
                           onClick={() => handleSelectConversation(conv)}
                           title={conv.title}
                         >
@@ -340,10 +409,11 @@ export default function Rail() {
                           type="button"
                           className={styles.recentDelBtn}
                           title="删除对话"
+                          aria-haspopup="dialog"
                           aria-label={`删除对话 ${conv.title}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void deleteVaultConversation(vaultId, conv);
+                            setPendingDelete({ vaultId, conversation: conv });
                           }}
                         >
                           ×
@@ -430,6 +500,15 @@ export default function Rail() {
           </button>
         </div>
       </aside>
+
+      {pendingDelete?.vaultId === vaultId && (
+        <DeleteConversationDialog
+          key={pendingDelete.conversation.id}
+          vaultId={vaultId}
+          conversation={pendingDelete.conversation}
+          onClose={() => setPendingDelete(current => current === pendingDelete ? null : current)}
+        />
+      )}
 
       {moreOpen && (
         <>

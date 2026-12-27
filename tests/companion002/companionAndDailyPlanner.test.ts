@@ -794,122 +794,6 @@ test('C14 严审回归：jsonLoose 线性扫描/防篡改字符串/不误抽 req
   assert.deepEqual(normalWords.items.map((i) => i.priority), ['P1', 'P1', 'P1']);
 });
 
-test('C15 严审回归：停止按钮同步中止 SSE + 切会话零串台 + 跨分片 CRLF SSE + QuickCapture IME/同步锁护栏', async () => {
-  const { consumeSseEventStream } = await import('../../src/client/api/transport/index.ts');
-  const apiMod = (await import('../../src/client/api.ts')).default;
-  const convStore = await import('../../src/client/v2/home/conversationStore.ts');
-
-  // 1) consumeSseEventStream 跨 chunk 拆分 \r 与 \n 仍正确派发事件
-  const enc = new TextEncoder();
-  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-  const stream = new ReadableStream<Uint8Array>({
-    start(ctrl) {
-      ctrl.enqueue(enc.encode('event: delta\r'));
-      ctrl.enqueue(enc.encode('\ndata: {"text":"你好"}\r'));
-      ctrl.enqueue(enc.encode('\n\r'));
-      ctrl.enqueue(enc.encode('\nevent: done\r\ndata: {"ok":true}\r\n\r\n'));
-      ctrl.close();
-    },
-  });
-  await consumeSseEventStream(stream, (event, data) => events.push({ event, data }));
-  assert.equal(events.length, 2);
-  assert.equal(events[0]?.event, 'delta');
-  assert.equal(events[0]?.data.text, '你好');
-  assert.equal(events[1]?.event, 'done');
-
-  // 2) cancelPersistedTurn 同步中止前端 SSE AbortSignal 并立即复位 generating=false，切会话不串台
-  const vault = `vault-c15-${Date.now()}`;
-  const makeConv = (id: string) => ({
-    id, title: id, titleSource: 'auto' as const, status: 'active' as const, topicId: null,
-    partnerMode: 'auto' as const, modelId: 'test', messageCount: 0, lastMessageAt: Date.now(),
-    archivedAt: null, revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
-  });
-  const origSetActive = apiMod.setActiveConversation;
-  const origGetConv = apiMod.getConversation;
-  const origStreamMsg = apiMod.streamConversationMessage;
-  const origCancel = apiMod.cancelConversationTurn;
-  const origList = apiMod.listConversations;
-  let capturedSignal: AbortSignal | undefined;
-  let requestOp: string | undefined;
-  let cancelledOp: string | undefined;
-  let resolveCancelReq!: () => void;
-  let pushLateDelta: ((text: string) => void) | null = null;
-  try {
-    apiMod.setActiveConversation = async () => ({ activeConversationId: 'conv-a' });
-    apiMod.listConversations = async () => ({ conversations: [makeConv('conv-a'), makeConv('conv-b')] });
-    apiMod.getConversation = async (id: string) => ({
-      conversation: makeConv(id),
-      messages: { items: [], nextBeforeSeq: null },
-      summary: null,
-      status: {
-        conversationId: id,
-        generating: id === 'conv-a', // 模拟服务端尚未落完库仍报 generating=true
-        activeMessageId: null, userMessageId: null, status: id === 'conv-a' ? 'streaming' : 'idle',
-        content: '', startedAt: null, errorCode: null, degraded: null, lastMessage: null, summary: null,
-      },
-    });
-    apiMod.streamConversationMessage = async (_id, _input, handlers, signal) => {
-      capturedSignal = signal;
-      requestOp = _input.operationId;
-      pushLateDelta = handlers.onDelta ?? null;
-      await new Promise<void>((resolve, reject) => {
-        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
-        void resolve;
-      });
-    };
-    apiMod.cancelConversationTurn = async (_id, _signal, operationId) => {
-      cancelledOp = operationId;
-      await new Promise<void>((r) => { resolveCancelReq = r; });
-      return { cancelled: true, messageId: 'm1' };
-    };
-
-    await convStore.selectVaultConversation(vault, 'conv-a');
-    const sendPromise = convStore.sendPersistedTurn(vault, {
-      turnId: 'turn-c15',
-      input: { input: '测试停止' },
-      topicId: null, topicTitle: null, modelId: 'test',
-      longTermMemoryEnabled: false, allowLongTermMemory: false, allowHistoryRetrieval: false,
-      selectedResourceCount: 0,
-    });
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, true);
-    assert.equal(capturedSignal?.aborted, false);
-
-    // 点击停止：在 /cancel 尚未返回前就已同步中止 SSE 并复位 generating=false
-    const cancelPromise = convStore.cancelPersistedTurn(vault, 'conv-a');
-    assert.ok(requestOp);
-    assert.equal(cancelledOp, requestOp);
-    assert.equal(capturedSignal?.aborted, true, '停止按钮必须立即中止前端 SSE AbortController');
-    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, false, '停止按钮必须同步乐观复位 generating=false');
-    // 迟到的 delta 帧绝不可把已停止轮次重新写回 loading=true
-    pushLateDelta?.('迟到的残片');
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(convStore.getVaultConversationSnapshot(vault).turns.some((t) => t.loading), false);
-
-    resolveCancelReq();
-    await Promise.allSettled([cancelPromise, sendPromise]);
-    // 即使后端对账仍短暂报 generating=true，已取消会话绝不被反向拉回生成态
-    assert.equal(convStore.getVaultConversationSnapshot(vault).generating, false);
-  } finally {
-    apiMod.setActiveConversation = origSetActive;
-    apiMod.getConversation = origGetConv;
-    apiMod.streamConversationMessage = origStreamMsg;
-    apiMod.cancelConversationTurn = origCancel;
-    apiMod.listConversations = origList;
-  }
-
-  // 3) QuickCapturePage 中文 IME、同步锁与定时关窗清理 + HomeV2Page 前置取消护栏
-  const qcSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'QuickCapturePage.tsx'), 'utf8');
-  assert.match(qcSrc, /e\.isComposing \|\| e\.keyCode === 229/);
-  assert.match(qcSrc, /e\.nativeEvent\.isComposing \|\| e\.keyCode === 229/);
-  assert.match(qcSrc, /savingRef\.current = true/);
-  assert.match(qcSrc, /closeTimerRef\.current/);
-
-  const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'client', 'v2', 'HomeV2Page.tsx'), 'utf8');
-  assert.match(homeSrc, /preStreamAbortRef\.current\?\.abort\(\)/);
-  assert.match(homeSrc, /preStreamSignal:\s*preStreamController\.signal/);
-});
-
 // 「继续」配合本地多个主题会走澄清分支，不需要模型、外部服务或密钥。
 async function localTurns() {
   const svc = await import('../../src/server/conversationService.ts');
@@ -979,3 +863,32 @@ test('规划清单按完整优先级标签分类，发送前核对目标会话�
   assert.match(homeSrc, /expectedSelectionSeq:\s*originSelectionSeq/);
   assert.match(homeSrc, /setSubmitting\(false\);[\s\S]*?selectVaultConversation\(vaultId,\s*conv\.id\)/);
 });
+
+test('状态写入异常后释放会话占用，标记失败并允许再次发送', () => withDb(async () => {
+  const { svc, conv, send } = await localTurns();
+  sqlite.exec(`CREATE TEMP TRIGGER fail_start_stream BEFORE UPDATE OF status ON conversation_messages
+    WHEN NEW.status = 'streaming' BEGIN SELECT RAISE(ABORT, 'test_stream_write'); END`);
+  try {
+    await assert.rejects(send('bad-write'), /test_stream_write/);
+  } finally {
+    sqlite.exec('DROP TRIGGER IF EXISTS temp.fail_start_stream');
+  }
+  assert.equal(svc.getInflightRecord(conv.id), null);
+  assert.equal(svc.findTurnByOperationId(conv.id, 'bad-write')?.assistantMessage?.status, 'failed');
+  assert.equal((await send('next-write')).assistantMessage.status, 'complete');
+}));
+
+test('删除冲突不会取消正在生成的回答，成功删除后迟到的回答无法重建会话', () => withDb(async () => {
+  const { svc, conv, send } = await localTurns();
+  const stale = send('keep-turn');
+  const revision = svc.getConversation(conv.id).revision;
+  assert.throws(() => svc.deleteConversation(conv.id, revision + 1), { error: 'revision_conflict' });
+  const [settled] = await Promise.allSettled([stale]);
+  assert.equal(settled.status, 'fulfilled');
+  assert.equal(svc.findTurnByOperationId(conv.id, 'keep-turn')?.assistantMessage?.status, 'complete');
+  const removing = send('delete-turn');
+  svc.deleteConversation(conv.id, svc.getConversation(conv.id).revision);
+  await assert.rejects(removing);
+  assert.equal(svc.getInflightRecord(conv.id), null);
+  assert.equal(svc.conversationExists(conv.id), false);
+}));

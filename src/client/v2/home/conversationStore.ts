@@ -581,14 +581,25 @@ async function syncConversationDetail(
   expectedSelectionSeq = store.selectionSeq,
 ): Promise<void> {
   const stream = store.activeStreams.get(conversationId);
-  const detail = await api.getConversation(conversationId, { limit });
-  // 严格校验当前仍停留在该会话且未被更晚的会话切换取代，杜绝后台流/乱序响应串台覆写主视图
-  if (store.selectionSeq !== expectedSelectionSeq) return;
-  if (store.snapshot.activeConversationId !== conversationId || detail.conversation.id !== conversationId) return;
-  if (stream !== store.activeStreams.get(conversationId)) {
+  const generation = store.streamSeq;
+  const selected = () => store.selectionSeq === expectedSelectionSeq && store.snapshot.activeConversationId === conversationId;
+  const changed = () => generation !== store.streamSeq || stream !== store.activeStreams.get(conversationId);
+  const reloadIfOpening = async () => {
     if (store.snapshot.loadingThread) await syncConversationDetail(store, conversationId, limit, expectedSelectionSeq);
-    return;
+  };
+  let detail: ConversationDetailResponse;
+  try {
+    detail = await api.getConversation(conversationId, { limit });
+  } catch (error) {
+    // 失败时也要核对发起时的会话和生成轮次，不能让旧错误复位新会话的停止按钮。
+    if (!selected()) return;
+    if (changed()) return reloadIfOpening();
+    throw error;
   }
+  // 严格校验当前仍停留在该会话且未被更晚的会话切换取代，杜绝后台流/乱序响应串台覆写主视图
+  if (!selected()) return;
+  if (changed()) return reloadIfOpening();
+  if (detail.conversation.id !== conversationId) throw new Error('未收到对应的会话详情');
   applyConversationDetail(store, detail);
 }
 
@@ -843,6 +854,9 @@ export async function deleteVaultConversation(
   conv: Conversation,
 ): Promise<void> {
   const store = getStore(vaultId);
+  // 服务端可能因版本冲突拒绝删除。只有确认提交后才终止本地流并清理视图。
+  const result = await api.deleteConversation(conv.id, conv.revision);
+  if (result?.ok !== true) throw new Error('未收到删除确认');
   stopPolling(store, conv.id);
   store.cancelledConvIds.add(conv.id);
   const running = store.activeStreams.get(conv.id);
@@ -850,7 +864,6 @@ export async function deleteVaultConversation(
     running.controller.abort();
     store.activeStreams.delete(conv.id);
   }
-  await api.deleteConversation(conv.id, conv.revision);
   const remaining = store.snapshot.conversations.filter((item) => item.id !== conv.id);
   const wasActive = store.snapshot.activeConversationId === conv.id;
   if (wasActive) store.selectionSeq += 1;

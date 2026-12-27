@@ -195,12 +195,6 @@ async function executePersistedTurn(params: {
     let lastPersistedLen = 0;
     let lastPersistedAt = 0;
 
-    const streamingMsg = patchAssistantMessageIfExists(assistantMessage.id, { status: 'streaming' });
-    if (!streamingMsg) {
-      throw new WorkspaceError(404, 'conversation_not_found');
-    }
-    notifyInflightStatus(conversationId, 'streaming', streamingMsg);
-
     const persistDelta = (visible: string) => {
       if (!visible || taskController.signal.aborted) return;
       latestVisible = visible;
@@ -217,6 +211,9 @@ async function executePersistedTurn(params: {
     };
 
     try {
+      const streamingMsg = patchAssistantMessageIfExists(assistantMessage.id, { status: 'streaming' });
+      if (!streamingMsg) throw new WorkspaceError(404, 'conversation_not_found');
+      notifyInflightStatus(conversationId, 'streaming', streamingMsg);
       taskController.signal.throwIfAborted();
       const response = await respond(accountId, input, taskController.signal, {
         conversationId,
