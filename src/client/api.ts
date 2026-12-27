@@ -3100,17 +3100,38 @@ export const api = {
     title?: string;
     description?: string;
     noFetch?: boolean;
+    fallbackToBookmark?: boolean;
   }): Promise<ResourceMutationOutcome> {
+    if (input.url.trim().length > 2000 || (input.description?.trim().length ?? 0) > 2000) {
+      throw new ApiError(400, { error: 'resource_field_too_long', message: '链接和备注各限 2000 个字符，请缩短后再保存。' });
+    }
     const body: Record<string, unknown> = {
-      url: input.url.trim().slice(0, 2000),
+      url: input.url.trim(),
     };
     if (input.title?.trim()) body.title = input.title.trim().slice(0, 300);
-    if (input.description?.trim()) body.description = input.description.trim().slice(0, 2000);
+    if (input.description?.trim()) body.description = input.description.trim();
     if (typeof input.noFetch === 'boolean') body.noFetch = input.noFetch;
-    return request<ResourceMutationOutcome>('/resources/import-url', {
+    const save = () => request<ResourceMutationOutcome>('/resources/import-url', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    let result: ResourceMutationOutcome;
+    try {
+      result = await save();
+    } catch (err) {
+      // 仅在服务端明确未入库时降级。超时、响应丢失等情况可能已经写入正文。
+      if (!input.fallbackToBookmark || input.noFetch || !(err instanceof ApiError) || !(
+        (err.status === 502 && err.body?.error === 'fetch_failed') ||
+        (err.status === 415 && err.body?.error === 'unsupported_content_type') ||
+        (err.status === 413 && err.body?.error === 'resource_too_large')
+      )) throw err;
+      body.noFetch = true;
+      result = await save();
+    }
+    if (!result?.resource?.id || typeof result.duplicate !== 'boolean') {
+      throw new Error('未收到完整的保存结果，请先在资料库中核对。');
+    }
+    return result;
   },
 
   async editResource(

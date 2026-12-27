@@ -65,24 +65,13 @@ export default function WebSourcesCards({
     if (cur?.resourceBusy || cur?.resourceId) return;
     patchItem(item.url, { resourceBusy: true, resourceError: null });
     try {
-      let outcome;
-      try {
-        outcome = await api.importUrlResource({
-          url: item.url,
-          title: item.title.slice(0, 280),
-          description: item.snippet.slice(0, 1800),
-        });
-      } catch {
-        // 若目标站点拒绝二次抓取，降级为保留链接与摘要入库，确保用户 100% 存得下
-        outcome = await api.importUrlResource({
-          url: item.url,
-          title: item.title.slice(0, 280),
-          description: item.snippet.slice(0, 1800),
-          noFetch: true,
-        });
-      }
-      const savedId = outcome.resource?.id ?? '';
-      patchItem(item.url, { resourceBusy: false, resourceId: savedId || 'saved' });
+      const outcome = await api.importUrlResource({
+        url: item.url,
+        title: item.title.slice(0, 280),
+        description: item.snippet.slice(0, 1800),
+        fallbackToBookmark: true,
+      });
+      patchItem(item.url, { resourceBusy: false, resourceId: outcome.resource.id });
       onSaved?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '保存失败';
@@ -160,17 +149,13 @@ export default function WebSourcesCards({
 
               <div className={styles.actions}>
                 {st.resourceId ? (
-                  st.resourceId !== 'saved' ? (
-                    <Link
-                      to={`/resource/${encodeURIComponent(st.resourceId)}`}
-                      className={styles.savedLink}
-                      data-testid="web-source-saved-resource"
-                    >
-                      ✓ 已存外部资料 · 查看
-                    </Link>
-                  ) : (
-                    <span className={styles.savedLink}>✓ 已存外部资料</span>
-                  )
+                  <Link
+                    to={`/resource/${encodeURIComponent(st.resourceId)}`}
+                    className={styles.savedLink}
+                    data-testid="web-source-saved-resource"
+                  >
+                    ✓ 已存外部资料 · 查看
+                  </Link>
                 ) : (
                   <button
                     type="button"

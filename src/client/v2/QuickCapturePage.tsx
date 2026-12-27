@@ -45,6 +45,8 @@ export default function QuickCapturePage() {
   const desktop = isDesktopRuntime();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const savingRef = useRef(false);
+  const draftRevision = useRef(0);
+  const composingRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
 
   const [text, setText] = useState('');
@@ -66,14 +68,19 @@ export default function QuickCapturePage() {
   useEffect(() => clearScheduledClose, [clearScheduledClose]);
 
   useEffect(() => {
+    let timer: number;
     const focusBox = () => {
-      window.setTimeout(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
         textareaRef.current?.focus();
       }, 20);
     };
     focusBox();
     window.addEventListener('focus', focusBox);
-    return () => window.removeEventListener('focus', focusBox);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', focusBox);
+    };
   }, []);
 
   useEffect(() => {
@@ -102,7 +109,7 @@ export default function QuickCapturePage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || composingRef.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         dismissWindow();
@@ -112,10 +119,28 @@ export default function QuickCapturePage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dismissWindow]);
 
-  function scheduleCloseAfterSave() {
+  function markEdited() {
+    draftRevision.current++;
+    clearScheduledClose();
+    setDoneNotice(null);
+    setError(null);
+  }
+
+  function finishSave(revision: number, notice: string, warning?: string) {
+    if (!textareaRef.current) return;
+    // 保存期间允许继续输入。即使改回了相同文字，也不能让旧请求清空新草稿。
+    const edited = draftRevision.current !== revision;
+    if (!edited) setText('');
+    if (warning) {
+      setError(warning);
+      return;
+    }
+    setDoneNotice(edited ? '✓ 上一条' + notice : '✓ ' + notice);
+    if (edited) return;
     clearScheduledClose();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      if (!textareaRef.current || draftRevision.current !== revision) return;
       setDoneNotice(null);
       if (desktop) window.close();
     }, 650);
@@ -123,7 +148,8 @@ export default function QuickCapturePage() {
 
   async function handleSaveCapture() {
     const clean = text.trim();
-    if (!clean || savingRef.current || savingMode) return;
+    if (!clean || savingRef.current || savingMode || composingRef.current) return;
+    const revision = draftRevision.current;
     clearScheduledClose();
     savingRef.current = true;
     setSavingMode('capture');
@@ -131,20 +157,20 @@ export default function QuickCapturePage() {
     setDoneNotice(null);
     try {
       const created = await api.createCapture(clean);
-      if (topicId && created.capture?.id) {
-        await api
-          .addTopicMembers(topicId, {
+      if (!created?.capture?.id) throw new Error('未收到完整的保存结果，请先在念头列表中核对。');
+      let warning: string | undefined;
+      if (topicId) {
+        try {
+          await api.addTopicMembers(topicId, {
             captureIds: [created.capture.id],
             operationId: newOperationId(),
-          })
-          .catch(() => {
-            /* 念头已安全入库，主题关联失败不阻塞 */
           });
+        } catch {
+          warning = '念头已保存，未能确认主题关联。请在念头详情中核对，无需重复保存。';
+        }
       }
       broadcastDataSync('capture_created');
-      setText('');
-      setDoneNotice('✓ 已记入念头');
-      scheduleCloseAfterSave();
+      finishSave(revision, '已记入念头', warning);
     } catch (err) {
       setError(formatQuickCaptureError(err, '保存失败，请稍后重试'));
     } finally {
@@ -154,7 +180,8 @@ export default function QuickCapturePage() {
   }
 
   async function handleSaveResource() {
-    if (!detectedUrl || savingRef.current || savingMode) return;
+    if (!detectedUrl || savingRef.current || savingMode || composingRef.current) return;
+    const revision = draftRevision.current;
     clearScheduledClose();
     savingRef.current = true;
     setSavingMode('resource');
@@ -162,22 +189,17 @@ export default function QuickCapturePage() {
     setDoneNotice(null);
     const extraNote = text.replace(detectedUrl, '').trim();
     try {
-      try {
-        await api.importUrlResource({
-          url: detectedUrl,
-          ...(extraNote ? { description: extraNote.slice(0, 1500) } : {}),
-        });
-      } catch {
-        await api.importUrlResource({
-          url: detectedUrl,
-          ...(extraNote ? { description: extraNote.slice(0, 1500) } : {}),
-          noFetch: true,
-        });
+      const result = await api.importUrlResource({
+        url: detectedUrl,
+        description: extraNote || undefined,
+        fallbackToBookmark: true,
+      });
+      if (result.duplicate) {
+        setError('资料已存在，未写入新的备注。可在资料库中编辑原资料。');
+        return;
       }
       broadcastDataSync('resource_created');
-      setText('');
-      setDoneNotice('✓ 已存入外部资料库');
-      scheduleCloseAfterSave();
+      finishSave(revision, result.resource.extractionStatus === 'completed' ? '已存入外部资料库' : '已保存链接，未获取正文');
     } catch (err) {
       setError(formatQuickCaptureError(err, '保存外部资料失败'));
     } finally {
@@ -221,11 +243,14 @@ export default function QuickCapturePage() {
             ref={textareaRef}
             className={styles.textarea}
             value={text}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              markEdited();
+            }}
+            onCompositionEnd={() => { composingRef.current = false; }}
             onChange={(e) => {
-              clearScheduledClose();
+              markEdited();
               setText(e.target.value);
-              if (error) setError(null);
-              if (doneNotice) setDoneNotice(null);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -265,7 +290,12 @@ export default function QuickCapturePage() {
             <select
               className={styles.topicSelect}
               value={topicId}
-              onChange={(e) => setTopicId(e.target.value)}
+              disabled={savingMode !== null}
+              onChange={(e) => {
+                clearScheduledClose();
+                setDoneNotice(null);
+                setTopicId(e.target.value);
+              }}
               aria-label="关联主题（可选）"
             >
               <option value="">不关联主题</option>
