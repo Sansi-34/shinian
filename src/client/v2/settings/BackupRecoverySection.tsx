@@ -27,7 +27,6 @@ import Pill from '../ui/Pill';
 import styles from '../SettingsV2Page.module.css';
 
 const PASSPHRASE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const LAST_RESTORE_STORAGE_KEY = 'shinian.desktop.lastRestoreResult.v1';
 
 function generateClientRecoveryPassphrase(): string {
   const bytes = new Uint8Array(24);
@@ -86,16 +85,7 @@ export default function BackupRecoverySection() {
   const [listError, setListError] = useState<string | null>(null);
   const [confirmBundlePath, setConfirmBundlePath] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const [lastRestoreResult, setLastRestoreResult] = useState<OfflineRestoreResult | null>(() => {
-    try {
-      const raw = sessionStorage.getItem(LAST_RESTORE_STORAGE_KEY);
-      if (!raw) return null;
-      sessionStorage.removeItem(LAST_RESTORE_STORAGE_KEY);
-      return JSON.parse(raw) as OfflineRestoreResult;
-    } catch {
-      return null;
-    }
-  });
+  const [lastRestoreResult, setLastRestoreResult] = useState<OfflineRestoreResult | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
   // 恢复密钥导出状态
@@ -113,6 +103,12 @@ export default function BackupRecoverySection() {
   const [importingKey, setImportingKey] = useState(false);
   const [importResult, setImportResult] = useState<RecoveryKeyImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const receipt = workspace.lastMaintenance;
+    setLastRestoreResult(receipt?.kind === 'restore' ? receipt.result : null);
+    setRestoreError(null);
+  }, [workspace.generation, workspace.lastMaintenance]);
 
   const refreshBackups = useCallback(async () => {
     if (!isDesktop) return;
@@ -159,15 +155,9 @@ export default function BackupRecoverySection() {
     }
     setLastRestoreResult(res.value);
     if (!res.value.ok) {
-      setRestoreError(res.value.message);
       pushNotice('warn', res.value.message);
       await refreshBackups();
       return;
-    }
-    try {
-      sessionStorage.setItem(LAST_RESTORE_STORAGE_KEY, JSON.stringify(res.value));
-    } catch {
-      /* ignore */
     }
     pushNotice('ok', '停机恢复已完成，正在重新加载工作空间数据…');
     await refreshBackups();
@@ -282,7 +272,7 @@ export default function BackupRecoverySection() {
             {lastBackupResult && (
               <div className={styles.backupMeta}>
                 <p>
-                  状态：<strong>{lastBackupResult.ok ? '成功' : '未完成'}</strong>
+                  上次备份：<strong>{lastBackupResult.ok ? '成功' : '未完成'}</strong>
                   {lastBackupResult.mode ? ` · 模式：${lastBackupResult.mode}` : ''}
                   {typeof lastBackupResult.fileCount === 'number'
                     ? ` · 文件数：${lastBackupResult.fileCount}（含附件 ${lastBackupResult.attachmentCount ?? 0} 个 · ${formatBytes(lastBackupResult.totalBytes ?? 0)}）`
@@ -323,6 +313,14 @@ export default function BackupRecoverySection() {
 
           {listError && <p className={styles.warnBox}>{listError}</p>}
           {restoreError && <p className={styles.errBox}>{restoreError}</p>}
+          {lastRestoreResult && !lastRestoreResult.ok && (
+            <div className={styles.errBox} role="alert">
+              <p><strong>上次恢复未完成。</strong>{lastRestoreResult.message}</p>
+              {lastRestoreResult.safetyBackupPath && (
+                <p className={styles.mono}>恢复前安全回滚点：{lastRestoreResult.safetyBackupPath}</p>
+              )}
+            </div>
+          )}
           {lastRestoreResult && lastRestoreResult.ok && (
             <div className={styles.okBox}>
               <p>

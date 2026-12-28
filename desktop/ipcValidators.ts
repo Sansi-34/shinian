@@ -585,6 +585,8 @@ export interface DesktopWorkspaceRejection {
 
 /** 一次性拉取的完整桌面状态（契约 §3.5，逐字对齐；含修订 R2 的 `keyProtection`）。 */
 export interface DesktopState {
+  /** 本次工作空间会话的最近一次备份或恢复回执，端口切换后仍可读取。 */
+  readonly lastMaintenance?: import('./recovery/maintenanceNavigation.js').MaintenanceReceipt | null;
   readonly runtimeMode: 'desktop';
   readonly offlineOnly: boolean;
   readonly appVersion: string;

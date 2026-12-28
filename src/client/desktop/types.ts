@@ -187,6 +187,11 @@ export interface DesktopWorkspaceRejection {
 
 /** 一次性拉取的完整桌面状态（`getDesktopState()` / `shinian:desktop:state`）。 */
 export interface DesktopState {
+  /** 只保留当前工作空间会话的最近一次结果。旧桌面主进程可能不提供此字段。 */
+  readonly lastMaintenance?:
+    | { readonly kind: 'backup'; readonly result: OfflineBackupResult }
+    | { readonly kind: 'restore'; readonly result: OfflineRestoreResult }
+    | null;
   readonly runtimeMode: 'desktop';
   readonly offlineOnly: boolean;
   readonly appVersion: string;

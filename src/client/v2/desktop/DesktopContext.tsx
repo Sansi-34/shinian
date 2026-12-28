@@ -33,7 +33,6 @@ import { clearVaultDrafts } from './draftStore';
 import { getAppMetaDesktop, openSafeExternalUrl, runOfflineBackupDesktop } from './desktopActions';
 
 const LAYOUT_PREF_KEY = 'shinian.desktop-layout.v2';
-const LAST_BACKUP_STORAGE_KEY = 'shinian.desktop.lastBackupResult.v1';
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface LayoutPrefs {
@@ -142,16 +141,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [backupRunning, setBackupRunning] = useState(false);
-  const [lastBackupResult, setLastBackupResult] = useState<OfflineBackupResult | null>(() => {
-    try {
-      const raw = sessionStorage.getItem(LAST_BACKUP_STORAGE_KEY);
-      if (!raw) return null;
-      sessionStorage.removeItem(LAST_BACKUP_STORAGE_KEY);
-      return JSON.parse(raw) as OfflineBackupResult;
-    } catch {
-      return null;
-    }
-  });
+  const [lastBackupResult, setLastBackupResult] = useState<OfflineBackupResult | null>(null);
   const [lastBackupError, setLastBackupError] = useState<string | null>(null);
   const [notice, setNotice] = useState<DesktopNotice | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -212,6 +202,13 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  // 停机后的新端口有独立的浏览器存储，由主进程提供本次会话唯一的回执。
+  useEffect(() => {
+    const receipt = workspace.lastMaintenance;
+    setLastBackupResult(receipt?.kind === 'backup' ? receipt.result : null);
+    setLastBackupError(null);
+  }, [workspace.generation, workspace.lastMaintenance]);
 
   // 切换工作空间时清空旧 Vault 的会话草稿，避免跨工作空间残留
   useEffect(() => {
@@ -477,11 +474,6 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
       setLastBackupError(msg);
       pushNotice('warn', msg);
       return;
-    }
-    try {
-      sessionStorage.setItem(LAST_BACKUP_STORAGE_KEY, JSON.stringify(res.value));
-    } catch {
-      /* ignore */
     }
     pushNotice(
       'ok',

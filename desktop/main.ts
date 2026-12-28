@@ -57,7 +57,6 @@ import type {
 import { forkCore, isTrustedStopEvidence } from './coreRunner.js';
 import type {
   CoreHandle,
-  CoreReady,
   CoreStopResult,
   DesktopCoreRuntimeConfig,
 } from './coreRunner.js';
@@ -87,6 +86,10 @@ import {
   mayRestartAfterMaintenance,
   type MaintenanceOutcome,
 } from './recovery/maintenanceOutcome.js';
+import {
+  createMaintenanceReload, maintenanceDestination,
+  type MaintenanceReceipt, type OfflineBackupResult, type OfflineRestoreResult,
+} from './recovery/maintenanceNavigation.js';
 import { installApplicationMenu as installApplicationMenuImpl } from './window/applicationMenu.js';
 // DESKTOP-BOOT-003B FIX-02：Core 构建清单校验（产物 ↔ 源码候选一致性）。
 import { CORE_BUILD_MANIFEST_FILE, verifyCoreBuild } from './coreBuildManifest.js';
@@ -352,6 +355,7 @@ let workspaceError: DesktopErrorState | null = null;
 
 /** Vault 生命周期代次（契约 §3.5）：每次切换/重开 Vault 递增；旧代次 IPC 一律拒绝。 */
 let vaultGeneration = 0;
+let lastMaintenance: MaintenanceReceipt | null = null;
 
 /** true = 正在切换/重开 Vault（契约 §3.6 `ipc_vault_busy`）。 */
 let vaultBusy = false;
@@ -608,6 +612,7 @@ function setSessionWriteState(
 /** 递增 Vault 生命周期代次：这是切换/重开的**第一步**，此后旧代次请求全部 `ipc_generation_stale`。 */
 function bumpVaultGeneration(reason: string): number {
   vaultGeneration += 1;
+  lastMaintenance = null;
   logLine('info', `Vault 生命周期代次 → ${vaultGeneration}（${reason}）`);
   return vaultGeneration;
 }
@@ -885,6 +890,7 @@ function recentVaultEntries(): readonly RecentVaultEntry[] {
 /** 契约 §3.5：一次性组装完整桌面状态。 */
 function buildDesktopState(): DesktopState {
   return {
+    lastMaintenance,
     runtimeMode: 'desktop',
     offlineOnly: DESKTOP_OFFLINE_ONLY,
     appVersion: app.getVersion(),
@@ -1550,23 +1556,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
       vaultGeneration: active.generation,
       // DESKTOP-BOOT-003C FIX-C04：握手要能对应「哪个 Vault」。
       vaultId: active.info.vaultId,
-      // DESKTOP-BOOT-003C FIX-C03：**已关闭自动重启**，因此这里不再承担「崩溃重启后端口变化」
-      // 的补救职责；保留回调只用于「用户显式重启后端口变化」这一正常路径。
-      onReady: (ready: CoreReady) => {
-        if (corePort === ready.port) return;
-        logLine('warn', `Core ready 端口变化：${String(corePort)} → ${ready.port}，重绑令牌并重载窗口`);
-        corePort = ready.port;
-        syncLocalMcpDiscovery(ready.port);
-        destroyQuickCaptureWindow();
-        const window = mainWindow;
-        if (window !== null && !window.isDestroyed()) {
-          bindDesktopTokenToWebContents(window);
-          void window.loadURL(`http://127.0.0.1:${ready.port}/`).catch((error: unknown) => {
-            const detail = error instanceof Error ? error.message : String(error);
-            logLine('error', `重启后窗口重载失败：${detail}`);
-          });
-        }
-      },
+      // 自动重启已禁用。只在 waitForReady 成功后绑定端口，由各自的启动、切换或维护流程负责导航。
       // FIX-03：每次下发 init 前由 SHELL 复核锁所有权；失去所有权则不再发送 init。
       canSendInit: (): boolean => {
         const session = vaultSession;
@@ -1613,6 +1603,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
 
   try {
     const ready = await handle.waitForReady();
+    destroyQuickCaptureWindow();
     corePort = ready.port;
     syncLocalMcpDiscovery(ready.port);
     coreExitStatus = { ...EMPTY_CORE_EXIT_STATUS };
@@ -2615,29 +2606,6 @@ async function pickPdfFile(): Promise<{ path: string; name: string; size: number
   return { path: filePath, name: path.basename(filePath), size: stat.size, sha256 };
 }
 
-interface OfflineBackupResult {
-  readonly ok: boolean;
-  readonly bundlePath: string | null;
-  readonly manifestSha256: string | null;
-  readonly exitCode: number;
-  readonly stderrTail: string;
-  readonly mode?: 'builtin-offline' | 'dev-cli' | 'packaged-unavailable';
-  readonly fileCount?: number;
-  readonly attachmentCount?: number;
-  readonly totalBytes?: number;
-}
-
-interface OfflineRestoreResult {
-  readonly ok: boolean;
-  readonly restoredFrom: string | null;
-  readonly safetyBackupPath: string | null;
-  readonly restoredFiles: number;
-  readonly restoredAttachments: number;
-  readonly manifestSha256: string | null;
-  readonly code: string | null;
-  readonly message: string;
-}
-
 interface RecoveryKeyExportResult {
   readonly saved: boolean;
   readonly canceled: boolean;
@@ -2664,7 +2632,7 @@ interface RecoveryKeyImportResult {
  *  2. 复核 Vault 排他锁所有权（维护期间**绝不释放锁**，防止外部进程趁机写入）；
  *  3. 停止 Core 子进程并等待可信退出回执（未确认退出绝不继续执行）；
  *  4. 执行停机任务；
- *  5. 无论成功与否，均在 `finally` 中安全重启 Core 并重绑令牌；若端口变更或要求强制刷新，
+ *  5. 只有维护结果允许时才重启 Core 并重绑令牌。若端口变更或要求强制刷新，
  *     延迟 180ms（确保当前 IPC 响应已抵达渲染进程）后平滑重载窗口到新端口并保留当前路由。
  */
 async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt>(
@@ -2688,6 +2656,7 @@ async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt
     }
 
     const previousPort = corePort;
+    const previousUrl = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() : '';
     let stopReceiptSummary: OfflineBackupStopReceiptSummary | null = null;
     /**
      * ARCH-001C：维护结果必须是**四态之一**，不能只有「成功 / 抛错」。
@@ -2735,6 +2704,13 @@ async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt
       return execution.result;
     } finally {
       let nextPort: number | null = null;
+      const announceReady = () => {
+        if (vaultSession === active && mayEmitWorkspaceReady({
+          outcome, sessionState: sessionWriteState, coreReady: currentCoreLifecycleState() === 'ready',
+        })) {
+          emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: active.info });
+        }
+      };
       /**
        * 旧实现：`!exitLatch && vaultSession !== null && core === null` → 重启 Core。
        * 该条件**完全不看维护是否成功**，于是「恢复失败 → 重启 Core →
@@ -2760,16 +2736,8 @@ async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt
           if (mainWindow !== null && !mainWindow.isDestroyed()) {
             bindDesktopTokenToWebContents(mainWindow);
           }
-          // 要求 6：只有「安全结果 + 可写 + Core 真就绪」才允许宣布 ready。
-          if (vaultSession !== null && mayEmitWorkspaceReady({
-            outcome,
-            sessionState: sessionWriteState,
-            coreReady: true,
-          })) {
-            emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: vaultSession.info });
-          } else {
-            logLine('warn', '维护后未发送 workspace:ready（结果或会话状态不满足发布条件）。');
-          }
+          if (mainWindow === null || mainWindow.isDestroyed() ||
+              (!options.forceReloadAfter && nextPort === previousPort)) announceReady();
         } catch (restartError: unknown) {
           const detail = restartError instanceof Error ? restartError.message : String(restartError);
           logLine('error', `停机维护（${reason}）后重启 Core 失败：${detail}`);
@@ -2804,28 +2772,21 @@ async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt
       vaultBusy = false;
       installApplicationMenu();
 
-      // 若端口变更或恢复后需重置前端内存态，待 IPC 响应落地后平滑切到新端口并保留当前页路径
-      if (
-        nextPort !== null
-        && (options.forceReloadAfter === true || nextPort !== previousPort)
-        && mainWindow !== null
-        && !mainWindow.isDestroyed()
-      ) {
+      if (nextPort !== null && (options.forceReloadAfter || nextPort !== previousPort)
+          && mainWindow !== null && !mainWindow.isDestroyed()) {
         const targetPort = nextPort;
+        const targetCore = core;
         const win = mainWindow;
-        setTimeout(() => {
-          if (win.isDestroyed()) return;
-          let routeSuffix = '/';
-          try {
-            const current = new URL(win.webContents.getURL());
-            routeSuffix = `${current.pathname}${current.search}${current.hash}`;
-          } catch {
-            routeSuffix = '/';
-          }
-          void win.loadURL(`http://127.0.0.1:${targetPort}${routeSuffix}`).catch((loadErr: unknown) => {
-            logLine('warn', `停机维护后重载窗口失败：${loadErr instanceof Error ? loadErr.message : String(loadErr)}`);
-          });
-        }, 180);
+        const reload = createMaintenanceReload({
+          target: maintenanceDestination(previousUrl, previousPort, targetPort),
+          isCurrent: () => !exitLatch && !shuttingDown && !vaultBusy && win === mainWindow && !win.isDestroyed()
+            && vaultSession === active && targetCore !== null && core === targetCore && corePort === targetPort
+            && sessionWriteState === 'writable',
+          load: url => win.loadURL(url),
+          onReady: announceReady,
+          onFailure: err => logLine('warn', `停机维护后重载窗口失败：${err instanceof Error ? err.message : String(err)}`),
+        });
+        setTimeout(() => { void reload(); }, 180);
       }
     }
   });
@@ -2836,6 +2797,13 @@ async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt
  * 严格执行：停 Core 确认退出（保留 Vault 锁）→ 逐文件流式备份与 SHA-256 清单 → 重启 Core。
  */
 async function runOfflineBackup(): Promise<OfflineBackupResult> {
+  const generation = vaultGeneration;
+  const result = await performOfflineBackup();
+  if (generation === vaultGeneration) lastMaintenance = { kind: 'backup', result };
+  return result;
+}
+
+async function performOfflineBackup(): Promise<OfflineBackupResult> {
   if (vaultSession === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机备份。');
   }
@@ -3291,7 +3259,10 @@ function registerIpcHandlers(): void {
     { channel: IPC_CHANNELS.backupRestore, input: IPC_INPUT_SCHEMAS.backupRestore, requiresActiveVault: true },
     async (input: { bundlePath: string; expectedManifestSha256?: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
       ctx.assertGenerationCurrent();
-      return await handleRestoreOfflineBackup(input.bundlePath, input.expectedManifestSha256);
+      const generation = vaultGeneration;
+      const result = await handleRestoreOfflineBackup(input.bundlePath, input.expectedManifestSha256);
+      if (generation === vaultGeneration) lastMaintenance = { kind: 'restore', result };
+      return result;
     },
   );
 
