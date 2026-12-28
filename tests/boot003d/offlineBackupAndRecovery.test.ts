@@ -953,9 +953,11 @@ test('B29 回滚时附件路径被新目录占用，保留两套文件、回滚�
     assert.equal(run.result.code, 'restore_failed');
     assert.equal(run.outcome.kind, 'incomplete');
     assert.equal(fs.readFileSync(tenant, 'utf8'), '更新后的数据库');
-    const previous = fs.readdirSync(v.shinianDir).find(item => item.startsWith('.attachments-previous-'));
+    const stage = fs.readdirSync(v.shinianDir).find(item => item.startsWith('.restore-staging-'));
+    assert.ok(stage);
+    const previous = fs.readdirSync(path.join(v.shinianDir, stage)).find(item => item.startsWith('.attachments-previous-'));
     assert.ok(previous);
-    assert.equal(fs.readFileSync(path.join(v.shinianDir, previous, 'note.txt'), 'utf8'), '更新后的附件');
+    assert.equal(fs.readFileSync(path.join(v.shinianDir, stage, previous, 'note.txt'), 'utf8'), '更新后的附件');
     assert.equal(fs.readFileSync(path.join(v.attachmentsDir, 'other.txt'), 'utf8'), '并发写入');
     assert.ok(run.result.safetyBackupPath && verifyOfflineBackup(run.result.safetyBackupPath).ok);
   }));

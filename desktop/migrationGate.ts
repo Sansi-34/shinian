@@ -41,6 +41,7 @@ import {
   type VaultInfo,
 } from './vaultTypes.js';
 import { assertNoLinkChain, vaultPathsFor } from './vaultManager.js';
+import { assertRestoreSettled } from './recovery/restoreGuard.js';
 import { BackupSources, copyRegularFileWithSha256, writeVerifiedManifest } from './verifiedFileCopy.js';
 
 /* ==========================================================================
@@ -189,6 +190,7 @@ export async function evaluateMigrationGate(input: {
   try {
     // 路径链校验在这里发生：符号链接 / Windows 目录联接 / realpath 不一致都会抛 vault_path_unsafe
     paths = vaultPathsFor(vault.vaultPath);
+    assertRestoreSettled(paths.shinianDir);
   } catch (err) {
     return block(
       'not_a_vault',

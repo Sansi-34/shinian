@@ -170,6 +170,7 @@ export async function confirmStartupVault(
 export type StartupFailureAction =
   | { readonly kind: 'retry' }
   | { readonly kind: 'import-recovery-key' }
+  | { readonly kind: 'save-safety-copy' }
   | { readonly kind: 'reselect'; readonly vaultPath: string }
   | { readonly kind: 'exit' };
 
@@ -182,10 +183,12 @@ export async function resolveStartupFailureAction(options: {
   readonly canRetry: boolean;
   readonly canReselect: boolean;
   readonly canImportRecoveryKey?: boolean;
+  readonly canSaveSafetyCopy?: boolean;
   readonly ask: (buttons: string[], cancelId: number) => Promise<number>;
   readonly choose: () => Promise<string | null>;
 }): Promise<StartupFailureAction> {
   const buttons: string[] = [];
+  if (options.canSaveSafetyCopy) buttons.push('另存安全副本');
   if (options.canImportRecoveryKey) buttons.push('导入恢复密钥');
   if (options.canRetry) buttons.push('重试');
   if (options.canReselect) buttons.push('重新选择工作空间');
@@ -193,6 +196,7 @@ export async function resolveStartupFailureAction(options: {
   const cancelId = buttons.length - 1;
   const choice = await options.ask(buttons, cancelId);
   const label = buttons[choice];
+  if (label === '另存安全副本') return { kind: 'save-safety-copy' };
   if (label === '导入恢复密钥') return { kind: 'import-recovery-key' };
   if (label === '重试') return { kind: 'retry' };
   if (label === '重新选择工作空间') {
@@ -202,12 +206,20 @@ export async function resolveStartupFailureAction(options: {
   return { kind: 'exit' };
 }
 
-/** 取消或导入失败后回到原选择框，不重复启动、不写配置。 */
-export async function promptStartupFailure(options: Omit<Parameters<typeof resolveStartupFailureAction>[0], 'canImportRecoveryKey'> & {
+/** 取消或恢复失败后回到原选择框，不重复启动、不写配置。 */
+export async function promptStartupFailure(options: Omit<Parameters<typeof resolveStartupFailureAction>[0], 'canImportRecoveryKey' | 'canSaveSafetyCopy'> & {
+  readonly saveCopy?: () => Promise<string | null>;
   readonly recover?: () => Promise<boolean>;
-}): Promise<Exclude<StartupFailureAction, { kind: 'import-recovery-key' }>> {
+}): Promise<Exclude<StartupFailureAction, { kind: 'import-recovery-key' | 'save-safety-copy' }>> {
   for (;;) {
-    const action = await resolveStartupFailureAction({ ...options, canImportRecoveryKey: Boolean(options.recover) });
+    const action = await resolveStartupFailureAction({
+      ...options, canImportRecoveryKey: Boolean(options.recover), canSaveSafetyCopy: Boolean(options.saveCopy),
+    });
+    if (action.kind === 'save-safety-copy') {
+      const copy = await options.saveCopy?.();
+      if (copy) return { kind: 'reselect', vaultPath: copy };
+      continue;
+    }
     if (action.kind !== 'import-recovery-key') return action;
     if (await options.recover?.()) return { kind: 'retry' };
   }

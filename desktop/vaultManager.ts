@@ -73,6 +73,8 @@ import {
   loadVaultMasterKey,
   saveVaultMasterKey,
 } from './keyStore.js';
+import { assertRestoreSettled } from './recovery/restoreGuard.js';
+import { isInsidePath, normalizeForCompare, realpathNativeStrict, stripWinLongPrefix } from './vaultPathComparison.js';
 
 /* ==========================================================================
  * 常量
@@ -452,6 +454,7 @@ export async function ensureVaultLayout(info: VaultInfo): Promise<VaultPaths> {
   }
   const paths = vaultPathsFor(info.vaultPath);
 
+  assertRestoreSettled(paths.shinianDir);
   mkdirChainSafe('Vault .shinian 目录', paths.shinianDir);
   mkdirChainSafe('attachments 目录', paths.attachmentsDir);
   mkdirChainSafe('cache 目录', paths.cacheDir);
@@ -600,6 +603,7 @@ export async function createVault(
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'createVault 需要显式的 keyStoreDir（主密钥绝不能存进 Vault 目录）');
   }
   const paths = vaultPathsFor(vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   const keyStoreDir = assertNoLinkChain('密钥托管目录', opts.keyStoreDir);
 
   // 主密钥必须留在 OS userData 的 keystore 里：不允许落在（可能被同步的）Vault 目录内
@@ -694,6 +698,7 @@ export async function inspectVaultForOpen(vaultPath: string, opts: { keyStoreDir
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'openVault 需要显式的 keyStoreDir');
   }
   const paths = vaultPathsFor(vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   const keyStoreDir = assertNoLinkChain('密钥托管目录', opts.keyStoreDir);
 
   // 密钥信封不可随 Vault 一起同步或打包。
@@ -1125,6 +1130,7 @@ export async function acquireVaultLock(
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'acquireVaultLock 需要合法的 VaultInfo');
   }
   const paths = vaultPathsFor(info.vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   mkdirChainSafe('Vault 锁目录', paths.locksDir);
 
   const registryKey = normalizeForCompare(paths.lockFile);
@@ -2035,33 +2041,6 @@ function writeJsonAtomicSync(filePath: string, value: unknown, mode: number): vo
 /* ==========================================================================
  * 内部工具
  * ========================================================================== */
-
-function stripWinLongPrefix(target: string): string {
-  if (process.platform === 'win32' && target.startsWith('\\\\?\\') && !target.startsWith('\\\\?\\UNC\\')) {
-    return target.slice(4);
-  }
-  return target;
-}
-
-function normalizeForCompare(target: string): string {
-  const resolved = stripWinLongPrefix(path.resolve(target));
-  const root = path.parse(resolved).root;
-  const trimmed = resolved === root ? resolved : resolved.replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
-}
-
-function realpathNativeStrict(target: string): string {
-  const fn = fs.realpathSync.native ?? fs.realpathSync;
-  return stripWinLongPrefix(fn(target));
-}
-
-function isInsidePath(parent: string, child: string): boolean {
-  const p = normalizeForCompare(parent);
-  const c = normalizeForCompare(child);
-  if (c === p) return true;
-  const rel = path.relative(p, c);
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

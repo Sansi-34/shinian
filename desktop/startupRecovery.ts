@@ -16,7 +16,7 @@ export function canRecoverStartupKey(mode: 'open' | 'create', code: string | nul
 export class RecoveryInputError extends Error {}
 
 /** 在同一文件句柄上校验身份并限量读取。预检之后发生替换或增长时不使用任何内容。 */
-function readEnvelopeBytes(file: string, label: string): Buffer {
+export function readRecoveryBytes(file: string, label: string): Buffer {
   const selected = assertNoLinkChain(label, file);
   const before = fs.lstatSync(selected, { bigint: true });
   const changed = () => new RecoveryInputError(label + '已变化，请重新选择。');
@@ -47,7 +47,7 @@ function readEnvelopeBytes(file: string, label: string): Buffer {
 }
 
 export function readRecoveryFile(file: string): RecoveryKeyEnvelope {
-  const data = readEnvelopeBytes(file, '恢复密钥文件');
+  const data = readRecoveryBytes(file, '恢复密钥文件');
   const parsed = parseRecoveryEnvelopeJson(data.toString('utf8'));
   if (!parsed.ok) throw new RecoveryInputError(parsed.message);
   return parsed.envelope;
@@ -55,7 +55,7 @@ export function readRecoveryFile(file: string): RecoveryKeyEnvelope {
 
 function snapshot(file: string): Buffer | null {
   try {
-    return readEnvelopeBytes(file, '本机密钥文件');
+    return readRecoveryBytes(file, '本机密钥文件');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;

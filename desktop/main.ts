@@ -86,6 +86,7 @@ import {
   mayRestartAfterMaintenance,
   type MaintenanceOutcome,
 } from './recovery/maintenanceOutcome.js';
+import { assertRestoreSettled } from './recovery/restoreGuard.js';
 import {
   createMaintenanceReload, maintenanceDestination,
   type MaintenanceReceipt, type OfflineBackupResult, type OfflineRestoreResult,
@@ -153,6 +154,7 @@ import type { DesktopRuntimePaths } from './appPaths.js';
 import { confirmStartupVault, isKeyRecoveryErrorCode, planStartupVault, promptStartupFailure } from './startupVault.js';
 import { canRecoverStartupKey, readRecoveryFile, RecoveryInputError } from './startupRecovery.js';
 import { hasRecoveryPrompt, offerStartupRecovery } from './window/recoveryPrompt.js';
+import { offerSafetyCopy } from './window/safetyCopyPrompt.js';
 import { checkQuickCaptureBeforeReload, confirmQuickCaptureQuit } from './window/quickCaptureGuard.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
@@ -730,6 +732,7 @@ function rejectionFromError(
   const code = nativeErrorCodeOf(error) ?? fallbackCode;
   const message = error instanceof Error && error.message.length > 0 ? error.message : '未知错误';
   const defaultRetryable = code !== 'vault_lock_owner_unknown'
+    && code !== 'vault_restore_interrupted'
     && code !== 'vault_fingerprint_mismatch'
     && code !== 'vault_database_not_supported';
   return {
@@ -1529,6 +1532,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
     throw new Error('vault_session_missing: 未激活任何 Vault，拒绝启动 Core。');
   }
   // FIX-03：fork 之前必须复核「这份锁仍由本进程持有」。
+  assertRestoreSettled(active.paths.shinianDir);
   if (!recheckLockOwnership(active.lock)) {
     throw new Error('vault_lock_ownership_lost：本地锁所有权复核失败，拒绝启动 Core。');
   }
@@ -3821,12 +3825,19 @@ async function bootstrap(): Promise<void> {
       const recover = canReselect && canRecoverStartupKey(mode, nativeErrorCodeOf(error))
         ? () => offerStartupRecovery(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null)
         : undefined;
+      const saveCopy = canReselect && nativeErrorCodeOf(error) === 'vault_restore_interrupted'
+        ? async () => {
+          const copy = await offerSafetyCopy(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null);
+          if (copy) grantApprovedDir(copy);
+          return copy;
+        } : undefined;
       let action: Awaited<ReturnType<typeof promptStartupFailure>> = { kind: 'exit' };
       try {
         action = await promptStartupFailure({
           canRetry,
           canReselect,
           recover,
+          saveCopy,
           ask: async (buttons, cancelId) => exitLatch ? cancelId : (await showMessageBoxToMain({
             type: 'error',
             title: '拾念 SHINIAN 启动失败',
@@ -3840,7 +3851,7 @@ async function bootstrap(): Promise<void> {
               `日志：${logFilePath}`,
             ].join('\n'),
             buttons,
-            defaultId: recover ? cancelId : 0,
+            defaultId: recover || saveCopy ? cancelId : 0,
             cancelId,
             noLink: true,
           })).response,

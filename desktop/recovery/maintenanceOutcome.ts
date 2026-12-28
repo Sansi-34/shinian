@@ -137,7 +137,7 @@ export function classifyMaintenanceResult(input: {
     detail: input.detail,
     safetyBackupPath: input.safetyBackupPath ?? null,
     recoveryHint: input.recoveryHint
-      ?? '恢复未完成：已阻断业务写入并保留恢复前安全备份。请在工作空间页使用「受控恢复」重试，或联系支持并提供日志。',
+      ?? '操作未完成，已暂停写入。请保留原目录和备份。重新启动时，如提示上次恢复中断，可选择「另存安全副本」。',
   };
 }
 

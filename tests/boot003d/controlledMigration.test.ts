@@ -221,6 +221,31 @@ test('openGuard 默认拒绝待应用迁移；显式 allowPendingMigrations=true
   );
 });
 
+test('中断的恢复在核心只读探测和桌面迁移前都被拒绝，不得发布升级快照', async () => {
+  for (const prefix of ['restore-staging', 'attachments-restoring', 'attachments-previous']) {
+    const fixture = makeUpgradeFixture('interrupted-' + prefix);
+    const options = {
+      controlDbPath: fixture.controlDbPath, tenantDbPath: fixture.tenantDbPath,
+      migrationsDir: fixture.tenantDir, controlMigrationsDir: fixture.controlDir,
+      vaultJsonPath: fixture.vaultJsonPath, keyProviderFingerprint: MASTER_FINGERPRINT,
+      expectedVaultId: VAULT_ID, allowPendingMigrations: true,
+    };
+    fs.mkdirSync(path.join(fixture.shinianDir, '.restore-finished-123-0123456789ab'));
+    assert.equal(assertOpenableBeforeWrite(options).databases.find(db => db.label === 'tenant')?.state, 'upgradeable');
+    fs.mkdirSync(path.join(fixture.shinianDir, '.' + prefix + '-123-0123456789ab'));
+    const before = fs.readdirSync(fixture.shinianDir, { recursive: true }).sort();
+    assert.throws(() => assertOpenableBeforeWrite(options),
+      (err: unknown) => err instanceof DatabaseOpenRejected && err.code === 'vault_restore_interrupted');
+    const decision = await evaluateMigrationGate({
+      vault: fixture.vaultInfo, writersConfirmedStopped: true,
+      backupsDir: fixture.backupsDir, migrationsRoot: fixture.migrationsRoot,
+    });
+    assert.equal(decision.action, 'blocked');
+    assert.equal(decision.snapshot.taken, false);
+    assert.deepEqual(fs.readdirSync(fixture.shinianDir, { recursive: true }).sort(), before);
+  }
+});
+
 test('即使 allowPendingMigrations=true，库里有未知迁移（旧软件开新库）依然必须拒绝', () => {
   const fixture = makeUpgradeFixture('unknown-mig', {
     appliedTenant: ['0000_init.sql', '0001_growth_diaries.sql'],

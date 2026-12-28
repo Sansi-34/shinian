@@ -75,6 +75,8 @@ export const VAULT_ERROR_CODES = {
   vault_format_unsupported: 'vault_format_unsupported',
   /** `vault.json` 缺失字段、JSON 损坏或字段非法 —— 拒绝当作有效 Vault。 */
   vault_corrupt: 'vault_corrupt',
+  /** 恢复未完成，不能把不同时间点的数据库和附件作为同一工作空间打开。 */
+  vault_restore_interrupted: 'vault_restore_interrupted',
   /** 加载到的主密钥与 Vault 记录的 `mk1:` 指纹不一致 —— 拒绝打开（可能是换机/密钥文件错配）。 */
   vault_fingerprint_mismatch: 'vault_fingerprint_mismatch',
   /** 派生路径链包含符号链接/目录联接、realpath 与字面不一致，或路径字面本身有歧义。 */

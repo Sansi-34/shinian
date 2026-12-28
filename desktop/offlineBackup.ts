@@ -14,10 +14,12 @@
  *     → 临时目录暂存二次校验 → 替换目标文件 → 失败时只回滚已替换部分」，回滚失败时保留安全副本供修复。
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import { assertNoLinkChain, vaultPathsFor } from './vaultManager.js';
+import { assertRestoreSettled, beginRestoreStage } from './recovery/restoreGuard.js';
+import { checkRestoreSet, copyRestoreSet } from './recovery/restoreFiles.js';
 import { BackupSources, copyRegularFileWithSha256, writeVerifiedManifest } from './verifiedFileCopy.js';
 import {
   MANIFEST_FILE_NAME, OFFLINE_BACKUP_MANIFEST_FORMAT, computeBundleDigest, inspectManifest,
@@ -196,6 +198,7 @@ function buildOfflineBackup(input: CreateOfflineBackupInput, current: BackupSour
     assertNoLinkChain('工作空间目录', paths.vaultRoot);
     assertNoLinkChain('数据目录', paths.shinianDir);
     assertNoLinkChain('备份目录', input.backupsDir);
+    assertRestoreSettled(paths.shinianDir);
     for (const src of [paths.vaultJson, paths.controlDb, paths.tenantDb, paths.attachmentsDir,
       paths.controlDb + '-wal', paths.tenantDb + '-wal']) current.watch(src);
   } catch (err) {
@@ -529,6 +532,21 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
+  let paths: VaultPaths;
+  try {
+    paths = input.paths ?? vaultPathsFor(input.vault.vaultPath);
+    assertNoLinkChain('工作空间目录', paths.vaultRoot);
+    assertNoLinkChain('数据目录', paths.shinianDir);
+    assertNoLinkChain('备份目录', input.backupsDir);
+    assertRestoreSettled(paths.shinianDir);
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'restore_bundle_unsafe',
+      message: `目标工作空间路径校验失败：${describeErr(err)}`,
+    };
+  }
+
   const verification = verifyOfflineBackup(input.bundlePath);
   if (!verification.ok) {
     return {
@@ -569,20 +587,6 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
-  let paths: VaultPaths;
-  try {
-    paths = input.paths ?? vaultPathsFor(input.vault.vaultPath);
-    assertNoLinkChain('工作空间目录', paths.vaultRoot);
-    assertNoLinkChain('数据目录', paths.shinianDir);
-    assertNoLinkChain('备份目录', input.backupsDir);
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'restore_bundle_unsafe',
-      message: `目标工作空间路径校验失败：${describeErr(err)}`,
-    };
-  }
-
   // 第一道保护：在修改当前 Vault 任何字节前，强制留存一份 pre-restore 安全回滚点
   const current = new BackupSources();
   const safety = buildOfflineBackup({
@@ -602,46 +606,27 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
-  const stagingId = `${process.pid}-${randomBytes(6).toString('hex')}`;
-  const stagingCoreDir = path.join(paths.shinianDir, `.restore-staging-${stagingId}`);
-  const attachParentDir = path.dirname(paths.attachmentsDir);
-  const stagingAttachDir = path.join(attachParentDir, `.attachments-restoring-${stagingId}`);
-  const oldAttachBackupDir = path.join(attachParentDir, `.attachments-previous-${stagingId}`);
+  let stage: ReturnType<typeof beginRestoreStage>;
+  try {
+    stage = beginRestoreStage(paths.shinianDir, safety);
+  } catch (err) {
+    return {
+      ok: false, code: 'restore_staging_failed', safetyBackupPath: safety.bundlePath,
+      message: `无法记录本次恢复进度，原件未替换：${describeErr(err)}`,
+    };
+  }
 
   const replaced: Array<{ rel: string; target: string }> = [];
-  let attachmentsState: 'untouched' | 'moved' | 'absent' = 'untouched';
+  let attachmentsState: 'untouched' | 'moved' | 'absent' | 'installed' = 'untouched';
+  let startedExchange = false;
   try {
-    ensureDirSafe(stagingCoreDir);
-
-    // 暂存核心文件并复核 SHA-256
-    for (const rel of [VAULT_JSON_FILE_NAME, CONTROL_DB_FILE_NAME, TENANT_DB_FILE_NAME]) {
-      const record = verification.files.find((f) => f.path === rel);
-      if (!record) throw new Error(`清单缺少 ${rel}`);
-      const src = path.join(input.bundlePath, rel);
-      const staged = path.join(stagingCoreDir, rel);
-      const copied = copyRegularFileWithSha256(src, staged);
-      if (copied.bytes !== record.bytes || copied.sha256 !== record.sha256) {
-        throw new Error(`暂存校验失败：${rel} 哈希不一致`);
-      }
-    }
-
-    // 暂存附件树（即便备份包没有附件，也要重建干净的空附件目录）
-    ensureDirSafe(stagingAttachDir);
-    const attachmentRecords = verification.files.filter((f) => f.path.startsWith('attachments/'));
-    for (const record of attachmentRecords) {
-      const subRel = record.path.slice('attachments/'.length);
-      const src = path.join(input.bundlePath, ...record.path.split('/'));
-      const staged = path.join(stagingAttachDir, ...subRel.split('/'));
-      ensureDirSafe(path.dirname(staged));
-      const copied = copyRegularFileWithSha256(src, staged);
-      if (copied.bytes !== record.bytes || copied.sha256 !== record.sha256) {
-        throw new Error(`暂存附件校验失败：${record.path} 哈希不一致`);
-      }
-    }
+    copyRestoreSet(verification, stage.dir, stage.incoming);
+    stage.check();
 
     // 清理旧 WAL / SHM 残留，避免旧 WAL 重放到新恢复的库上
     current.assertUnchanged();
     removeWalAndShm(paths.controlDb, paths.tenantDb);
+    startedExchange = true;
 
     // 只在同目录树中原子替换。目标被占用时不能先删原件再重试。
     for (const [rel, target] of [
@@ -649,32 +634,23 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
       [CONTROL_DB_FILE_NAME, paths.controlDb],
       [TENANT_DB_FILE_NAME, paths.tenantDb],
     ] as const) {
-      fs.renameSync(path.join(stagingCoreDir, rel), target);
+      fs.renameSync(path.join(stage.dir, rel), target);
       replaced.push({ rel, target });
     }
 
-    // 替换附件目录：旧目录先改名保存 → 新目录改名就位 → 最后删旧目录
+    // 核对最终落点并撤下中断标志后才允许清理原附件。
     const oldAttachments = fs.lstatSync(paths.attachmentsDir, { throwIfNoEntry: false });
     if (oldAttachments) {
       if (!oldAttachments.isDirectory() || oldAttachments.isSymbolicLink()) throw new Error('原附件目录已变化。');
-      fs.renameSync(paths.attachmentsDir, oldAttachBackupDir);
+      fs.renameSync(paths.attachmentsDir, stage.previous);
       attachmentsState = 'moved';
     } else {
       attachmentsState = 'absent';
     }
-    fs.renameSync(stagingAttachDir, paths.attachmentsDir);
-    if (attachmentsState === 'moved') {
-      try {
-        fs.rmSync(oldAttachBackupDir, { recursive: true, force: true });
-      } catch {
-        // 清理旧临时目录失败不影响恢复正确性
-      }
-    }
-    try {
-      fs.rmSync(stagingCoreDir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+    fs.renameSync(stage.incoming, paths.attachmentsDir);
+    attachmentsState = 'installed';
+    checkRestoreSet(verification, paths.shinianDir);
+    stage.finish();
 
     return {
       ok: true,
@@ -682,39 +658,47 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
       safetyBackupPath: safety.bundlePath,
       safetyBackupSha256: safety.manifestSha256,
       restoredFiles: verification.files.length,
-      restoredAttachments: attachmentRecords.length,
+      restoredAttachments: verification.attachmentCount,
       manifestSha256: verification.manifestSha256,
       masterKeyFingerprint: verification.masterKeyFingerprint,
     };
   } catch (err) {
     // 暂存失败时原库仍在原位，绝不能再对它做一次替换。
+    if (attachmentsState === 'installed') {
+      // 附件已换入，但最终复核或撤下标志失败。此时不能继续覆盖任何一份数据。
+      return {
+        ok: false, code: 'restore_failed', safetyBackupPath: safety.bundlePath,
+        message: `恢复后的文件未能确认完成。已暂停写入，请保留原目录和恢复前安全副本：${describeErr(err)}`,
+      };
+    }
     let rollbackOk = false;
     try {
-      if (replaced.length === 0) {
+      if (!startedExchange) {
+        stage.finish();
         return {
-          ok: false,
-          code: 'restore_staging_failed',
+          ok: false, code: 'restore_staging_failed', safetyBackupPath: safety.bundlePath,
           message: `停机恢复未能完成暂存，未替换原数据库和附件：${describeErr(err)}`,
-          safetyBackupPath: safety.bundlePath,
         };
       }
-      // 附件归位与数据库回滚分别尝试。路径被占用时不能覆盖新文件，也不能谎报原件已恢复。
+      // 附件归位与数据库回滚分别尝试。目标被占用时保留两套文件和未完成标志。
       let attachmentsRestored = attachmentsState === 'untouched';
       if (!attachmentsRestored) {
         try {
           if (!fs.lstatSync(paths.attachmentsDir, { throwIfNoEntry: false })) {
-            if (attachmentsState === 'moved') fs.renameSync(oldAttachBackupDir, paths.attachmentsDir);
+            if (attachmentsState === 'moved') fs.renameSync(stage.previous, paths.attachmentsDir);
             attachmentsRestored = true;
           }
         } catch { /* 保留原目录，仍尝试回滚核心文件 */ }
       }
-      rollbackFromSafetyBackup(safety, replaced, stagingCoreDir);
-      rollbackOk = attachmentsRestored;
+      stage.check();
+      const before = rollbackFromSafetyBackup(safety, replaced, stage.dir);
+      if (attachmentsRestored) {
+        checkRestoreSet(before, paths.shinianDir);
+        stage.finish();
+        rollbackOk = true;
+      }
     } catch {
-      rollbackOk = false;
-    } finally {
-      try { fs.rmSync(stagingCoreDir, { recursive: true, force: true }); } catch { /* ignore */ }
-      try { fs.rmSync(stagingAttachDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      // 部分回滚绝不清理暂存现场，重启也必须先处理这次中断。
     }
     return {
       ok: false,
@@ -735,7 +719,7 @@ function rollbackFromSafetyBackup(
   safety: Extract<CreateOfflineBackupOutcome, { ok: true }>,
   replaced: ReadonlyArray<{ rel: string; target: string }>,
   stagingDir: string,
-): void {
+): Extract<VerifyOfflineBackupOutcome, { ok: true }> {
   const verified = verifyOfflineBackup(safety.bundlePath);
   if (!verified.ok || verified.manifestSha256 !== safety.manifestSha256) {
     throw new Error('恢复前安全回滚点校验失败。');
@@ -750,6 +734,7 @@ function rollbackFromSafetyBackup(
     return { temp, target };
   });
   for (const { temp, target } of ready) fs.renameSync(temp, target);
+  return verified;
 }
 
 /** 两个数据库的日志都能安全处理后再清理。遇到非空 WAL 或异常路径时保留全部文件。 */
