@@ -7,7 +7,7 @@
  *  - 恢复密钥仅保护主密钥信封（用于换机/重装恢复加密凭据），绝不宣称「数据库静态加密」；
  *  - 主密钥明文永远不经 IPC 返回渲染进程；口令在提交后立即从组件状态清空。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   OfflineBackupSummaryItem,
   OfflineRestoreResult,
@@ -81,6 +81,7 @@ export default function BackupRecoverySection() {
 
   // 备份清单与恢复状态
   const [backups, setBackups] = useState<OfflineBackupSummaryItem[]>([]);
+  const listRequest = useRef(0);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [confirmBundlePath, setConfirmBundlePath] = useState<string | null>(null);
@@ -115,11 +116,15 @@ export default function BackupRecoverySection() {
 
   const refreshBackups = useCallback(async () => {
     if (!isDesktop) return;
+    const requestId = ++listRequest.current;
+    setConfirmBundlePath(null);
     setLoadingBackups(true);
     setListError(null);
     const res = await listOfflineBackupsDesktop();
+    if (requestId !== listRequest.current) return;
     setLoadingBackups(false);
     if (!res.ok) {
+      setBackups([]);
       setListError(describeDesktopError(res.error).headline);
       return;
     }
@@ -129,19 +134,21 @@ export default function BackupRecoverySection() {
   useEffect(() => {
     if (!isDesktop) return;
     void refreshBackups();
-  }, [isDesktop, refreshBackups, lastBackupResult]);
+    return () => { listRequest.current += 1; };
+  }, [isDesktop, refreshBackups, lastBackupResult, workspace.generation, workspace.vault?.vaultPath]);
 
   const handleTriggerBackup = async () => {
     await triggerOfflineBackup();
     await refreshBackups();
   };
 
-  const handleConfirmRestore = async (bundlePath: string) => {
-    if (restoring || backupRunning || workspaceTransitionBusy) return;
+  const handleConfirmRestore = async (item: OfflineBackupSummaryItem) => {
+    if (restoring || loadingBackups || backupRunning || workspaceTransitionBusy ||
+        !item.restorable || !item.manifestSha256 || confirmBundlePath !== item.bundlePath) return;
     setRestoring(true);
     setRestoreError(null);
     setLastRestoreResult(null);
-    const res = await restoreOfflineBackupDesktop(bundlePath);
+    const res = await restoreOfflineBackupDesktop(item.bundlePath, item.manifestSha256);
     setRestoring(false);
     setConfirmBundlePath(null);
     if (!res.ok) {
@@ -154,6 +161,7 @@ export default function BackupRecoverySection() {
     if (!res.value.ok) {
       setRestoreError(res.value.message);
       pushNotice('warn', res.value.message);
+      await refreshBackups();
       return;
     }
     try {
@@ -310,7 +318,7 @@ export default function BackupRecoverySection() {
             <Pill kind={backups.length > 0 ? 'active' : 'idle'}>共 {backups.length} 份</Pill>
           </div>
           <p className={styles.note}>
-            恢复前会先对备份包执行全量逐文件 SHA-256 校验，并自动将当前数据备份为一份 <code>pre-restore-*</code> 安全回滚点；如遇异常会自动回滚，绝不留下半截损坏库。
+            列表会检查文件是否齐全、大小和工作空间身份。恢复前会逐文件核对 SHA-256，并将当前数据另存为 <code>pre-restore-*</code> 安全回滚点。若自动回滚未完成，请保留原件和回滚点。
           </p>
 
           {listError && <p className={styles.warnBox}>{listError}</p>}
@@ -332,7 +340,7 @@ export default function BackupRecoverySection() {
           ) : (
             <div className={styles.backupList}>
               {backups.map((item) => {
-                const confirming = confirmBundlePath === item.bundlePath;
+                const confirming = item.restorable && confirmBundlePath === item.bundlePath;
                 return (
                   <div key={item.bundlePath} className={styles.backupItem}>
                     <div className={styles.rowBetween}>
@@ -345,13 +353,13 @@ export default function BackupRecoverySection() {
                       {item.restorable ? (
                         <Button
                           variant="ghost"
-                          disabled={busy}
+                          disabled={busy || loadingBackups}
                           onClick={() => setConfirmBundlePath(confirming ? null : item.bundlePath)}
                         >
                           {confirming ? '取消' : '恢复到此版本'}
                         </Button>
                       ) : (
-                        <span className={styles.mutedTag}>仅留档</span>
+                        <span className={styles.mutedTag}>{item.kind === 'pre-migration' ? '仅留档' : '无法恢复'}</span>
                       )}
                     </div>
                     <p className={styles.note}>
@@ -373,10 +381,10 @@ export default function BackupRecoverySection() {
                         <div className={styles.actions}>
                           <Button
                             variant="primary"
-                            disabled={busy}
-                            onClick={() => void handleConfirmRestore(item.bundlePath)}
+                            disabled={busy || loadingBackups}
+                            onClick={() => void handleConfirmRestore(item)}
                           >
-                            {restoring ? '正在验签并停机恢复…' : '确认停机恢复'}
+                            {restoring ? '正在校验备份并恢复…' : '确认停机恢复'}
                           </Button>
                           <Button variant="ghost" disabled={restoring} onClick={() => setConfirmBundlePath(null)}>
                             取消

@@ -49,8 +49,8 @@ export function listOfflineBackupsDesktop(): Promise<DesktopResult<OfflineBackup
   return callDesktop((api) => api.listOfflineBackups());
 }
 
-export function restoreOfflineBackupDesktop(bundlePath: string): Promise<DesktopResult<OfflineRestoreResult>> {
-  return callDesktop((api) => api.restoreOfflineBackup({ bundlePath }));
+export function restoreOfflineBackupDesktop(bundlePath: string, expectedManifestSha256: string): Promise<DesktopResult<OfflineRestoreResult>> {
+  return callDesktop((api) => api.restoreOfflineBackup({ bundlePath, expectedManifestSha256 }));
 }
 
 export function exportRecoveryKeyDesktop(passphrase: string): Promise<DesktopResult<RecoveryKeyExportResult>> {

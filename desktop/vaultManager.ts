@@ -502,7 +502,7 @@ export async function migrateVaultJson(document: VaultJsonDocument, fromVersion:
  *
  * 只读、不迁移、不写回；任何结构问题都抛 `vault_corrupt`（不做「尽力猜测」的修补）。
  */
-function readVaultJsonDocument(vaultJsonPath: string): VaultJsonDocument {
+export function readVaultJsonDocument(vaultJsonPath: string): VaultJsonDocument {
   let raw: string;
   try {
     raw = fs.readFileSync(vaultJsonPath, 'utf8');

@@ -390,7 +390,7 @@ export interface ShinianDesktopApiV2 extends ShinianDesktopApiV1 {
 /** 阶段三新增 4 个方法（内置停机备份列表/恢复 + 恢复密钥导出/导入）。 */
 export interface ShinianDesktopApiV3 extends ShinianDesktopApiV2 {
   listOfflineBackups(): Promise<OfflineBackupSummaryItem[]>;
-  restoreOfflineBackup(options: { bundlePath: string }): Promise<OfflineRestoreResult>;
+  restoreOfflineBackup(options: { bundlePath: string; expectedManifestSha256?: string }): Promise<OfflineRestoreResult>;
   exportRecoveryKey(options: { passphrase: string }): Promise<RecoveryKeyExportResult>;
   importRecoveryKey(options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult>;
 }

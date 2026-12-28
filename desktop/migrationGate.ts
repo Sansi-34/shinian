@@ -41,6 +41,7 @@ import {
   type VaultInfo,
 } from './vaultTypes.js';
 import { assertNoLinkChain, vaultPathsFor } from './vaultManager.js';
+import { BackupSources, copyRegularFileWithSha256, writeVerifiedManifest } from './verifiedFileCopy.js';
 
 /* ==========================================================================
  * 契约 §5.4 公共类型（逐字）
@@ -86,12 +87,8 @@ const SNAPSHOT_FAILED_MANIFEST_NAME = 'manifest.failed.json';
  */
 const SNAPSHOT_MANIFEST_FORMAT = 1 as const;
 
-/** 复制/哈希的块大小（1 MiB；避免把大库整块读进内存）。 */
-const COPY_CHUNK_BYTES = 1024 * 1024;
-
 /** 单层目录权限（POSIX 尽力；Windows 由 ACL 决定，UNVERIFIED）。 */
 const PRIVATE_DIR_MODE = 0o700;
-const PRIVATE_FILE_MODE = 0o600;
 
 /** 快照目录重名时的追加后缀上限（防止同毫秒并发无限重试）。 */
 const SNAPSHOT_DIR_NAME_ATTEMPTS = 10;
@@ -271,11 +268,25 @@ export async function evaluateMigrationGate(input: {
   }
 
   /* ---------- ③ 升级前快照（只读复制 + SHA-256） ---------- */
+  const current = new BackupSources();
+  try {
+    current.watch(paths.vaultJson);
+    for (const db of [paths.controlDb, paths.tenantDb]) {
+      current.watch(db);
+      current.watch(db + '-wal');
+      current.watch(db + '-shm');
+    }
+  } catch (err) {
+    return block('snapshot_failed', `无法检查升级前数据及日志：${describeError(err)}`, {
+      pendingMigrations, recoveryPath: ROLLBACK_INSTRUCTION,
+    });
+  }
   const controlWal = inspectWriteAheadArtifacts(paths.controlDb);
   const tenantWal = inspectWriteAheadArtifacts(paths.tenantDb);
   const nonEmptyWalNames = [...controlWal.nonEmptyNames, ...tenantWal.nonEmptyNames];
   const includeNonEmptyWal = input.includeNonEmptyWalInSnapshot === true;
-  if (nonEmptyWalNames.length > 0 && !includeNonEmptyWal) {
+  const includedSources = [...controlWal.extraSnapshotSources, ...tenantWal.extraSnapshotSources];
+  if (nonEmptyWalNames.length > 0 && (!includeNonEmptyWal || includedSources.length !== nonEmptyWalNames.length)) {
     return block(
       'snapshot_failed',
       `检测到未收敛的写前日志残留（${nonEmptyWalNames.join('、')}）：此时仅复制主库文件不构成一致恢复点，`
@@ -295,10 +306,11 @@ export async function evaluateMigrationGate(input: {
     { name: VAULT_JSON_FILE_NAME, sourcePath: paths.vaultJson },
     { name: CONTROL_DB_FILE_NAME, sourcePath: paths.controlDb },
     { name: TENANT_DB_FILE_NAME, sourcePath: paths.tenantDb },
-    ...(includeNonEmptyWal ? [...controlWal.extraSnapshotSources, ...tenantWal.extraSnapshotSources] : []),
+    ...(includeNonEmptyWal ? includedSources : []),
   ];
 
   const outcome = takePreMigrationSnapshot({
+    current,
     backupsDir: input.backupsDir,
     vault,
     formatVersion,
@@ -322,7 +334,7 @@ export async function evaluateMigrationGate(input: {
       `门禁通过：版本可升级（formatVersion=${formatVersion}，schemaVersion=${schemaVersion}）、`
       + '写入者已由调用方确认停止、升级前快照已完成'
       + `（${outcome.files.filter((file) => file.present).length} 个文件，清单 ${SNAPSHOT_MANIFEST_NAME} 已写入快照目录）。`
-      + '快照只保证「文件级完整 + 记录了写前日志不存在」，不构成本轮未执行的灾备探针证据。',
+      + '快照只保证文件级完整，并记录写前日志是否纳入，不构成本轮未执行的灾备探针证据。',
     recoveryPath: null,
     pendingMigrations,
     snapshot: { taken: true, snapshotPath: outcome.snapshotPath, sha256: outcome.sha256 },
@@ -418,6 +430,7 @@ function listSqlFileNames(dir: string): string[] | null {
  *   - 不覆盖既有快照目录（重名时追加序号）。
  */
 function takePreMigrationSnapshot(opts: {
+  readonly current: BackupSources;
   readonly backupsDir: string;
   readonly vault: VaultInfo;
   readonly formatVersion: number;
@@ -453,6 +466,51 @@ function takePreMigrationSnapshot(opts: {
     for (const source of opts.sources) {
       files.push(copySourceIntoSnapshot(source, snapshotDir));
     }
+    opts.current.assertUnchanged();
+
+    const aggregateSha256 = sha256Hex(JSON.stringify(files));
+    const manifest = {
+      manifestFormat: SNAPSHOT_MANIFEST_FORMAT,
+      kind: 'pre-migration-snapshot',
+      createdAt,
+      vaultId: opts.vault.vaultId,
+      label: opts.vault.label ?? null,
+      formatVersion: opts.formatVersion,
+      schemaVersion: opts.schemaVersion,
+      sourceVaultPath: opts.vault.vaultPath,
+      backupsDir: opts.backupsDir,
+      complete: true,
+      consistency: {
+        // 口径必须写得比实际能力更保守：本模块不连库、不做写入探针。
+        status: 'writers-stopped-asserted-by-caller',
+        writersConfirmedStoppedByCaller: true,
+        writeAheadArtifactsPresent: opts.includedWalNames.length > 0,
+        writeAheadArtifactsIncluded: opts.includedWalNames,
+        sameRestorePointGuaranteed: true,
+        requiredPrecondition:
+          '调用方必须先确认 Core 已停止（三层停机）且排他锁未被其它进程持有；'
+          + '本快照的一致性完全依赖这一前置确认，本模块无法独立验证它。',
+        limitations:
+          '本模块不连数据库、不做写入探针，因此这不是 P0-02 的 --offline 灾备包，'
+          + '只是一个「升级前回滚点」；若停机确认有误，本快照仍可能不是单一时间点。',
+      },
+      migrationBaseline: {
+        // ⚠ 只做静态文件名对比：已执行集合只存在于各库的迁移记录表里，本模块禁止查询。
+        // 字段名刻意写成 shippedInventory —— 它**不是**「待执行迁移」清单。
+        shippedInventory: opts.pendingMigrations,
+        shippedInventoryCount: opts.pendingMigrations.length,
+        determinedBy: 'static-file-name-inventory',
+        isPendingExecutionList: false,
+        note:
+          'shippedInventory 是随包迁移目录里的文件名清单（顺序与迁移器执行顺序同口径），'
+          + '表示「本版本可能执行的迁移」，不等同于「本 Vault 尚未执行的迁移」。'
+          + '真实待执行集合只能由 CORE 在迁移时读取各库的迁移记录表判定——本模块不连库、不做此事。',
+      },
+      files,
+      aggregateSha256,
+    };
+    writeVerifiedManifest(path.join(snapshotDir, SNAPSHOT_MANIFEST_NAME), manifest);
+    return { ok: true, snapshotPath: snapshotDir, sha256: aggregateSha256, files };
   } catch (err) {
     const failure = {
       manifestFormat: SNAPSHOT_MANIFEST_FORMAT,
@@ -465,59 +523,19 @@ function takePreMigrationSnapshot(opts: {
       note: '本快照不完整，禁止用于恢复；Vault 本身未被修改，且没有任何迁移被执行。',
       copied: files.map((file) => ({ name: file.name, bytes: file.bytes, sha256: file.sha256 })),
     };
-    writeJsonAtomic(path.join(snapshotDir, SNAPSHOT_FAILED_MANIFEST_NAME), failure);
+    let note = '';
+    try {
+      writeVerifiedManifest(path.join(snapshotDir, SNAPSHOT_FAILED_MANIFEST_NAME), failure);
+    } catch (writeError) {
+      note = `（未能写入失败清单：${describeError(writeError)}）`;
+    }
     return {
       ok: false,
-      message: `快照复制失败（${describeError(err)}）：已保留不完整的快照目录，请勿用它恢复；`
+      message: `快照生成失败（${describeError(err)}）${note}：已保留不完整的快照目录，请勿用它恢复；`
         + 'Vault 未被修改，也没有执行任何迁移',
       recoveryPath: snapshotDir,
     };
   }
-
-  const aggregateSha256 = sha256Hex(JSON.stringify(files));
-  const manifest = {
-    manifestFormat: SNAPSHOT_MANIFEST_FORMAT,
-    kind: 'pre-migration-snapshot',
-    createdAt,
-    vaultId: opts.vault.vaultId,
-    label: opts.vault.label ?? null,
-    formatVersion: opts.formatVersion,
-    schemaVersion: opts.schemaVersion,
-    sourceVaultPath: opts.vault.vaultPath,
-    backupsDir: opts.backupsDir,
-    complete: true,
-    consistency: {
-      // 口径必须写得比实际能力更保守：本模块不连库、不做写入探针。
-      status: 'writers-stopped-asserted-by-caller',
-      writersConfirmedStoppedByCaller: true,
-      writeAheadArtifactsPresent: opts.includedWalNames.length > 0,
-      writeAheadArtifactsIncluded: opts.includedWalNames,
-      sameRestorePointGuaranteed: true,
-      requiredPrecondition:
-        '调用方必须先确认 Core 已停止（三层停机）且排他锁未被其它进程持有；'
-        + '本快照的一致性完全依赖这一前置确认，本模块无法独立验证它。',
-      limitations:
-        '本模块不连数据库、不做写入探针，因此这不是 P0-02 的 --offline 灾备包，'
-        + '只是一个「升级前回滚点」；若停机确认有误，本快照仍可能不是单一时间点。',
-    },
-    migrationBaseline: {
-      // ⚠ 只做静态文件名对比：已执行集合只存在于各库的迁移记录表里，本模块禁止查询。
-      // 字段名刻意写成 shippedInventory —— 它**不是**「待执行迁移」清单。
-      shippedInventory: opts.pendingMigrations,
-      shippedInventoryCount: opts.pendingMigrations.length,
-      determinedBy: 'static-file-name-inventory',
-      isPendingExecutionList: false,
-      note:
-        'shippedInventory 是随包迁移目录里的文件名清单（顺序与迁移器执行顺序同口径），'
-        + '表示「本版本可能执行的迁移」，不等同于「本 Vault 尚未执行的迁移」。'
-        + '真实待执行集合只能由 CORE 在迁移时读取各库的迁移记录表判定——本模块不连库、不做此事。',
-    },
-    files,
-    aggregateSha256,
-  };
-  writeJsonAtomic(path.join(snapshotDir, SNAPSHOT_MANIFEST_NAME), manifest);
-
-  return { ok: true, snapshotPath: snapshotDir, sha256: aggregateSha256, files };
 }
 
 /** 单层创建目录（已存在则复用），并复核其不是链接。 */
@@ -576,7 +594,7 @@ function copySourceIntoSnapshot(
   try {
     stat = fs.lstatSync(source.sourcePath);
   } catch (err) {
-    if (errorCode(err) === 'ENOENT') {
+    if (errorCode(err) === 'ENOENT' && (source.name === TENANT_DB_FILE_NAME || source.name === CONTROL_DB_FILE_NAME)) {
       return {
         name: source.name,
         sourcePath: source.sourcePath,
@@ -598,7 +616,7 @@ function copySourceIntoSnapshot(
   }
 
   const destination = path.join(snapshotDir, source.name);
-  const copied = copyFileWithSha256(source.sourcePath, destination);
+  const copied = copyRegularFileWithSha256(source.sourcePath, destination);
   if (copied.bytes !== stat.size) {
     throw new Error(
       `${source.name} 复制后大小不一致（复制 ${copied.bytes} 字节，源 ${stat.size} 字节）——源文件可能在复制期间被改动`,
@@ -614,55 +632,6 @@ function copySourceIntoSnapshot(
     sha256: copied.sha256,
     modifiedAt: stat.mtime.toISOString(),
   };
-}
-
-/**
- * 只读按块复制并同时计算 SHA-256（单遍，不把整库读进内存）。
- *
- * 这里对 `.sqlite` 做的是**文件字节复制**：不加载数据库引擎、不解析页结构、不加锁、不执行任何 SQL。
- */
-function copyFileWithSha256(sourcePath: string, destinationPath: string): { bytes: number; sha256: string } {
-  const hash = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
-
-  const sourceFd = fs.openSync(sourcePath, 'r');
-  let destinationFd: number | null = null;
-  let bytes = 0;
-  try {
-    destinationFd = fs.openSync(destinationPath, 'wx', PRIVATE_FILE_MODE);
-    for (;;) {
-      const read = fs.readSync(sourceFd, buffer, 0, buffer.length, null);
-      if (read === 0) break;
-      hash.update(buffer.subarray(0, read));
-      let written = 0;
-      while (written < read) {
-        written += fs.writeSync(destinationFd, buffer, written, read - written);
-      }
-      bytes += read;
-    }
-    fs.fsyncSync(destinationFd);
-  } finally {
-    try {
-      fs.closeSync(sourceFd);
-    } catch {
-      /* ignore */
-    }
-    if (destinationFd !== null) {
-      try {
-        fs.closeSync(destinationFd);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  try {
-    fs.chmodSync(destinationPath, PRIVATE_FILE_MODE);
-  } catch {
-    /* Windows / 无权限时忽略：权限收紧标 UNVERIFIED */
-  }
-
-  return { bytes, sha256: hash.digest('hex') };
 }
 
 /**
@@ -682,8 +651,8 @@ function inspectWriteAheadArtifacts(dbPath: string): {
   let walStat: Stats | null = null;
   try {
     walStat = fs.lstatSync(walPath);
-  } catch {
-    walStat = null;
+  } catch (err) {
+    if (errorCode(err) !== 'ENOENT') return { nonEmptyNames: [walName], extraSnapshotSources: [] };
   }
   if (walStat === null) {
     return { nonEmptyNames: [], extraSnapshotSources: [] };
@@ -704,11 +673,11 @@ function inspectWriteAheadArtifacts(dbPath: string): {
   try {
     const shmStat = fs.lstatSync(shmPath);
     if (!shmStat.isSymbolicLink() && shmStat.isFile()) {
-      nonEmptyNames.push(shmName);
       extraSnapshotSources.push({ name: shmName, sourcePath: shmPath });
     }
-  } catch {
-    /* 不存在 shm 时仅纳入 wal */
+    nonEmptyNames.push(shmName);
+  } catch (err) {
+    if (errorCode(err) !== 'ENOENT') nonEmptyNames.push(shmName);
   }
   return { nonEmptyNames, extraSnapshotSources };
 }
@@ -760,60 +729,6 @@ function readVaultJsonStatic(vaultJsonPath: string): StaticVaultDocument | null 
   if (typeof schemaVersion !== 'number' || !Number.isInteger(schemaVersion) || schemaVersion < 1) return null;
 
   return { vaultId, formatVersion, schemaVersion };
-}
-
-/** 「临时文件（`wx` + fsync）+ rename」原子写 JSON（UTF-8、结尾换行、0600 尽力）。 */
-function writeJsonAtomic(filePath: string, value: unknown): void {
-  const dir = path.dirname(filePath);
-  const tempPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now().toString(36)}`);
-  const text = `${JSON.stringify(value, null, 2)}\n`;
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tempPath, 'wx', PRIVATE_FILE_MODE);
-    fs.writeFileSync(fd, text, 'utf8');
-    fs.fsyncSync(fd);
-  } catch (err) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-      fd = null;
-    }
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      /* ignore */
-    }
-    throw new Error(`写入 ${path.basename(filePath)} 失败（临时文件阶段：${errorCode(err) ?? 'unknown'}）`);
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  try {
-    fs.renameSync(tempPath, filePath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      /* ignore */
-    }
-    throw new Error(`写入 ${path.basename(filePath)} 失败（rename 阶段：${errorCode(err) ?? 'unknown'}）`);
-  }
-
-  try {
-    fs.chmodSync(filePath, PRIVATE_FILE_MODE);
-  } catch {
-    /* 权限收紧标 UNVERIFIED */
-  }
 }
 
 function sha256Hex(text: string): string {

@@ -80,7 +80,8 @@ import {
   type SessionWriteState,
 } from './session/vaultSessionController.js';
 import {
-  classifyMaintenanceResult,
+  runOfflineMaintenance,
+  type OfflineMaintenanceReceipt,
   isSafeOutcome as isSafeMaintenanceOutcome,
   mayEmitWorkspaceReady,
   mayRestartAfterMaintenance,
@@ -2666,15 +2667,12 @@ interface RecoveryKeyImportResult {
  *  5. 无论成功与否，均在 `finally` 中安全重启 Core 并重绑令牌；若端口变更或要求强制刷新，
  *     延迟 180ms（确保当前 IPC 响应已抵达渲染进程）后平滑重载窗口到新端口并保留当前路由。
  */
-async function withStoppedCoreForMaintenance<T>(
+async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt>(
   reason: string,
   options: {
     readonly forceReloadAfter?: boolean;
-    /**
-     * 本次维护是否**动过数据库内容**（备份为 false，恢复为 true）。
-     * 用于把任务结果归一成四态：未写入的失败是安全失败，写入后的失败才可能不可回滚。
-     */
-    readonly wroteData?: boolean;
+    /** 任务是否可能替换业务数据库。恢复中途抛错时必须按可能已写入处理。 */
+    readonly mayReplaceData: boolean;
   },
   task: (active: ActiveVaultSession, stopReceipt: OfflineBackupStopReceiptSummary | null) => Promise<T> | T,
 ): Promise<T> {
@@ -2728,17 +2726,13 @@ async function withStoppedCoreForMaintenance<T>(
         desktopToken = null;
         setCoreLifecycle('stopped');
       }
-      const result = await task(active, stopReceiptSummary);
-      // 任务正常返回即视为「已提交」；`ok === false` 时降级为 incomplete（绝不乐观）。
-      outcome = classifyMaintenanceResult({
-        threw: false,
-        wroteData: options.wroteData === true,
-        code: (result as { code?: string } | null)?.code ?? 'ok',
-        verified: (result as { ok?: boolean } | null)?.ok !== false,
-        detail: '维护任务返回成功。',
-        safetyBackupPath: (result as { bundlePath?: string } | null)?.bundlePath ?? null,
-      });
-      return result;
+      const execution = await runOfflineMaintenance(
+        () => task(active, stopReceiptSummary),
+        options.mayReplaceData,
+      );
+      outcome = execution.outcome;
+      if (!execution.returned) throw execution.error;
+      return execution.result;
     } finally {
       let nextPort: number | null = null;
       /**
@@ -2849,7 +2843,7 @@ async function runOfflineBackup(): Promise<OfflineBackupResult> {
   try {
     const outcome = await withStoppedCoreForMaintenance(
       'offline-backup',
-      { forceReloadAfter: false },
+      { forceReloadAfter: false, mayReplaceData: false },
       (active, stopReceipt) =>
         createOfflineBackup({
           vault: active.info,
@@ -2910,7 +2904,7 @@ function handleListOfflineBackups(): OfflineBackupSummaryItem[] {
   if (active === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法查看备份列表。');
   }
-  return [...listOfflineBackups(active.paths.backupsDir)];
+  return [...listOfflineBackups(active.paths.backupsDir, active.info)];
 }
 
 /** 校验目标备份目录确实位于当前 Vault 的 backupsDir 直接一级子目录下（拒绝路径穿越）。 */
@@ -2929,7 +2923,7 @@ function assertBundleInsideActiveBackupsDir(bundlePath: string, backupsDir: stri
  * 停机恢复入口：先核验路径位于 backupsDir 内 → 停 Core 确认退出 → 逐文件 SHA-256 验包 →
  * 留存 pre-restore 安全回滚点 → 原子替换库与附件 → 重启 Core 并刷新窗口。
  */
-async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRestoreResult> {
+async function handleRestoreOfflineBackup(bundlePath: string, expectedManifestSha256?: string): Promise<OfflineRestoreResult> {
   const current = vaultSession;
   if (current === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机恢复。');
@@ -2937,13 +2931,13 @@ async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRe
   const safeBundlePath = assertBundleInsideActiveBackupsDir(bundlePath, current.paths.backupsDir);
 
   let succeeded = false;
-    const outcome = await withStoppedCoreForMaintenance(
-      'offline-restore',
-      // 恢复**会改动数据库内容**：失败时可能处于不可自动回滚的状态。
-      { forceReloadAfter: true, wroteData: true },
+  const outcome = await withStoppedCoreForMaintenance(
+    'offline-restore',
+    { forceReloadAfter: true, mayReplaceData: true },
     (active, stopReceipt) => {
       const res = restoreOfflineBackup({
         bundlePath: safeBundlePath,
+        expectedManifestSha256,
         vault: active.info,
         paths: active.paths,
         backupsDir: active.paths.backupsDir,
@@ -3295,9 +3289,9 @@ function registerIpcHandlers(): void {
   /* --- #13 阶段三：停机恢复指定备份包（停 Core → 验哈希 → 安全点 → 恢复 → 重启）*/
   guard.register(
     { channel: IPC_CHANNELS.backupRestore, input: IPC_INPUT_SCHEMAS.backupRestore, requiresActiveVault: true },
-    async (input: { bundlePath: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
+    async (input: { bundlePath: string; expectedManifestSha256?: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
       ctx.assertGenerationCurrent();
-      return await handleRestoreOfflineBackup(input.bundlePath);
+      return await handleRestoreOfflineBackup(input.bundlePath, input.expectedManifestSha256);
     },
   );
 

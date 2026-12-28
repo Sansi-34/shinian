@@ -190,6 +190,7 @@ export const IPC_INPUT_SCHEMAS = {
   backupList: z.undefined(),
   backupRestore: z.strictObject({
     bundlePath: z.string().min(1).max(DIR_PATH_MAX),
+    expectedManifestSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   }),
   recoveryExport: z.strictObject({
     passphrase: z.string().min(10).max(256),

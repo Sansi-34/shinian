@@ -359,3 +359,60 @@ test('desktop/main.ts 护栏：已彻底去除启动工作空间选择向导，�
   assert.equal(mainSource.includes('evaluateMigrationGate'), true, '必须接入 evaluateMigrationGate 升级前快照门禁');
   assert.equal(mainSource.includes('allowPendingMigrations'), true, '必须向 Core 传递受控增量迁移授权');
 });
+
+for (const failure of ['zero', 'corrupt', 'manifest', 'full', 'late-wal'] as const) {
+  const descriptions = {
+    zero: '数据库写入无进展',
+    corrupt: '数据库副本等长损坏',
+    manifest: '快照清单重命名失败',
+    full: '磁盘空间不足且无法写失败清单',
+    'late-wal': '生成快照期间发现新日志',
+  };
+  test(`升级前${descriptions[failure]}时返回阻断决策、保留原库，不留下成功清单`, async (t) => {
+    const fixture = makeUpgradeFixture('failure-' + failure);
+    const before = fs.readFileSync(fixture.tenantDbPath);
+    const write = fs.writeSync;
+    const rename = fs.renameSync;
+    let hits = 0;
+    t.mock.method(fs, 'writeSync', (...args: unknown[]) => {
+      const [fd, data, offset = 0, length] = args;
+      if (failure !== 'manifest' && typeof fd === 'number' && Buffer.isBuffer(data) &&
+          typeof offset === 'number' && length === before.length && data.subarray(offset, offset + length).equals(before)) {
+        if (++hits > 1) throw new Error('写入无进展时不得无限重试');
+        if (failure === 'zero') return 0;
+        if (failure === 'full') throw Object.assign(new Error('磁盘已满'), { code: 'ENOSPC' });
+        if (failure === 'late-wal') {
+          fs.writeFileSync(fixture.tenantDbPath + '-wal', '新日志');
+        } else {
+          const wrong = Buffer.from(before);
+          wrong[0] = 0;
+          return write(fd, wrong, 0, wrong.length);
+        }
+      }
+      return Reflect.apply(write, fs, args);
+    });
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      const name = path.basename(String(dest));
+      if ((failure === 'manifest' && name === 'manifest.json') ||
+          (failure === 'full' && name === 'manifest.failed.json')) {
+        hits++;
+        throw Object.assign(new Error('模拟写入失败'), { code: 'ENOSPC' });
+      }
+      rename(src, dest);
+    });
+    const decision = await evaluateMigrationGate({
+      vault: fixture.vaultInfo,
+      writersConfirmedStopped: true,
+      backupsDir: fixture.backupsDir,
+      migrationsRoot: fixture.migrationsRoot,
+    });
+    assert.equal(hits, failure === 'full' ? 2 : 1);
+    assert.equal(decision.action, 'blocked');
+    assert.equal(decision.code, 'snapshot_failed');
+    assert.equal(decision.snapshot.taken, false);
+    assert.ok(decision.recoveryPath && fs.statSync(decision.recoveryPath).isDirectory());
+    assert.equal(fs.existsSync(path.join(decision.recoveryPath, 'manifest.json')), false);
+    assert.deepEqual(fs.readFileSync(fixture.tenantDbPath), before);
+    if (failure === 'late-wal') assert.equal(fs.readFileSync(fixture.tenantDbPath + '-wal', 'utf8'), '新日志');
+  });
+}

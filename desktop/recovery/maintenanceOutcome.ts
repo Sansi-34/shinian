@@ -140,3 +140,48 @@ export function classifyMaintenanceResult(input: {
       ?? '恢复未完成：已阻断业务写入并保留恢复前安全备份。请在工作空间页使用「受控恢复」重试，或联系支持并提供日志。',
   };
 }
+
+/** 只接收进程内备份、恢复引擎的回执，未收到明确成功的情况不能推断为提交。 */
+export interface OfflineMaintenanceReceipt {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+  readonly safetyBackupPath?: string | null;
+  readonly rejectedBeforeWrite?: true;
+}
+
+/**
+ * 任务抛错也要先把决策交还主进程，再让异常向外传播。
+ * 只有引擎明确在只读验包阶段拒绝恢复，才可沿用原数据库继续运行。
+ */
+export async function runOfflineMaintenance<T extends OfflineMaintenanceReceipt>(
+  task: () => T | Promise<T>,
+  mayReplaceData: boolean,
+): Promise<
+  | { returned: true; result: T; outcome: MaintenanceOutcome }
+  | { returned: false; error: unknown; outcome: MaintenanceOutcome }
+> {
+  try {
+    const result = await task();
+    const detail = result.ok === true ? '维护任务返回成功。' : result.message ?? '维护任务未完成。';
+    if (result.ok === false && result.rejectedBeforeWrite === true && result.safetyBackupPath == null) {
+      return { returned: true, result, outcome: { kind: 'no-write', detail } };
+    }
+    return {
+      returned: true,
+      result,
+      outcome: classifyMaintenanceResult({
+        threw: false, wroteData: mayReplaceData, code: result.code ?? 'ok',
+        verified: result.ok === true, detail, safetyBackupPath: result.safetyBackupPath ?? null,
+      }),
+    };
+  } catch (error) {
+    return {
+      returned: false,
+      error,
+      outcome: classifyMaintenanceResult({
+        threw: true, wroteData: mayReplaceData, detail: '维护任务意外中断，未收到完成回执。',
+      }),
+    };
+  }
+}
