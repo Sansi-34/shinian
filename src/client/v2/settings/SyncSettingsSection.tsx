@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api, { ApiError, resolveApiTransportMode } from '../../api';
 import type {
+  SyncDeviceList,
+  SyncPairing,
   SyncQuarantineAction,
   SyncQuarantineItem,
   SyncRemoteConfigView,
@@ -79,7 +81,203 @@ function statusLabel(status: string): string {
   return status;
 }
 
+function SyncDevicesCard() {
+  const localOnly = /^(localhost|127\..*|\[::1\]|0\.0\.0\.0)$/i.test(window.location.hostname);
+  const [list, setList] = useState<SyncDeviceList | null>(null);
+  const [invitation, setInvitation] = useState<(SyncPairing & { code: string }) | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const [name, setName] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [secret, setSecret] = useState<{ id: string; value: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const loadingId = useRef(0);
+
+  const reload = useCallback(async () => {
+    const sequence = ++loadingId.current;
+    try {
+      const data = await api.getSyncDevices();
+      if (sequence !== loadingId.current) return;
+      setList(data);
+      setError('');
+      setInvitation((old) => old?.pairingId === data.pending?.pairingId ? old : null);
+      setSecret((old) => data.devices.some((d) => d.id === old?.id && d.enabled) ? old : null);
+    } catch (e) {
+      if (sequence === loadingId.current) setError(errMsg(e, '无法更新设备列表。'));
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+    return () => { loadingId.current++; };
+  }, [reload]);
+
+  const pending = list?.pending;
+  useEffect(() => {
+    if (!pending || busy) return;
+    const clock = window.setInterval(() => {
+      const timestamp = Date.now();
+      setNow(timestamp);
+      if (timestamp >= pending.expiresAt) setInvitation(null);
+    }, 1000);
+    const check = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void reload();
+    }, 5000);
+    return () => { window.clearInterval(clock); window.clearInterval(check); };
+  }, [pending?.pairingId, pending?.expiresAt, busy, reload]);
+
+  const change = async (action: () => Promise<void>) => {
+    loadingId.current++;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await action();
+      await reload();
+    } catch (e) {
+      setError(errMsg(e, '设备操作未完成，请刷新列表后重试。'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const issue = () => change(async () => {
+    setInvitation(null);
+    const issued = await api.issueSyncPairing();
+    setNow(Date.now());
+    setInvitation(issued);
+    setList((old) => old ? { ...old, pending: { pairingId: issued.pairingId, expiresAt: issued.expiresAt } } : old);
+  });
+
+  const cancel = (id: string) => change(async () => {
+    const { cancelled } = await api.cancelSyncPairing(id);
+    setInvitation(null);
+    setNotice(cancelled ? '配对码已作废。' : '该码已失效或已使用，请核对设备列表。');
+  });
+
+  const createDesktop = () => change(async () => {
+    const created = await api.createAgentToken({ name: name.trim(), scopes: ['read', 'write', 'sync'] });
+    setSecret({ id: created.token.id, value: created.secretToken });
+    setName('');
+    setAdding(false);
+  });
+
+  const revoke = (id: string, device: string) => {
+    if (!window.confirm(`撤销「${device}」的令牌？所有使用该令牌的同步及 Agent 访问将停止。已复制的内容和网页登录会话会保留。`)) return;
+    void change(async () => {
+      await api.revokeAgentToken(id);
+      setSecret((old) => old?.id === id ? null : old);
+      setNotice(`已撤销「${device}」的令牌。`);
+    });
+  };
+
+  const seconds = Math.max(0, Math.ceil(((pending?.expiresAt ?? 0) - now) / 1000));
+  const count = list?.devices.filter((device) => device.enabled).length ?? 0;
+  if (list && !list.canPair && !list.devices.length && !error) return null;
+  return (
+    <div className={styles.card} data-testid="sync-devices">
+      <div className={styles.cardHead}>
+        <h2>{list?.canPair ? '配对手机和电脑' : '本工作空间的设备'}</h2>
+        <div className={styles.actions}>
+          {list && <Pill kind={count ? 'done' : 'idle'}>{count} 个有效授权</Pill>}
+          <Button size="sm" disabled={busy} onClick={() => void reload()}>刷新设备</Button>
+        </div>
+      </div>
+      {list?.canPair && (
+        <>
+          <p className={styles.note}>
+            {localOnly
+              ? '当前是本机地址。请用手机能访问的 HTTPS 地址登录同一个工作空间。'
+              : <>请让手机 App 登录 <code>{window.location.origin}</code>。</>}
+            在支持配对的 App 中输入下方配对码，5 分钟内有效。手机浏览器登录后可直接使用。
+            双向同步会传递记录的新增、修改和删除。
+          </p>
+          <div className={styles.actions}>
+            <Button variant="primary" disabled={busy} onClick={() => void issue()} data-testid="sync-issue-code">
+              {pending ? '重新生成配对码' : '生成手机配对码'}
+            </Button>
+            {pending && <Button disabled={busy} onClick={() => void cancel(pending.pairingId)}>作废配对码</Button>}
+            {!secret && <Button disabled={busy} onClick={() => setAdding(!adding)}>{adding ? '取消添加' : '添加电脑'}</Button>}
+          </div>
+          {pending && (
+            <div className={styles.pairingPanel}>
+              {invitation && seconds > 0 ? (
+                <>
+                  <code className={styles.pairingCode} data-testid="sync-code">{invitation.code}</code>
+                  <span>剩余 {Math.floor(seconds / 60)} 分 {String(seconds % 60).padStart(2, '0')} 秒</span>
+                  <span>仅可使用一次。请勿分享或截图，重新生成会作废旧码。</span>
+                </>
+              ) : <span>{seconds > 0 ? '已有配对码。离开页面后无法再次查看，可以重新生成。' : '配对码已到期，请重新生成。'}</span>}
+            </div>
+          )}
+          {adding && (
+            <div className={styles.field}>
+              <label htmlFor="sync-new-desktop">电脑名称</label>
+              <div className={styles.actions}>
+                <input id="sync-new-desktop" className={styles.input} maxLength={60} disabled={busy}
+                  placeholder="例如 家里的电脑" value={name} onChange={(e) => setName(e.target.value)} />
+                <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void createDesktop()}>生成桌面设备令牌</Button>
+              </div>
+            </div>
+          )}
+          {secret && (
+            <div className={styles.secretBanner}>
+              <strong>此令牌只显示一次</strong>
+              <span>请在桌面版「设置 → 多端同步」填入该电脑能够访问的服务地址和下方令牌。请勿通过聊天工具转发。</span>
+              <code className={styles.secretCode}>{secret.value}</code>
+              <div className={styles.actions}>
+                <Button onClick={() => setSecret(null)}>已保存，隐藏令牌</Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {error && <p className={styles.noticeErr} role="alert">{error}</p>}
+      {notice && <p className={styles.noticeOk} role="status">{notice}</p>}
+      {list && <div className={styles.monoSmall}>当前工作空间 <code className={styles.workspaceId}>{list.workspaceId}</code></div>}
+      {list && !list.devices.length && <p className={styles.note}>尚未配对设备。配对成功后，设备会出现在这里。</p>}
+      {list && list.devices.length > 0 && (
+        <div className={styles.tokenList}>
+          {list.devices.map((device) => (
+            <div className={styles.tokenRow} key={device.id}>
+              <div className={styles.tokenMeta}>
+                <div className={styles.tokenTitle}>
+                  <span>{device.name}</span>
+                  <Pill kind={device.enabled ? 'done' : 'idle'}>{device.revokedAt ? '已撤销' : device.enabled ? '已授权' : '已暂停'}</Pill>
+                  <span className={styles.monoSmall}>
+                    {!device.scopes.includes('read') ? '缺少读取权限' : device.scopes.includes('write') ? '双向同步' : '只读同步'}
+                  </span>
+                </div>
+                <div className={styles.monoSmall}>
+                  {device.tokenPrefix} · {device.lastUsedAt ? '最近访问 ' + fmtTime(device.lastUsedAt) : '尚未访问'}
+                </div>
+              </div>
+              {!device.revokedAt && <Button disabled={busy} className={styles.warnBtn}
+                onClick={() => revoke(device.id, device.name)}>撤销授权</Button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SyncSettingsSection() {
+  if (resolveApiTransportMode() === 'standalone') {
+    return (
+      <section className={styles.section}>
+        <h1>多端同步</h1>
+        <p className={styles.lead}>
+          静态体验版只在当前浏览器保存记录，无法连接云端。请勿在此填写令牌。要在手机和电脑之间共享记录，请用两个浏览器登录同一台自托管拾念服务。
+        </p>
+      </section>
+    );
+  }
+  return <ConnectedSyncSettings />;
+}
+
+function ConnectedSyncSettings() {
   const [view, setView] = useState<SyncRemoteConfigView | null>(null);
   const [loading, setLoading] = useState(true);
   const [serverUrl, setServerUrl] = useState('');
@@ -117,31 +315,59 @@ export default function SyncSettingsSection() {
     void load();
   }, [load]);
 
+  const busy = loading || saving || syncing || testing || actingId !== null;
+  const addressChanged = serverUrl.trim() !== (view?.serverUrl ?? '');
+  const connectionChanged = addressChanged || !!token.trim() || allowLocal !== view?.allowLocal;
+  const dirty = connectionChanged || deviceName.trim() !== view?.deviceName || intervalSec !== view?.autoSyncIntervalSec;
+  const needsTest = connectionChanged || !view?.workspaceId;
+  const verified = testRes?.ok && testRes.workspaceId && testRes.canPush;
+  const canSync = Boolean(view?.serverUrl && view.hasToken && view.workspaceId && !dirty && !busy);
+  const draft = () => ({
+    serverUrl: serverUrl.trim() || null,
+    ...(token.trim() ? { token: token.trim() } : {}),
+    allowLocal,
+  });
+
+  const confirmScope = (action: string) => window.confirm(
+    `${action}会双向合并本机和 ${view?.serverUrl} 的同步记录，包括已有的念头、主题、主题关联、经验笔记、实践、日程、成长日记和个人记忆。修改和删除也会同步。确认继续吗？`,
+  );
+
   const handleSave = async (override?: { enabled?: boolean; resetCursors?: boolean; clearToken?: boolean }) => {
+    if (!view || busy) return;
+    if (override?.enabled && !confirmScope('开启自动同步')) return;
+    if (!override && needsTest && !verified) {
+      setErr('请先测试连接并核对工作空间。');
+      return;
+    }
+    if (!override && addressChanged && view.serverUrl && !window.confirm(
+      `将连接切换至 ${testRes?.serverUrl}（${testRes?.workspaceId}）？旧连接将停用。下一次同步会合并本机与新工作空间的全部同步记录。`,
+    )) return;
     setSaving(true);
     setMsg(null);
     setErr(null);
+    setRunRes(null);
     try {
-      const updated = await api.updateSyncSettings({
-        serverUrl: serverUrl.trim() || null,
-        ...(token.trim() ? { token: token.trim() } : {}),
-        ...(override?.clearToken ? { clearToken: true } : {}),
-        allowLocal,
+      const changes = override ?? {
+        ...draft(),
+        ...(needsTest ? { confirmWorkspaceId: testRes?.workspaceId } : {}),
         deviceName: deviceName.trim() || undefined,
         autoSyncIntervalSec: intervalSec,
-        ...(override?.enabled !== undefined ? { enabled: override.enabled } : {}),
-        ...(override?.resetCursors ? { resetCursors: true } : {}),
-      });
+      };
+      const updated = await api.updateSyncSettings({ ...changes, expectedBindingId: view.bindingId });
       setView(updated);
-      setToken('');
+      if (!override || override.clearToken) {
+        setToken('');
+        setServerUrl(updated.serverUrl ?? '');
+        setDeviceName(updated.deviceName);
+        setAllowLocal(updated.allowLocal);
+        setTestRes(null);
+      }
       setMsg(
-        override?.resetCursors
-          ? '已重置游标，下一次同步将重新对齐全量基线。'
-          : override?.enabled === true
-            ? '已保存并开启后台自动双向同步。'
-            : override?.enabled === false
-              ? '已暂停后台自动同步（仍可随时手动点击「立即双向同步」）。'
-              : '云端同步配置已保存。',
+        override?.clearToken ? '已清除本机保存的同步令牌，记录和待上传内容已保留。'
+          : override?.resetCursors ? '已重置同步进度并暂停自动同步，下次同步将重新核对全部记录。'
+          : override?.enabled === true ? '已开启后台自动双向同步。'
+          : override?.enabled === false ? '已暂停后台自动同步。'
+          : updated.enabled ? '同步配置已保存。' : '配置已保存，自动同步已关闭。请确认范围后手动同步。',
       );
     } catch (e) {
       setErr(errMsg(e, '保存同步配置失败。'));
@@ -154,21 +380,9 @@ export default function SyncSettingsSection() {
     setTesting(true);
     setTestRes(null);
     setErr(null);
+    setMsg(null);
     try {
-      // 如果用户刚填了新地址或新 Token 还没点保存，先顺手保存再测
-      if (token.trim() || (serverUrl.trim() && serverUrl.trim() !== (view?.serverUrl ?? ''))) {
-        const updated = await api.updateSyncSettings({
-          serverUrl: serverUrl.trim() || null,
-          ...(token.trim() ? { token: token.trim() } : {}),
-          allowLocal,
-          deviceName: deviceName.trim() || undefined,
-          autoSyncIntervalSec: intervalSec,
-        });
-        setView(updated);
-        setToken('');
-      }
-      const res = await api.testSyncConnection();
-      setTestRes(res);
+      setTestRes(await api.testSyncConnection(draft()));
     } catch (e) {
       setTestRes({ ok: false, elapsedMs: 0, error: errMsg(e, '测试连接失败。') });
     } finally {
@@ -177,16 +391,16 @@ export default function SyncSettingsSection() {
   };
 
   const handleSyncNow = async () => {
+    if (!canSync) return;
+    if ((!view?.lastSyncAt || view.lastSyncStatus === 'error') && !confirmScope('立即同步')) return;
     setSyncing(true);
     setRunRes(null);
     setMsg(null);
     setErr(null);
     try {
-      const { summary, status } = await api.runSyncNow();
+      const { summary, status } = await api.runSyncNow(view?.bindingId);
       setRunRes(summary);
       setView(status);
-      if (summary.ok) setMsg(summary.message);
-      else setErr(summary.message);
     } catch (e) {
       setErr(errMsg(e, '执行双向同步失败。'));
     } finally {
@@ -219,7 +433,7 @@ export default function SyncSettingsSection() {
               expectedLocalHash: item.localHash,
               expectedRemoteHash: item.remoteHash,
             };
-      const res = await api.actOnSyncQuarantine(item.id, payload);
+      const res = await api.actOnSyncQuarantine(item.id, { ...payload, expectedBindingId: view?.bindingId });
       setView(res.status);
       setQuarantineNotice({ ok: res.ok, text: res.message });
     } catch (e) {
@@ -250,11 +464,11 @@ export default function SyncSettingsSection() {
       <div>
         <h1>多端同步</h1>
         <p className={styles.lead}>
-          {resolveApiTransportMode() === 'standalone'
-            ? '静态体验版只在当前浏览器保存记录，无法连接云端。请勿在此填写令牌。要在手机和电脑之间共享记录，请用两个浏览器登录同一台自托管拾念服务。'
-            : '手机和电脑用浏览器登录同一工作空间即可共享记录。独立工作空间可以在这里配置同步。可同步念头、主题、主题关联、经验笔记、实践、日程、成长日记和个人记忆。附件原件、模型密钥和登录会话不随记录同步。'}
+          手机和电脑用浏览器登录同一工作空间即可共享记录。独立工作空间可以在这里配置同步。
+          同步范围包括念头、主题、主题关联、经验笔记、实践、日程、成长日记和个人记忆。附件原件、模型密钥和登录会话不随记录同步。
         </p>
       </div>
+      <SyncDevicesCard />
 
       {/* 卡片 1：云端服务器绑定与控制 */}
       <div className={styles.card}>
@@ -267,6 +481,10 @@ export default function SyncSettingsSection() {
           )}
         </div>
 
+        <p className={styles.note}>
+          在电脑浏览器登录云端拾念，打开「设置 → 多端同步」。为手机生成配对码，为桌面端添加电脑并取得专用令牌。
+          下面的设置用于把本工作空间连接到另一台服务。请优先使用 HTTPS。手机无法连接电脑的 127.0.0.1 地址。
+        </p>
         <div className={styles.fieldGrid}>
           <div className={styles.field}>
             <label htmlFor="sync-server-url">云端拾念服务器地址</label>
@@ -275,18 +493,21 @@ export default function SyncSettingsSection() {
               className={styles.input}
               placeholder="https://shinian.yourdomain.com 或局域网地址"
               value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
+              disabled={busy}
+              onChange={(e) => { setServerUrl(e.target.value); setAllowLocal(false); setToken(''); setTestRes(null); }}
             />
           </div>
           <div className={styles.field}>
-            <label htmlFor="sync-token">设备同步令牌{view?.hasToken ? '（已配置）' : ''}</label>
+            <label htmlFor="sync-token">设备同步令牌{view?.hasToken && !addressChanged ? '（已配置）' : ''}</label>
             <input
               id="sync-token"
               className={styles.input}
               type="password"
-              placeholder={view?.hasToken ? '已保存，留空不变；输入新 shn_... 替换' : '粘贴云端生成的 shn_...'}
+              placeholder={view?.hasToken && !addressChanged ? '留空沿用当前服务器的令牌' : '粘贴云端新签发的 shn_...'}
+              autoComplete="off"
+              disabled={busy}
               value={token}
-              onChange={(e) => setToken(e.target.value)}
+              onChange={(e) => { setToken(e.target.value); setTestRes(null); }}
             />
           </div>
           <div className={styles.field}>
@@ -294,6 +515,8 @@ export default function SyncSettingsSection() {
             <input
               id="sync-device-name"
               className={styles.input}
+              disabled={busy}
+              maxLength={60}
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
             />
@@ -306,6 +529,7 @@ export default function SyncSettingsSection() {
               type="number"
               min={10}
               max={3600}
+              disabled={busy}
               value={intervalSec}
               onChange={(e) => setIntervalSec(Math.max(10, Math.min(3600, Number(e.target.value) || 30)))}
             />
@@ -313,24 +537,24 @@ export default function SyncSettingsSection() {
         </div>
 
         <p className={styles.fieldHint}>
-          请由工作空间主人在服务端配对设备。双向同步需要 sync、read 和 write 三项权限。普通读写令牌无法直接用于同步。
+          测试连接只检查地址、令牌和工作空间，不保存配置或上传记录。双向同步需要 sync、read 和 write 三项权限。
         </p>
 
         <label className={styles.scopeCheck}>
-          <input type="checkbox" checked={allowLocal} onChange={(e) => setAllowLocal(e.target.checked)} />
+          <input type="checkbox" disabled={busy} checked={allowLocal} onChange={(e) => { setAllowLocal(e.target.checked); setTestRes(null); }} />
           <span>允许连接本机 / 局域网 / NAS 内网地址（如 http://127.0.0.1:3000、http://192.168.x.x:3000）</span>
         </label>
 
         <div className={styles.actions}>
-          <Button variant="ghost" disabled={saving || syncing} onClick={() => void handleSave()}>
-            {saving ? '保存中…' : '保存配置'}
-          </Button>
-          <Button variant="ghost" disabled={testing || saving} onClick={() => void handleTest()} data-testid="sync-test-btn">
+          <Button variant="ghost" disabled={busy || !view || !serverUrl.trim()} onClick={() => void handleTest()} data-testid="sync-test-btn">
             {testing ? '检测中…' : '测试云端连接'}
+          </Button>
+          <Button variant="ghost" disabled={busy || !view || (needsTest && !verified)} onClick={() => void handleSave()} data-testid="sync-save-btn">
+            {saving ? '保存中…' : '保存配置'}
           </Button>
           <Button
             variant="primary"
-            disabled={syncing || loading || !view?.serverUrl || !view?.hasToken}
+            disabled={!canSync}
             onClick={() => void handleSyncNow()}
             data-testid="sync-now-btn"
           >
@@ -338,21 +562,28 @@ export default function SyncSettingsSection() {
           </Button>
           <Button
             variant="ghost"
-            disabled={saving || loading || !view?.serverUrl || !view?.hasToken}
+            disabled={view?.enabled ? busy : !canSync}
             onClick={() => void handleSave({ enabled: !view?.enabled })}
           >
             {view?.enabled ? '暂停自动同步' : '开启自动同步'}
           </Button>
         </div>
 
-        {msg && <p className={styles.noticeOk}>{msg}</p>}
-        {err && <p className={styles.noticeErr}>{err}</p>}
+        {view?.hasToken && dirty && <p className={styles.fieldHint}>
+          配置尚未保存。{view.enabled ? '原连接仍在自动同步，可先暂停。' : '保存前无法手动同步。'}
+        </p>}
+        {view?.hasToken && !view.workspaceId && <p className={styles.fieldHint}>
+          原连接尚未核对工作空间，自动同步已暂停。请升级云端到 0.1.6，然后测试连接并保存配置。
+        </p>}
+        {msg && <p role="status" className={styles.noticeOk}>{msg}</p>}
+        {err && <p role="alert" className={styles.noticeErr}>{err}</p>}
 
         {testRes && (
-          <div className={`${styles.testBox} ${testRes.ok ? styles.testOk : styles.testFail}`}>
+          <div role="status" className={`${styles.testBox} ${verified ? styles.testOk : styles.testFail}`}>
             {testRes.ok ? (
               <div>
-                <strong>云端连接成功</strong> · 协议 <code>{testRes.protocolVersion}</code> · 耗时 {testRes.elapsedMs} ms ·
+                <strong>{verified ? '云端连接成功' : testRes.canPush === false ? '仅有读取权限，请申请可写设备令牌' : '请升级云端以核对工作空间'}</strong>
+                {testRes.workspaceId && <div>目标工作空间 <code className={styles.workspaceId}>{testRes.workspaceId}</code></div>}协议 <code>{testRes.protocolVersion}</code> · 耗时 {testRes.elapsedMs} ms ·
                 云端游标 <code>#{testRes.latestSeq}</code>（文章 {testRes.counts?.capture ?? 0} / 主题 {testRes.counts?.topic ?? 0} /
                 日记 {testRes.counts?.diary ?? 0} / 待办 {testRes.counts?.attempt ?? 0}）
               </div>
@@ -363,8 +594,8 @@ export default function SyncSettingsSection() {
         )}
 
         {runRes && (
-          <div className={`${styles.testBox} ${runRes.ok ? styles.testOk : styles.testFail}`}>
-            <strong>{runRes.ok ? '同步已完成' : '同步失败'}</strong>（{runRes.elapsedMs} ms）：{runRes.message}
+          <div role="status" className={`${styles.testBox} ${runRes.ok ? styles.testOk : styles.testFail}`}>
+            <strong>{runRes.ok ? '同步已完成' : '同步未完成'}</strong>（{runRes.elapsedMs} ms） · {runRes.message}
           </div>
         )}
       </div>
@@ -381,6 +612,10 @@ export default function SyncSettingsSection() {
             <div className={styles.endpointRow}>
               <span className={styles.endpointLabel}>本机设备 ID</span>
               <code className={styles.endpointCode}>{view.deviceId}</code>
+            </div>
+            <div className={styles.endpointRow}>
+              <span className={styles.endpointLabel}>已绑定的云端</span>
+              <code className={styles.endpointCode}>{view.serverUrl ?? '未连接'} {view.workspaceId ?? ''}</code>
             </div>
             <div className={styles.endpointRow}>
               <span className={styles.endpointLabel}>拉取 / 推送游标</span>
@@ -402,13 +637,22 @@ export default function SyncSettingsSection() {
         )}
 
         <div className={styles.actions}>
-          <Button variant="ghost" onClick={() => void load()}>
-            刷新状态
+          <Button variant="ghost" disabled={busy} onClick={() => {
+            setToken('');
+            setTestRes(null);
+            setErr(null);
+            setMsg(null);
+            void load();
+          }}>
+            {dirty && view ? '放弃修改并刷新' : '刷新状态'}
           </Button>
+          {view?.hasToken && <Button className={styles.warnBtn} disabled={busy || dirty} onClick={() => {
+            if (window.confirm('清除本机设备令牌并暂停同步？云端授权需在设备列表中另行撤销。')) void handleSave({ clearToken: true });
+          }}>清除本机令牌</Button>}
           <Button
             variant="ghost"
             className={styles.warnBtn}
-            disabled={saving}
+            disabled={!canSync}
             onClick={() => {
               if (window.confirm('重置同步游标后，下一次同步将重新对齐本地与云端的完整增量基线（不会删除任何笔记）。确认继续？')) {
                 void handleSave({ resetCursors: true });
@@ -470,7 +714,7 @@ export default function SyncSettingsSection() {
                     <Button
                       key={act}
                       variant={act === 'apply_via_two_step' ? 'primary' : 'ghost'}
-                      disabled={actingId !== null || syncing}
+                      disabled={act === 'preserve_copy' ? busy || !!dirty : !canSync}
                       onClick={() => void handleQuarantineAction(item, act)}
                     >
                       {actingId === `${item.id}:${act}` ? '处理中…' : actionLabel(act, item.direction)}

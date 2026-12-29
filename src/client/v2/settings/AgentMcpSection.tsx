@@ -210,6 +210,19 @@ export default function AgentMcpSection() {
     }
   };
 
+  const handlePairSync = async (id: string, name: string) => {
+    if (!window.confirm(`允许「${name}」复制工作空间中的同步记录吗？具有写入权限的设备也能同步修改和删除。请仅授权自己保管的设备令牌。`)) return;
+    setAgentErr(null);
+    setAgentMsg(null);
+    try {
+      const result = await api.pairAgentTokenSync(id);
+      setAgentMsg(result.message);
+      await loadAll();
+    } catch (err) {
+      setAgentErr(errMsg(err, '设备配对失败。'));
+    }
+  };
+
   const handleRevokeToken = async (id: string, name: string) => {
     if (!window.confirm(`确认吊销「${name}」的访问令牌？吊销后该 Agent 将立即失去读写拾念的权限且无法恢复。`)) {
       return;
@@ -547,6 +560,9 @@ export default function AgentMcpSection() {
                 <div className={styles.actions}>
                   {!tok.revokedAt && (
                     <>
+                      {tok.enabled && tok.scopes.includes('read') && !tok.scopes.includes('sync') && (
+                        <Button variant="ghost" onClick={() => void handlePairSync(tok.id, tok.name)}>配对为同步设备</Button>
+                      )}
                       <Button variant="ghost" onClick={() => void handleToggleToken(tok.id, tok.enabled)}>
                         {tok.enabled ? '暂停' : '启用'}
                       </Button>

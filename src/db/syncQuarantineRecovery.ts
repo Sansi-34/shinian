@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto';
 import { sqlite } from './db';
+import { WORKSPACE_HEADER } from '../core/syncConnection';
 import { checkAttemptTransition, isAttemptState } from '../core/attemptState';
 import { hashSyncRow, type SyncEntityKind } from '../core/syncEchoPolicy';
 import {
@@ -40,6 +41,7 @@ export interface SyncQuarantineActionInput {
 
 export interface SyncQuarantineRecoveryHooks<TStatusView> {
   readonly binding: AbortSignal;
+  readonly getServerUrl: () => string | null;
   readonly getReadyCredentials: () => {
     serverUrl: string;
     token: string;
@@ -218,8 +220,8 @@ async function sendSinglePushChange(params: {
     return failed(true, `网络中断或回包丢失：${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`);
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    return failed(false, `远端拒绝推送（HTTP ${res.status}）：${text.slice(0, 180)}`);
+    await res.body?.cancel();
+    return failed(false, `远端拒绝推送（HTTP ${res.status}）`);
   }
   let body: {
     applied: number; skipped: number;
@@ -230,6 +232,11 @@ async function sendSinglePushChange(params: {
     body = (await res.json()) as typeof body;
   } catch (err) {
     return failed(true, `网络中断或回包丢失：${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`);
+  }
+  if (res.headers.has(WORKSPACE_HEADER)
+      && (!body || !Array.isArray(body.itemResults) || !Array.isArray(body.conflicts) || !Array.isArray(body.rejected)
+          || !Number.isSafeInteger(body.applied) || !Number.isSafeInteger(body.skipped))) {
+    return failed(true, '远端缺少逐项回执，本机保留待处理记录。');
   }
   return {
     ok: true, networkError: false,
@@ -248,10 +255,13 @@ function isSinglePushConfirmed(
 ): boolean {
   if (!res.ok || res.conflicts.length > 0 || res.rejected.length > 0) return false;
   if (res.itemResults) {
-    const found = res.itemResults.find((item) => item.entityType === entityType && item.entityId === entityId);
-    return Boolean(found && (found.status === 'applied' || found.status === 'skipped_identical' || found.status === 'skipped_deleted'));
+    const [item] = res.itemResults;
+    if (res.itemResults.length !== 1 || item?.entityType !== entityType || item.entityId !== entityId) return false;
+    // 隔离处置仅发送 upsert，删除回执绝不能确认它。
+    return (item.status === 'applied' && res.applied === 1 && res.skipped === 0)
+      || (item.status === 'skipped_identical' && res.skipped === 1 && res.applied === 0);
   }
-  return res.applied === 1;
+  return res.applied === 1 && res.skipped === 0;
 }
 
 function checkExpectedVersions(
@@ -326,13 +336,7 @@ async function recoverCurrentItem<TStatusView>(
   if (!item) return fail(404, 'quarantine_not_found', '未找到对应的同步隔离记录。');
   if (item.status !== 'open') return fail(409, 'quarantine_already_resolved', '该隔离记录已处理完毕，无需重复执行。');
 
-  let creds: ReturnType<SyncQuarantineRecoveryHooks<TStatusView>['getReadyCredentials']>;
-  try {
-    creds = hooks.getReadyCredentials();
-  } catch (err) {
-    return fail(400, 'sync_not_configured', err instanceof Error ? err.message : String(err));
-  }
-  if (creds.serverUrl !== item.serverUrl) {
+  if (hooks.getServerUrl() !== item.serverUrl) {
     return fail(409, 'quarantine_server_mismatch', '该隔离记录不属于当前绑定的同步服务器，已拒绝跨目标操作。');
   }
 
@@ -391,6 +395,13 @@ async function recoverCurrentItem<TStatusView>(
     };
   }
 
+  // 已保存在本机的原文不依赖联网和令牌。只有涉及远端的处置才解密凭据。
+  let creds: ReturnType<SyncQuarantineRecoveryHooks<TStatusView>['getReadyCredentials']>;
+  try {
+    creds = hooks.getReadyCredentials();
+  } catch (err) {
+    return fail(400, 'sync_not_configured', err instanceof Error ? err.message : String(err));
+  }
   const guardedFetch = hooks.createGuardedFetch(creds.allowLocal);
   let remoteLive: RemoteEntityLiveState;
   try {

@@ -226,7 +226,7 @@ test('I2-12 硬保护边界：终态 cancelled 复活、父归档、非法枚举
       });
       try {
         dbMod.runWithTenant(tenantA, () => {
-          syncMod.updateSyncRemoteConfig({ serverUrl: urlTerm, allowLocal: true });
+          syncMod.updateSyncRemoteConfig({ serverUrl: urlTerm, allowLocal: true, token: TOKEN });
           attemptWrites.updateAttempt('att-term', 1, 'in_progress', NOW + 1000);
           attemptWrites.updateAttempt('att-term', 2, 'done', NOW + 1500);
         });

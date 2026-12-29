@@ -4522,7 +4522,7 @@ export type NetworkSearchTestResponse = {
   error?: string;
 };
 
-export type AgentScope = 'read' | 'write' | 'delete';
+export type AgentScope = 'read' | 'write' | 'delete' | 'sync';
 
 export type AgentTokenItem = {
   id: string;
@@ -4590,7 +4590,17 @@ export type SyncConflictRecord = {
   localRevision: number | null; remoteRevision: number | null; summary: string;
   resolved: boolean; createdAt: number; resolvedAt: number | null;
 };
+export type SyncPairing = { pairingId: string; expiresAt: number };
+export type SyncDeviceList = {
+  workspaceId: string;
+  canPair: boolean;
+  pending: SyncPairing | null;
+  devices: AgentTokenItem[];
+};
+
 export type SyncRemoteConfigView = {
+  bindingId: string;
+  workspaceId: string | null;
   enabled: boolean; serverUrl: string | null; hasToken: boolean; allowLocal: boolean;
   deviceId: string; deviceName: string; lastPulledSeq: number; lastPushedSeq: number;
   localLatestSeq: number; pendingPushCount: number; autoSyncIntervalSec: number;
@@ -4600,6 +4610,7 @@ export type SyncRemoteConfigView = {
   quarantinedCount: number; quarantinedItems: SyncQuarantineItem[];
 };
 export type SyncTestResult = {
+  workspaceId?: string; canPush?: boolean;
   ok: boolean; serverUrl?: string; protocolVersion?: string; latestSeq?: number;
   counts?: Record<string, number>; elapsedMs: number; error?: string;
 };

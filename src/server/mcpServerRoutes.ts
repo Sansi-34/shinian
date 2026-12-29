@@ -17,6 +17,7 @@ import {
   listAgentAuditLogs,
   listAgentTokens,
   pairSyncDevice,
+  DevicePairingError,
   revokeAgentToken,
   updateAgentToken,
   type AuthenticatedAgentToken,
@@ -64,6 +65,10 @@ const patchTokenBody = z.strictObject({
 function requireHumanOwner(req: FastifyRequest, reply: FastifyReply): boolean {
   if (req.agentToken || !req.session?.accountId) {
     reply.code(401).send({ error: 'owner_session_required', message: '此操作仅允许工作空间主人操作。' });
+    return false;
+  }
+  if (/^Bearer\s/i.test(req.headers.authorization ?? '')) {
+    reply.code(403).send({ error: 'mixed_credentials', message: '设备管理只能使用主人会话，请勿携带设备令牌。' });
     return false;
   }
   return true;
@@ -176,11 +181,13 @@ export function registerMcpServerRoutes(app: FastifyInstance): void {
         alreadyPaired: paired.alreadyPaired,
         message: paired.alreadyPaired
           ? '该令牌已具备设备复制能力，无需重复配对。'
-          : '已配对为同步设备。请到「设置 → 多端同步」用该令牌重新保存一次连接配置，同步即可恢复。',
+          : paired.token.scopes.includes('write')
+            ? '已配对为同步设备。请在桌面版「设置 → 多端同步」测试并保存连接。'
+            : '已配对为只读设备。该令牌可拉取记录，无法推送修改。',
       };
     } catch (err) {
-      if (err instanceof Error && err.message.includes('吊销')) {
-        return reply.code(409).send({ error: 'token_revoked', message: err.message });
+      if (err instanceof DevicePairingError) {
+        return reply.code(409).send({ error: err.code, message: err.message });
       }
       return handleAgentError(err, reply);
     }

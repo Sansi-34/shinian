@@ -295,7 +295,9 @@ export function applyPushConflictsInGuard(params: {
       continue;
     }
     if (remoteData) {
-      params.upsertRow(conflict.entityType, remoteData, conflict.entityId);
+      if (!params.upsertRow(conflict.entityType, remoteData, conflict.entityId)) {
+        throw new Error('冲突记录缺少依赖或无法安全合并，原文和待上传进度已保留。');
+      }
       const snap = liveNow ?? sent?.snapshot ?? null;
       const cols = params.columnsOf(conflict.entityType);
       batchConflicts += 1;

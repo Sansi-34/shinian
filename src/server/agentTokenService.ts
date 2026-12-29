@@ -230,6 +230,12 @@ export function updateAgentToken(
   return toPublicToken(updated);
 }
 
+export class DevicePairingError extends Error {
+  constructor(readonly code: 'token_revoked' | 'token_disabled', message: string) {
+    super(message);
+  }
+}
+
 /**
  * 把一个既有令牌**显式**升级为「同步设备」（ARCH-001B B3 的重新配对方案）。
  *
@@ -247,8 +253,9 @@ export function pairSyncDevice(id: string): { token: AgentTokenPublic; alreadyPa
     .get(id) as TokenRow | undefined;
   if (!existing) return null;
   if (existing.revoked_at !== null) {
-    throw new Error('该令牌已被吊销，不能配对为同步设备；请新建一个令牌。');
+    throw new DevicePairingError('token_revoked', '该令牌已被吊销，请为设备新建一个令牌。');
   }
+  if (existing.enabled !== 1) throw new DevicePairingError('token_disabled', '该令牌已停用，请先启用再配对。');
   const current = parseScopesJson(existing.scopes_json);
   if (current.includes(SYNC_SCOPE)) {
     return { token: toPublicToken(existing), alreadyPaired: true };
@@ -335,6 +342,16 @@ export function authenticateAgentToken(rawToken: string | null | undefined): Aut
     tokenPrefix: row.token_prefix,
     scopes: parseScopesJson(row.scopes_json),
   };
+}
+
+/** 已打开的 SSE 连接也要遵守撤销与降权，不把心跳计为设备访问。 */
+export function canReceiveSyncEvents(id: string): boolean {
+  const row = sqlite.prepare(
+    'SELECT scopes_json FROM agent_api_tokens WHERE id = ? AND enabled = 1 AND revoked_at IS NULL',
+  ).get(id) as { scopes_json: string } | undefined;
+  if (!row) return false;
+  const scopes = parseScopesJson(row.scopes_json);
+  return scopes.includes('read') && scopes.includes(SYNC_SCOPE);
 }
 
 export function hasAgentScope(token: AuthenticatedAgentToken, required: AgentScope): boolean {

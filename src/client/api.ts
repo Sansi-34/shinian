@@ -176,7 +176,7 @@ import type {
   AgentAuditLogItem,
   SyncQuarantineAction,
   SyncQuarantineActionResult,
-  SyncRemoteConfigView,
+  SyncRemoteConfigView, SyncDeviceList, SyncPairing,
   SyncTestResult,
   SyncRunSummary,
   MorningBriefReport,
@@ -3576,11 +3576,7 @@ export const api = {
     return request<AgentTokensOverviewResponse>('/settings/agent-tokens');
   },
 
-  async createAgentToken(input: {
-    name: string;
-    scopes: AgentScope[];
-    note?: string | null;
-  }): Promise<CreateAgentTokenResponse> {
+  async createAgentToken(input: { name: string; scopes: AgentScope[]; note?: string | null }): Promise<CreateAgentTokenResponse> {
     return request<CreateAgentTokenResponse>('/settings/agent-tokens', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -3615,20 +3611,35 @@ export const api = {
   },
 
   // ---- SYNC-ENGINE-001：多端联网双向增量同步 ----
+  async pairAgentTokenSync(id: string) {
+    return request<{ token: AgentTokenItem; message: string }>(`/settings/agent-tokens/${encodeURIComponent(id)}/pair-sync`, { method: 'POST', body: '{}' });
+  },
+  async getSyncDevices() {
+    return request<SyncDeviceList>('/settings/sync/devices');
+  },
+  async issueSyncPairing() {
+    return request<SyncPairing & { code: string }>('/settings/sync/pairings', { method: 'POST', body: '{}' });
+  },
+  async cancelSyncPairing(id: string) {
+    return request<{ cancelled: boolean }>(`/settings/sync/pairings/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
   async getSyncSettings(): Promise<SyncRemoteConfigView> {
     return request<SyncRemoteConfigView>('/settings/sync');
   },
   async updateSyncSettings(patch: {
     enabled?: boolean; serverUrl?: string | null; token?: string | null; clearToken?: boolean;
     allowLocal?: boolean; deviceName?: string; autoSyncIntervalSec?: number; resetCursors?: boolean;
+    confirmWorkspaceId?: string; expectedBindingId?: string;
   }): Promise<SyncRemoteConfigView> {
     return request<SyncRemoteConfigView>('/settings/sync', { method: 'PATCH', body: JSON.stringify(patch) });
   },
-  async testSyncConnection(): Promise<SyncTestResult> {
-    return request<SyncTestResult>('/settings/sync/test', { method: 'POST', body: JSON.stringify({}) });
+  async testSyncConnection(draft: { serverUrl?: string | null; token?: string; allowLocal?: boolean } = {}): Promise<SyncTestResult> {
+    return request<SyncTestResult>('/settings/sync/test', { method: 'POST', body: JSON.stringify(draft) });
   },
-  async runSyncNow(): Promise<{ summary: SyncRunSummary; status: SyncRemoteConfigView }> {
-    return request<{ summary: SyncRunSummary; status: SyncRemoteConfigView }>('/settings/sync/now', { method: 'POST', body: JSON.stringify({}) });
+  async runSyncNow(expectedBindingId?: string) {
+    return request<{ summary: SyncRunSummary; status: SyncRemoteConfigView }>('/settings/sync/now', {
+      method: 'POST', body: JSON.stringify({ expectedBindingId }),
+    });
   },
   async resolveSyncConflict(id: string): Promise<{ ok: true; status: SyncRemoteConfigView }> {
     return request<{ ok: true; status: SyncRemoteConfigView }>(`/settings/sync/conflicts/${encodeURIComponent(id)}/resolve`, {
@@ -3639,7 +3650,7 @@ export const api = {
     id: string,
     input: {
       action: SyncQuarantineAction; expectedLocalRevision?: number | null; expectedRemoteRevision?: number | null;
-      expectedLocalHash?: string | null; expectedRemoteHash?: string | null;
+      expectedLocalHash?: string | null; expectedRemoteHash?: string | null; expectedBindingId?: string;
     },
   ): Promise<SyncQuarantineActionResult> {
     return request<SyncQuarantineActionResult>(`/settings/sync/quarantine/${encodeURIComponent(id)}/action`, {

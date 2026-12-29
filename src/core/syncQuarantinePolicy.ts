@@ -272,7 +272,7 @@ export function reconcilePushBatchResponse(params: {
       }
     }
 
-    for (const [key] of params.sentEntries.entries()) {
+    for (const [key, entry] of params.sentEntries.entries()) {
       if (conflictKeys.has(key) || rejectedByKey.has(key)) continue;
       if (contradictoryKeys.has(key)) {
         unconfirmedKeys.push(key);
@@ -285,8 +285,8 @@ export function reconcilePushBatchResponse(params: {
       }
       if (
         outcome.status === 'applied'
-        || outcome.status === 'skipped_identical'
-        || outcome.status === 'skipped_deleted'
+        || (outcome.status === 'skipped_identical' && entry.op === 'upsert')
+        || (outcome.status === 'skipped_deleted' && entry.op === 'delete')
       ) {
         ackedKeys.push(key);
       } else if (outcome.status === 'skipped_dependency') {

@@ -1,4 +1,5 @@
 .section {
+  --ink-muted: var(--ink-2, #525259);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -199,6 +200,55 @@
   gap: 7px;
   font-size: 13px;
   cursor: pointer;
+}
+
+.pairingPanel {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.14));
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.workspaceId {
+  display: inline-block;
+  max-width: 100%;
+  user-select: all;
+  font-size: 12px;
+}
+
+.pairingCode {
+  font: 600 clamp(16px, 4.5vw, 25px) / 1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.05em;
+  user-select: all;
+}
+
+.card :is(code, .monoSmall, .tokenTitle, .note, .testBox) {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .section .card {
+    padding: 14px;
+    min-width: 0;
+  }
+
+  .card :is(.tokenMeta, .field, .actions, .input, .endpointCode) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .card .fieldGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card .actions {
+    flex-wrap: wrap;
+  }
 }
 
 .secretBanner {

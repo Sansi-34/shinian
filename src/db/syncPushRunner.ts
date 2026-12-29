@@ -8,6 +8,8 @@
  *  - 仅依赖 src/db/** 与 src/core/**，不反向依赖 src/server/**。
  */
 
+import { assertPushReceipt } from '../core/syncReceipts';
+import { WORKSPACE_HEADER } from '../core/syncConnection';
 import { sqlite } from './db';
 import {
   collectPushBatch,
@@ -34,6 +36,7 @@ import type { SyncEntityKind } from '../core/syncEchoPolicy';
 
 export interface SyncPushRunnerParams {
   readonly binding: AbortSignal;
+  readonly requireItemResults: boolean;
   readonly serverUrl: string;
   readonly token: string;
   readonly deviceId: string;
@@ -140,8 +143,8 @@ export async function runSyncPushPages(params: SyncPushRunnerParams): Promise<Sy
       signal: params.makeSignal(),
     });
     if (!pushRes.ok) {
-      const text = await pushRes.text().catch(() => '');
-      throw new Error(`推送本地变更失败（HTTP ${pushRes.status}）：${text.slice(0, 180)}`);
+      await pushRes.body?.cancel();
+      throw new Error(`推送本地变更失败（HTTP ${pushRes.status}）`);
     }
 
     const pushResult = (await pushRes.json()) as {
@@ -155,6 +158,7 @@ export async function runSyncPushPages(params: SyncPushRunnerParams): Promise<Sy
 
     // 配置切换后，旧请求即便已经被远端接收，也不能再结算到新目标。
     params.binding.throwIfAborted();
+    if (params.requireItemResults || pushRes.headers.has(WORKSPACE_HEADER)) assertPushReceipt(sentEntries, pushResult);
     const rawConflicts = Array.isArray(pushResult.conflicts) ? pushResult.conflicts : [];
     const reconciled = reconcilePushBatchResponse({
       sentEntries,

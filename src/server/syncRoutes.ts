@@ -15,7 +15,10 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { SYNC_SCOPE, hasAgentScope, recordAgentAudit, type AuthenticatedAgentToken } from './agentTokenService';
+import { DevicePairings } from '../core/syncDevicePairings';
+import { currentSyncBindingId, getSyncWorkspaceId } from '../db/syncWorkspace';
+import { WORKSPACE_HEADER } from '../core/syncConnection';
+import { SYNC_SCOPE, canReceiveSyncEvents, createAgentToken, listAgentTokens, hasAgentScope, recordAgentAudit, type AuthenticatedAgentToken } from './agentTokenService';
 import {
   SYNC_ENTITY_TYPES,
   applyClientPush,
@@ -28,13 +31,17 @@ import {
   runSyncNow,
   subscribeSyncEvents,
   testSyncRemoteConnection,
-  updateSyncRemoteConfig,
+  saveSyncRemoteConfig,
   type IncomingPushChange,
 } from './syncEngineService';
 
 function requireHumanOwner(req: FastifyRequest, reply: FastifyReply): boolean {
   if (req.agentToken || !req.session?.accountId) {
     reply.code(401).send({ error: 'owner_session_required', message: '此操作仅允许工作空间主人操作。' });
+    return false;
+  }
+  if (/^Bearer\s/i.test(req.headers.authorization ?? '')) {
+    reply.code(403).send({ error: 'mixed_credentials', message: '设备管理只能使用主人会话，请勿携带设备令牌。' });
     return false;
   }
   return true;
@@ -100,10 +107,25 @@ function requireSyncAgent(
     });
     return null;
   }
+  const workspaceId = getSyncWorkspaceId();
+  const expected = req.headers[WORKSPACE_HEADER];
+  if (expected !== undefined && expected !== workspaceId) {
+    reply.code(409).send({ error: 'sync_workspace_mismatch', message: '同步工作空间不匹配，已拒绝读写。' });
+    return null;
+  }
+  reply.header(WORKSPACE_HEADER, workspaceId);
   return token;
 }
 
-const syncPatchBody = z.strictObject({
+const bindingBody = z.strictObject({ expectedBindingId: z.string().min(1).max(96).optional() });
+
+function stillBound(expected: string | undefined, reply: FastifyReply) {
+  if (expected === undefined || currentSyncBindingId() === expected) return true;
+  reply.code(409).send({ error: 'stale_sync_binding', message: '同步配置已在别处更改。请先刷新状态并重新核对目标。' });
+  return false;
+}
+
+const syncPatchBody = bindingBody.extend({
   enabled: z.boolean().optional(),
   serverUrl: z.string().trim().max(500).nullable().optional(),
   token: z.string().trim().max(300).nullable().optional(),
@@ -112,9 +134,10 @@ const syncPatchBody = z.strictObject({
   deviceName: z.string().trim().min(1).max(60).optional(),
   autoSyncIntervalSec: z.number().int().min(10).max(3600).optional(),
   resetCursors: z.boolean().optional(),
+  confirmWorkspaceId: z.string().min(1).max(96).optional(),
 });
 
-const quarantineActionBody = z.strictObject({
+const quarantineActionBody = bindingBody.extend({
   action: z.enum([
     'preserve_copy',
     'apply_via_two_step',
@@ -145,13 +168,79 @@ const pushBodySchema = z.object({
   ).max(500),
 });
 
-export function registerSyncRoutes(app: FastifyInstance): void {
+const redeemBody = z.strictObject({
+  code: z.string().trim().min(1).max(48),
+  deviceName: z.string().trim().min(1).max(60).regex(/^[^\p{Cc}]+$/u),
+});
+
+function registerDevicePairingRoutes(
+  app: FastifyInstance,
+  requireOwner: (req: FastifyRequest, reply: FastifyReply) => boolean,
+  hasWebSession: (req: FastifyRequest) => boolean,
+  workspaceId: () => string,
+) {
+  const invitations = new DevicePairings();
+  const key = (req: FastifyRequest) => JSON.stringify([workspaceId(), req.session.accountId]);
+  function authorize(req: FastifyRequest, reply: FastifyReply) {
+    reply.header('Cache-Control', 'no-store');
+    if (!requireOwner(req, reply)) return false;
+    if (req.headers.authorization || !hasWebSession(req)) {
+      reply.code(403).send({ error: 'web_session_required', message: '请在已登录的云端工作空间中配对设备。' });
+      return false;
+    }
+    return true;
+  }
+
+  app.get('/api/settings/sync/devices', async (req, reply) => {
+    if (!requireOwner(req, reply)) return;
+    const canPair = hasWebSession(req) && !req.headers.authorization;
+    return {
+      workspaceId: workspaceId(),
+      canPair,
+      pending: canPair ? invitations.current(key(req)) : null,
+      devices: listAgentTokens().filter((token) => token.scopes.includes(SYNC_SCOPE)),
+    };
+  });
+
+  app.post('/api/settings/sync/pairings', async (req, reply) => {
+    if (!authorize(req, reply)) return;
+    return invitations.issue(key(req));
+  });
+
+  app.delete('/api/settings/sync/pairings/:id', async (req, reply) => {
+    if (!authorize(req, reply)) return;
+    const { id } = req.params as { id: string };
+    return { cancelled: invitations.cancel(key(req), id) };
+  });
+
+  app.post('/api/settings/sync/pairings/redeem', async (req, reply) => {
+    if (!authorize(req, reply)) return;
+    const parsed = redeemBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'invalid_pairing_request', message: '请填写配对码和设备名称。' });
+    }
+    const outcome = invitations.redeem(key(req), parsed.data.code);
+    if (outcome === 'locked') {
+      return reply.code(429).send({ error: 'pairing_attempts_exceeded', message: '错误次数过多，配对码已作废。请重新生成。' });
+    }
+    if (outcome !== 'accepted') {
+      return reply.code(400).send({ error: 'invalid_pairing_code', message: '配对码不正确或已失效，请核对或重新生成。' });
+    }
+    const created = createAgentToken({ name: parsed.data.deviceName, scopes: ['read', 'write', SYNC_SCOPE] });
+    return { ...created, workspaceId: workspaceId(), protocolVersion: 'shinian-sync-v1' };
+  });
+}
+
+const testBody = syncPatchBody.pick({ serverUrl: true, token: true, allowLocal: true });
+
+export function registerSyncRoutes(app: FastifyInstance, hasWebSession: (req: FastifyRequest) => boolean = () => false): void {
+  registerDevicePairingRoutes(app, requireHumanOwner, hasWebSession, getSyncWorkspaceId);
   /* ---------------- 1. 云端 Sync Server 端点（Bearer Token） ---------------- */
 
   app.get('/api/agent/v1/sync/status', async (req, reply) => {
     const token = requireSyncAgent(req, reply, 'sync_status', 'read');
     if (!token) return;
-    return getSyncServerStatus();
+    return { ...getSyncServerStatus(), canPush: hasAgentScope(token, 'write') };
   });
 
   app.get('/api/agent/v1/sync/pull', async (req, reply) => {
@@ -227,9 +316,14 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       'cache-control': 'no-store',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
+      [WORKSPACE_HEADER]: getSyncWorkspaceId(),
     });
     const send = (event: string, data: unknown) => {
       if (res.writableEnded || res.destroyed) return;
+      if (!canReceiveSyncEvents(token.id)) {
+        res.end();
+        return;
+      }
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     send('ready', { latestSeq: getLocalLatestSeq(), tokenName: token.name });
@@ -257,8 +351,11 @@ export function registerSyncRoutes(app: FastifyInstance): void {
   app.patch('/api/settings/sync', async (req, reply) => {
     if (!requireHumanOwner(req, reply)) return;
     try {
-      const parsed = syncPatchBody.parse(req.body ?? {});
-      return updateSyncRemoteConfig(parsed);
+      const { expectedBindingId, ...parsed } = syncPatchBody.parse(req.body ?? {});
+      if (!stillBound(expectedBindingId, reply)) return;
+      const controller = new AbortController();
+      reply.raw.once('close', () => { if (!reply.raw.writableEnded) controller.abort(); });
+      return await saveSyncRemoteConfig(parsed, controller.signal);
     } catch (err) {
       if (err instanceof z.ZodError) {
         return reply.code(400).send({ error: 'invalid_sync_config', message: err.issues[0]?.message ?? '同步配置不合法' });
@@ -273,20 +370,27 @@ export function registerSyncRoutes(app: FastifyInstance): void {
     reply.raw.once('close', () => {
       if (!reply.raw.writableEnded) controller.abort();
     });
-    return testSyncRemoteConnection(controller.signal);
+    const parsed = testBody.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_sync_test', message: '连接测试参数不合法。' });
+    return testSyncRemoteConnection(controller.signal, parsed.data);
   });
 
   app.post('/api/settings/sync/now', async (req, reply) => {
     if (!requireHumanOwner(req, reply)) return;
+    const body = bindingBody.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid_sync_run', message: '同步参数不合法。' });
+    if (!stillBound(body.data.expectedBindingId, reply)) return;
     const controller = new AbortController();
     reply.raw.once('close', () => {
       if (!reply.raw.writableEnded) controller.abort();
     });
-    const summary = await runSyncNow(controller.signal);
-    return {
-      summary,
-      status: getSyncRemoteConfigView(),
-    };
+    try {
+      const summary = await runSyncNow(controller.signal);
+      if (!stillBound(body.data.expectedBindingId, reply)) return;
+      return { summary, status: getSyncRemoteConfigView() };
+    } catch {
+      return reply.code(400).send({ error: 'sync_not_ready', message: '同步未能启动，请核对服务器和设备令牌。' });
+    }
   });
 
   app.post('/api/settings/sync/conflicts/:id/resolve', async (req, reply) => {
@@ -305,7 +409,8 @@ export function registerSyncRoutes(app: FastifyInstance): void {
       if (!reply.raw.writableEnded) controller.abort();
     });
     try {
-      const parsed = quarantineActionBody.parse(req.body ?? {});
+      const { expectedBindingId, ...parsed } = quarantineActionBody.parse(req.body ?? {});
+      if (!stillBound(expectedBindingId, reply)) return;
       const result = await executeSyncQuarantineAction(id, parsed, controller.signal);
       return reply.code(result.statusCode).send(result);
     } catch (err) {

@@ -264,6 +264,23 @@ test('I2-15 隔离生命周期与去重：同实体再编辑更新/改合法态�
       0,
       '目标服务器 B2 不得收到任何来自旧目标的动作写入',
     );
+
+    // 返回原地址后，已清除令牌也能离线保全原文，仍不可执行远端写入。
+    const restored = dbMod.runWithTenant(tenantA, () =>
+      syncMod.updateSyncRemoteConfig({ serverUrl: srv1.baseUrl, clearToken: true, resetCursors: true }),
+    );
+    assert.equal(restored.hasToken, false);
+    assert.equal(restored.enabled, false);
+    assert.ok(restored.quarantinedItems.some((item) => item.id === oldSrv1QuarantineId));
+    const offline = await dbMod.runWithTenant(tenantA, () =>
+      syncMod.executeSyncQuarantineAction(oldSrv1QuarantineId, { action: 'preserve_copy' }),
+    );
+    assert.ok(offline.preservedCopyId);
+    assert.equal(offline.status.quarantinedCount, 1);
+    const retry = await dbMod.runWithTenant(tenantA, () =>
+      syncMod.executeSyncQuarantineAction(oldSrv1QuarantineId, { action: 'revalidate_retry' }),
+    );
+    assert.equal(retry.code, 'sync_not_configured');
   } finally {
     await closeServer(srv1.server);
     await closeServer(srv2.server);

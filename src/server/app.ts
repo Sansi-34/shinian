@@ -464,8 +464,7 @@ fastify.addHook('onRequest', async (request, reply) => {
   ) {
     return reply.code(403).send({ error: 'origin rejected' });
   }
-  const directLocal = allowLocalWebAccess(config.host ?? '127.0.0.1', request.raw.socket.remoteAddress, request.headers);
-  request.session.accountId = directLocal
+  request.session.accountId = allowLocalWebAccess(config.host ?? '127.0.0.1', request.raw.socket.remoteAddress, request.headers)
     ? ensureDesktopLocalAccount().id
     : resolveSession(request.cookies?.[SESSION_COOKIE]);
   if (request.session.accountId) enterTenant(defaultTenant);
@@ -1503,7 +1502,7 @@ fastify.get('/api/export', { preHandler: requireAuth }, async (req, reply) => {
 
     const payload = {
       schemaVersion: 8,
-      appVersion: '0.1.5',
+      appVersion: '0.1.6',
       exportedAt: new Date().toISOString(),
       data,
     };
@@ -1585,7 +1584,8 @@ runWithTenant(defaultTenant, () => {
   registerMcpServerRoutes(fastify);
 
   // SYNC-ENGINE-001：多端双向增量同步协议与云端同步设置路由
-  registerSyncRoutes(fastify);
+  registerSyncRoutes(fastify, (req) => config.runtimeMode === 'web' && Boolean(req.cookies?.[SESSION_COOKIE])
+    && !allowLocalWebAccess(config.host ?? '127.0.0.1', req.raw.socket.remoteAddress, req.headers));
 });
 
 // ---------- 单页宣传站（站内同源直达，供左侧「拾」图标跳转） ----------

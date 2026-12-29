@@ -31,6 +31,7 @@ import {
   isRealPushContentConflict,
   isSameSyncRow,
 } from '../core/syncEchoPolicy';
+import { assertPullPage } from '../core/syncReceipts';
 import type { SyncPushItemOutcome } from '../core/syncQuarantinePolicy';
 import {
   clearBaselinesForServer,
@@ -42,7 +43,6 @@ import {
 } from '../db/syncBaselines';
 import { applyPullPageInGuard } from '../db/syncPullApply';
 import {
-  clearQuarantineForServer,
   countOpenQuarantineItems,
   listQuarantineRecords,
   markQuarantineResolvedByKeyInTx,
@@ -59,9 +59,15 @@ import {
   type SyncQuarantineActionResponse,
 } from '../db/syncQuarantineRecovery';
 import os from 'node:os';
-import { defaultTenant, runWithTenant, sqlite } from '../db/db';
+import { currentTenant, defaultTenant, runWithTenant, sqlite } from '../db/db';
 import { InvalidAttemptTransitionError, upsertSyncedAttempt } from '../db/attemptWrites';
-import { createGuardedFetch, decryptSecret, encryptSecret } from './aiSettings';
+import { createGuardedFetch, decryptSecret, encryptSecret, redactSecrets } from './aiSettings';
+import {
+  currentSyncBindingId, existingWorkspaceId, getSyncWorkspaceId, pinnedWorkspace, pinWorkspace, rotateSyncBindingId,
+} from '../db/syncWorkspace';
+import {
+  SyncAccessError, bindSyncFetch, checkedToken, requestSyncStatus, resolveCredentials, resolveTarget, type ConnectionDraft,
+} from '../core/syncConnection';
 import { invalidateAskSourcesForDeletedAttempts, invalidateAskSourcesForDeletedCapture } from './askData';
 import { invalidateGenerationContextsForDeletedAttempts } from './aiExperience';
 import {
@@ -83,8 +89,6 @@ import { cleanupTopicsForDeletedCapture } from './topicService';
  */
 export { SYNC_ENTITY_TYPES, UPSERT_ORDER, isSyncEntityType, type SyncEntityType } from './sync/protocol/entityTypes';
 import { SYNC_ENTITY_TYPES, UPSERT_ORDER, type SyncEntityType } from './sync/protocol/entityTypes';
-
-const SYNC_TOKEN_AAD = 'shinian:sync-remote-token:v1';
 
 interface TableSpec {
   table: string;
@@ -235,9 +239,11 @@ export interface SyncConflictRecord {
 }
 
 export interface SyncRemoteConfigView {
+  bindingId: string;
   enabled: boolean;
   serverUrl: string | null;
   hasToken: boolean;
+  workspaceId: string | null;
   allowLocal: boolean;
   deviceId: string;
   deviceName: string;
@@ -273,18 +279,19 @@ export interface SyncRunSummary {
  * ========================================================================== */
 
 type SyncEventListener = (latestSeq: number) => void;
-const syncEventListeners = new Set<SyncEventListener>();
+const syncEventListeners = new WeakMap<object, Set<SyncEventListener>>();
 
 export function subscribeSyncEvents(listener: SyncEventListener): () => void {
-  syncEventListeners.add(listener);
-  return () => {
-    syncEventListeners.delete(listener);
-  };
+  const tenant = currentTenant();
+  const listeners = syncEventListeners.get(tenant) ?? new Set<SyncEventListener>();
+  listeners.add(listener);
+  syncEventListeners.set(tenant, listeners);
+  return () => listeners.delete(listener);
 }
 
 export function notifySyncChange(latestSeq?: number): void {
   const seq = latestSeq ?? getLocalLatestSeq();
-  for (const listener of syncEventListeners) {
+  for (const listener of syncEventListeners.get(currentTenant()) ?? []) {
     try {
       listener(seq);
     } catch {
@@ -584,6 +591,7 @@ export function getSyncServerStatus() {
   }
   return {
     protocolVersion: 'shinian-sync-v1',
+    workspaceId: getSyncWorkspaceId(),
     latestSeq: getLocalLatestSeq(),
     entityTypes: [...SYNC_ENTITY_TYPES],
     counts,
@@ -764,6 +772,9 @@ export function applyClientPush(
       }
 
       if (!change.data || typeof change.data !== 'object') {
+        rejected.push(toSyncRowRejection(change.entityType, change.entityId, {
+          code: 'sync_row_not_object', message: '同步记录缺少正文对象。',
+        }));
         skipped += 1;
         itemResults.push({ entityType: change.entityType, entityId: change.entityId, status: 'rejected', code: 'sync_row_not_object' });
         continue;
@@ -953,15 +964,6 @@ function ensureRemoteStateRow(): RemoteStateRow {
   return sqlite.prepare('SELECT * FROM sync_remote_state WHERE id = ?').get('default') as RemoteStateRow;
 }
 
-function decryptRemoteToken(cipher: string | null): string | null {
-  if (!cipher) return null;
-  try {
-    return decryptSecret(cipher, SYNC_TOKEN_AAD);
-  } catch {
-    return null;
-  }
-}
-
 export function listSyncConflicts(includeResolved = false): SyncConflictRecord[] {
   const rows = sqlite
     .prepare(
@@ -1013,6 +1015,10 @@ function readQuarantineEntityTitle(entityType: SyncEntityType, entityId: string,
   return typeof candidate === 'string' && candidate.trim() ? candidate.trim().split(/\r?\n/)[0]!.slice(0, 60) : entityId;
 }
 
+function autoSyncActive(row: RemoteStateRow, workspaceId: string | null) {
+  return row.enabled === 1 && !!row.token_cipher && !!row.server_url && !!workspaceId;
+}
+
 export function getSyncRemoteConfigView(): SyncRemoteConfigView {
   const row = ensureRemoteStateRow();
   const localLatestSeq = getLocalLatestSeq();
@@ -1024,10 +1030,13 @@ export function getSyncRemoteConfigView(): SyncRemoteConfigView {
     toQuarantinePublicItem(item, readQuarantineEntityTitle(item.entityType, item.entityId, item.remoteSnapshot)),
   );
 
+  const workspaceId = pinnedWorkspace(row.server_url);
   return {
-    enabled: row.enabled === 1,
+    bindingId: currentSyncBindingId(),
+    enabled: autoSyncActive(row, workspaceId),
     serverUrl: row.server_url,
     hasToken: Boolean(row.token_cipher),
+    workspaceId,
     allowLocal: row.allow_local === 1,
     deviceId: row.device_id,
     deviceName: row.device_name,
@@ -1047,47 +1056,84 @@ export function getSyncRemoteConfigView(): SyncRemoteConfigView {
   };
 }
 
-function normalizeServerOrigin(raw: string): string {
-  const parsed = new URL(raw.trim());
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('云端同步服务器地址仅支持 http:// 或 https://。');
-  }
-  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+const SYNC_TOKEN_AAD = 'shinian:sync-remote-token:v1';
+
+function syncFetch(allowLocal: boolean, workspaceId: string | null) {
+  return bindSyncFetch(createGuardedFetch({ allowLocal, capability: 'remote-sync' }), workspaceId);
 }
 
-export function updateSyncRemoteConfig(patch: {
+function credentials(row: RemoteStateRow, draft: ConnectionDraft = {}) {
+  const resolved = resolveCredentials(row, draft, (cipher) => decryptSecret(cipher, SYNC_TOKEN_AAD));
+  return { ...resolved, workspaceId: pinnedWorkspace(resolved.serverUrl) };
+}
+
+async function probeConnection(saved: RemoteStateRow, draft: ConnectionDraft, signal?: AbortSignal) {
+  const started = Date.now();
+  let secret = '';
+  try {
+    const { serverUrl, token, allowLocal, workspaceId } = credentials(saved, draft);
+    secret = token;
+    const data = await requestSyncStatus(syncFetch(allowLocal, workspaceId), serverUrl, token, workspaceId, signal);
+    if (data.workspaceId && data.workspaceId === existingWorkspaceId()) {
+      throw new Error('当前地址指向本工作空间。浏览器直接共享记录，请在独立桌面工作空间中设置同步。');
+    }
+    return { ok: true as const, serverUrl, ...data, elapsedMs: Date.now() - started };
+  } catch (err) {
+    return { ok: false as const, elapsedMs: Date.now() - started, error: redactSecrets(err, [secret]) };
+  }
+}
+
+type RemoteConfigPatch = ConnectionDraft & {
   enabled?: boolean;
-  serverUrl?: string | null;
-  token?: string | null;
   clearToken?: boolean;
-  allowLocal?: boolean;
   deviceName?: string;
   autoSyncIntervalSec?: number;
   resetCursors?: boolean;
-}): SyncRemoteConfigView {
-  const cur = ensureRemoteStateRow();
-  let nextServerUrl = cur.server_url;
-  let serverChanged = false;
-  if (patch.serverUrl !== undefined) {
-    const cleaned = (patch.serverUrl ?? '').trim();
-    const normalized = cleaned ? normalizeServerOrigin(cleaned) : null;
-    if (normalized !== cur.server_url) serverChanged = true;
-    nextServerUrl = normalized;
-  }
+  confirmWorkspaceId?: string;
+};
 
-  let nextTokenCipher = cur.token_cipher;
-  if (patch.clearToken) {
-    nextTokenCipher = null;
-  } else if (typeof patch.token === 'string' && patch.token.trim()) {
-    const trimmed = patch.token.trim();
-    if (!trimmed.startsWith('shn_') || trimmed.length < 24) {
-      throw new Error('同步令牌格式应为拾念签发的 shn_... Agent Token。');
+/** HTTP 保存先验证候选凭据。等待远端时配置可能已被其他窗口修改。 */
+export async function saveSyncRemoteConfig(patch: RemoteConfigPatch, signal?: AbortSignal) {
+  return withSyncBinding(async (binding) => {
+    const cur = ensureRemoteStateRow();
+    const { changed } = resolveTarget(cur, patch);
+    const supplied = Boolean(patch.token?.trim());
+    if (patch.clearToken && supplied) throw new Error('清除和填写令牌不能同时进行。');
+    if (changed && cur.token_cipher && !patch.clearToken && !supplied) {
+      throw new Error('切换服务器需要新设备令牌，原连接已保留。');
     }
-    nextTokenCipher = encryptSecret(trimmed, SYNC_TOKEN_AAD);
-  }
+    if (patch.enabled && (patch.clearToken || changed || supplied || patch.resetCursors || !pinnedWorkspace(cur.server_url))) {
+      throw new Error('请先保存连接并确认同步范围，再单独开启自动同步。');
+    }
+    const verify = supplied || (patch.enabled && cur.enabled !== 1) || patch.confirmWorkspaceId !== undefined;
+    if (!verify) return updateSyncRemoteConfig(patch);
+    const stop = signal ? AbortSignal.any([binding, signal]) : binding;
+    const result = await probeConnection(cur, patch, stop);
+    stop.throwIfAborted();
+    if (!result.ok) throw new Error(result.error);
+    if (!result.workspaceId || result.canPush === undefined) {
+      throw new Error('云端暂不支持工作空间校验，请先升级云端到 0.1.6 或更新版本。');
+    }
+    if (!result.canPush) throw new Error('此设备只有读取权限，双向同步需要写入权限。');
+    if (((changed && cur.server_url !== null) || patch.confirmWorkspaceId !== undefined)
+        && result.workspaceId !== patch.confirmWorkspaceId) {
+      throw new Error('请先测试连接，核对并确认新的云端工作空间。');
+    }
+    return updateSyncRemoteConfig(patch, result.workspaceId);
+  });
+}
 
-  const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : cur.enabled;
-  const nextAllowLocal = patch.allowLocal !== undefined ? (patch.allowLocal ? 1 : 0) : cur.allow_local;
+export function updateSyncRemoteConfig(patch: RemoteConfigPatch, verifiedId?: string): SyncRemoteConfigView {
+  const cur = ensureRemoteStateRow();
+  const { serverUrl: nextServerUrl, changed: serverChanged, allowLocal } = resolveTarget(cur, patch);
+  const newToken = patch.token?.trim();
+  const nextTokenCipher = patch.clearToken ? null
+    : newToken ? encryptSecret(checkedToken(newToken), SYNC_TOKEN_AAD) : serverChanged ? null : cur.token_cipher;
+  const wasBound = Boolean(pinnedWorkspace(cur.server_url));
+  const pause = serverChanged || !!newToken || patch.resetCursors || !nextServerUrl || !nextTokenCipher
+    || (!wasBound && !patch.enabled);
+  const nextEnabled = pause ? 0 : Number(patch.enabled ?? Boolean(cur.enabled));
+  const nextAllowLocal = Number(allowLocal);
   const nextDeviceName =
     typeof patch.deviceName === 'string' && patch.deviceName.trim()
       ? patch.deviceName.trim().slice(0, 60)
@@ -1101,12 +1147,13 @@ export function updateSyncRemoteConfig(patch: {
   const nextPulled = shouldReset ? 0 : cur.last_pulled_seq;
   const nextPushed = shouldReset ? 0 : cur.last_pushed_seq;
   sqlite.transaction(() => {
+    if (verifiedId && nextServerUrl) pinWorkspace(nextServerUrl, verifiedId);
+    rotateSyncBindingId();
     if (shouldReset) {
-      for (const url of new Set([cur.server_url, nextServerUrl])) {
-        if (!url) continue;
-        clearBaselinesForServer(url);
-        clearQuarantineForServer(url);
-      }
+      if (nextServerUrl) clearBaselinesForServer(nextServerUrl);
+      // 隔离记录按目标地址保留，切换后不展示旧目标的内容，也不删除待处理原文。
+      sqlite.prepare(`UPDATE sync_remote_state SET last_sync_at = NULL, last_sync_message = NULL,
+        last_sync_status = 'idle', last_pull_count = 0, last_push_count = 0 WHERE id = 'default'`).run();
     }
     sqlite.prepare(
       `UPDATE sync_remote_state
@@ -1119,76 +1166,17 @@ export function updateSyncRemoteConfig(patch: {
       nextPulled, nextPushed, Date.now(),
     );
   })();
-  if (shouldReset || nextTokenCipher !== cur.token_cipher || nextAllowLocal !== cur.allow_local || nextEnabled !== cur.enabled) {
-    invalidateSyncBinding();
-  }
-
+  invalidateSyncBinding();
   return getSyncRemoteConfigView();
 }
 
-function getReadyRemoteCredentials(): { serverUrl: string; token: string; allowLocal: boolean; row: RemoteStateRow } {
+function getReadyRemoteCredentials() {
   const row = ensureRemoteStateRow();
-  if (!row.server_url) {
-    throw new Error('尚未配置云端同步服务器地址，请先填写服务器 URL。');
-  }
-  const token = decryptRemoteToken(row.token_cipher);
-  if (!token) {
-    throw new Error('尚未配置或无法解密云端同步令牌（shn_...），请重新填入保存。');
-  }
-  return { serverUrl: row.server_url, token, allowLocal: row.allow_local === 1, row };
+  return { ...credentials(row), row };
 }
 
-export async function testSyncRemoteConnection(signal?: AbortSignal): Promise<{
-  ok: boolean;
-  serverUrl?: string;
-  protocolVersion?: string;
-  latestSeq?: number;
-  counts?: Record<string, number>;
-  elapsedMs: number;
-  error?: string;
-}> {
-  const startedAt = Date.now();
-  try {
-    const { serverUrl, token, allowLocal } = getReadyRemoteCredentials();
-    const guarded = createGuardedFetch({ allowLocal, capability: 'research' });
-    const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000);
-    const res = await guarded(`${serverUrl}/api/agent/v1/sync/status`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
-      signal: sig,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      return {
-        ok: false,
-        serverUrl,
-        elapsedMs: Date.now() - startedAt,
-        error: `远端返回 HTTP ${res.status}：${text.slice(0, 180)}`,
-      };
-    }
-    const data = (await res.json()) as {
-      protocolVersion?: string;
-      latestSeq?: number;
-      counts?: Record<string, number>;
-    };
-    return {
-      ok: true,
-      serverUrl,
-      protocolVersion: data.protocolVersion ?? 'shinian-sync-v1',
-      latestSeq: data.latestSeq ?? 0,
-      counts: data.counts ?? {},
-      elapsedMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      elapsedMs: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+export function testSyncRemoteConnection(signal?: AbortSignal, draft: ConnectionDraft = {}) {
+  return probeConnection(ensureRemoteStateRow(), draft, signal);
 }
 
 const syncInFlight = new WeakMap<AbortSignal, Promise<SyncRunSummary>>();
@@ -1211,11 +1199,8 @@ export async function runSyncNow(signal?: AbortSignal): Promise<SyncRunSummary> 
 
 async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): Promise<SyncRunSummary> {
   const startedAt = Date.now();
-  const { serverUrl, token, allowLocal, row } = getReadyRemoteCredentials();
-  // B5：远端同步使用**独立能力**（remote-sync），不再借用联网研究的授权。
-  // 旧实现把同步挂在 research 上，于是「关掉联网研究」会连带把多端同步掐死，
-  // 而「打开研究」又会静默授予同步出网——两个语义完全不同的授权被绑在了一起。
-  const guarded = createGuardedFetch({ allowLocal, capability: 'remote-sync' });
+  const { serverUrl, token, allowLocal, workspaceId, row } = getReadyRemoteCredentials();
+  const guarded = syncFetch(allowLocal, workspaceId);
   const stop = signal ? AbortSignal.any([binding, signal]) : binding;
   const makeSig = () => AbortSignal.any([stop, AbortSignal.timeout(25_000)]);
 
@@ -1247,8 +1232,9 @@ async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): P
         hasMore: boolean;
       };
 
-      binding.throwIfAborted();
-      const nextCursor = Math.max(cursor, batch.nextCursor);
+      stop.throwIfAborted();
+      assertPullPage(batch, cursor, SYNC_ENTITY_TYPES);
+      const nextCursor = batch.nextCursor;
       if (batch.changes.length > 0) {
         const pageOutcome = runAtomicSyncTransaction(
           () =>
@@ -1308,11 +1294,9 @@ async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): P
         totalQuarantined += pageOutcome.quarantined;
         for (const [k, seq] of pageOutcome.resolvedSeqEntries) pulledResolvedSeq.set(k, seq);
         cursor = nextCursor;
-      } else if (nextCursor > cursor) {
-        cursor = nextCursor;
-        persistPulledCursor(cursor);
       }
       if (!batch.hasMore) break;
+      if (page === 49) throw new Error('本轮已保存 50 页增量，尚未拉取完毕。下次同步将从断点继续，暂缓上传。');
     }
 
     // ---- 阶段二：按初始水位分页收集本地待推送变更并逐批 Push（严格 LIMIT 500，绝不跨 HTTP 持事务） ----
@@ -1323,6 +1307,7 @@ async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): P
       deviceId: row.device_id,
       deviceName: row.device_name,
       cursor,
+      requireItemResults: workspaceId !== null,
       initialLastPushedSeq: lastPushedSeq,
       pushTargetSeq: getLocalLatestSeq(),
       initialTotalPulled: totalPulled,
@@ -1333,7 +1318,11 @@ async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): P
       updatedColOf: (t) => TABLE_SPECS[t].updatedCol,
       getRevision: getRowRevision,
       readRow: readEntityRow,
-      upsertRow: upsertEntityRaw,
+      upsertRow: (t, data, id) => {
+        const checked = assertSyncRow(t, data);
+        if (!checked.ok) throw new Error('云端冲突记录不完整，已保留本机原文。');
+        return upsertEntityRaw(t, data, id);
+      },
       deleteRow: (t, id) => deleteEntityRaw(t, id, false),
       recordConflictOnly,
       refreshFts: () => {
@@ -1394,15 +1383,16 @@ async function runSyncNowInternal(binding: AbortSignal, signal?: AbortSignal): P
       message: finalMessage,
     };
   } catch (err) {
-    const msg = binding.aborted ? binding.reason.message : err instanceof Error ? err.message : String(err);
+    const msg = binding.aborted ? binding.reason.message : redactSecrets(err, [token]);
     try {
       if (!binding.aborted) sqlite
         .prepare(
           `UPDATE sync_remote_state
-              SET last_sync_at = ?, last_sync_status = 'error', last_sync_message = ?, updated_at = ?
+              SET last_sync_at = ?, last_sync_status = 'error', last_sync_message = ?, updated_at = ?,
+                  enabled = CASE WHEN ? THEN 0 ELSE enabled END
             WHERE id = 'default'`,
         )
-        .run(Date.now(), msg.slice(0, 300), Date.now());
+        .run(Date.now(), msg.slice(0, 300), Date.now(), Number(err instanceof SyncAccessError));
     } catch {
       /* 游标状态表不可写时仍保留原始错误并如实返回 ok:false */
     }
@@ -1429,6 +1419,7 @@ export async function executeSyncQuarantineAction(
     input,
     {
       binding,
+      getServerUrl: () => ensureRemoteStateRow().server_url,
       getReadyCredentials: () => {
         const creds = getReadyRemoteCredentials();
         return {
@@ -1439,7 +1430,7 @@ export async function executeSyncQuarantineAction(
           deviceName: creds.row.device_name,
         };
       },
-      createGuardedFetch: (allowLocal) => createGuardedFetch({ allowLocal, capability: 'remote-sync' }),
+      createGuardedFetch: (allowLocal) => syncFetch(allowLocal, pinnedWorkspace(ensureRemoteStateRow().server_url)),
       columnsOf: (t) => TABLE_SPECS[t].columns,
       getRevision: getRowRevision,
       readRow: readEntityRow,
@@ -1465,7 +1456,8 @@ export function startSyncScheduler(): void {
     try {
       runWithTenant(defaultTenant, () => {
         const row = ensureRemoteStateRow();
-        if (row.enabled !== 1 || !row.server_url || !row.token_cipher) return;
+        // 升级前的连接尚未核对工作空间，需先由主人测试并保存，再恢复自动同步。
+        if (row.enabled !== 1 || !autoSyncActive(row, pinnedWorkspace(row.server_url))) return;
         const intervalMs = Math.max(10, row.auto_sync_interval_sec) * 1000;
         if (Date.now() - lastAutoTickAt < intervalMs) return;
         lastAutoTickAt = Date.now();
