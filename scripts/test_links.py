@@ -2,8 +2,8 @@
 
 运行前：
   $env:PORT="3400"
-  $env:DATABASE_URL="D:\\联动日程表\\db\\test-links.sqlite"
-  $env:SHINIAN_MASTER_KEY_FILE="D:\\联动日程表\\db\\test-links-master.key"
+  $env:DATABASE_URL="$PWD/db/test-links.sqlite"
+  $env:SHINIAN_MASTER_KEY_FILE="$PWD/db/test-links-master.key"
   npm run serve
 运行：
   $env:SHINIAN_BASE="http://127.0.0.1:3400"; python scripts/test_links.py

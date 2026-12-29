@@ -10,6 +10,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -337,6 +338,150 @@ test('T10-7 构建产物错配：ESM 自检失败 / 源码候选不一致拒绝�
     verifyCoreBuild({ outDir: stale.outDir, repoRoot: null, requireFreshSource: true }).code,
     'core_manifest_invalid',
   );
+});
+
+test('T10-9 状态机共享转换表变化必须使 Core 指纹失效', () => {
+  const repoRoot = makeTempRoot('拾念 003d 状态契约');
+  const policy = path.join(repoRoot, 'src', 'contracts', 'attemptTransitions.json');
+  writeTextFile(policy, '{"done":["todo"]}');
+  const first = computeSourceFingerprint(repoRoot);
+  writeTextFile(policy, '{"done":[]}');
+  assert.notEqual(computeSourceFingerprint(repoRoot).fingerprint, first.fingerprint);
+});
+
+test('T10-10 Core 编译期内联数据契约，缺件、非法 JSON 或越界路径必须拒绝', async () => {
+  const root = makeTempRoot('拾念 003d 状态编译');
+  const out = path.join(root, 'dist');
+  const module = path.join(out, 'core', 'attemptState.js');
+  const contract = path.join(out, 'contracts', 'attemptTransitions.json');
+  const source = "import policy from '../contracts/attemptTransitions.json' with { type: 'json' };\nexport default policy;\n";
+  writeTextFile(module, source);
+  writeTextFile(path.join(out, 'package.json'), '{"type":"module"}');
+  const fix = (...args: string[]) => spawnSync(process.execPath, [
+    path.resolve('desktop/tools/fixEsmSpecifiers.mjs'), '--dir', out, ...args,
+  ], { encoding: 'utf8', windowsHide: true });
+  assert.equal(fix().status, 1, '缺件不得被静默忽略');
+  writeTextFile(contract, '{broken');
+  assert.equal(fix().status, 1, '损坏数据不得进入产物');
+  writeTextFile(path.join(root, 'outside.json'), '{}');
+  writeTextFile(module, source.replace('../contracts/attemptTransitions.json', '../../outside.json'));
+  assert.equal(fix().status, 1, '禁止内联构建目录外的文件');
+  const fixture = { done: ['todo'], interrupted: ['todo', 'in_progress'] };
+  writeTextFile(module, source);
+  writeTextFile(contract, JSON.stringify(fixture));
+  assert.equal(fix('--dry-run').status, 0);
+  assert.equal(fs.readFileSync(module, 'utf8'), source);
+  const result = fix();
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(fs.readFileSync(module, 'utf8'), /from .*\.json/);
+  assert.deepEqual((await import(pathToFileURL(module).href)).default, fixture);
+});
+
+test('T10-11 正式前端构建不因本地开发配置或 CI 的 NODE_ENV=test 混入开发路由', () => {
+  const { scripts } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  const scenarios = [
+    ['build', undefined, 'production'],
+    ['build', 'test', 'production'],
+    ['build:site', 'development', 'standalone'],
+  ] as const;
+  const actual = scenarios.map(([script, inherited, mode]) => {
+    const root = makeTempRoot('拾念 003d 构建模式');
+    writeTextFile(path.join(root, '.env.local'), 'NODE_ENV=development\n');
+    writeTextFile(path.join(root, 'index.html'), `<script type="module">
+      window.probe = [import.meta.env.MODE, import.meta.env.DEV ? "development-only" : "release-only"];
+    </script>`);
+    const env = { ...process.env };
+    delete env.VITE_USER_NODE_ENV;
+    if (inherited) env.NODE_ENV = inherited;
+    else delete env.NODE_ENV;
+    // 在真实 Vite CLI 上执行 package.json 的构建入口，所有文件与环境注入均留在临时夹具内。
+    const [command, ...args] = scripts[script].split(' ');
+    if (command === 'vite') args.unshift(path.resolve('node_modules/vite/bin/vite.js'));
+    else assert.equal(command, 'node');
+    const result = spawnSync(process.execPath, [...args, root, '--outDir', 'probe-dist'], {
+      env, windowsHide: true, encoding: 'utf8', timeout: 30_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const assets = path.join(root, 'probe-dist', 'assets');
+    const js = fs.readdirSync(assets).filter((name) => name.endsWith('.js'))
+      .map((name) => fs.readFileSync(path.join(assets, name), 'utf8')).join('\n');
+    assert.ok(js.includes(mode), '构建必须保留目标 mode');
+    return { script, inherited, release: js.includes('release-only'), development: js.includes('development-only') };
+  });
+  assert.deepEqual(actual, scenarios.map(([script, inherited]) => ({ script, inherited, release: true, development: false })));
+});
+
+test('T10-12 verifyCoreBuild CLI 与运行时口径一致：拦截非入口篡改、多余文件、缺件与非规范入口', () => {
+  const cli = path.resolve('desktop/tools/verifyCoreBuild.mjs');
+  const runCli = (outDir: string) => {
+    const res = spawnSync(process.execPath, [cli, '--out', outDir, '--packaged'], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    const payload = JSON.parse((res.status === 0 ? res.stdout : res.stderr) || '{}') as { ok?: boolean; code?: string };
+    return { status: res.status, payload };
+  };
+
+  // 正向
+  const okFixture = makeBuildFixture('CLI正向');
+  const okRes = runCli(okFixture.outDir);
+  assert.equal(okRes.status, 0);
+  assert.equal(okRes.payload.ok, true);
+
+  // 反向 1：非入口文件被篡改
+  const tampered = makeBuildFixture('CLI非入口篡改');
+  fs.writeFileSync(path.join(tampered.outDir, 'core', 'helper.js'), 'export const helper = 999;\n', 'utf8');
+  const tamperedRes = runCli(tampered.outDir);
+  assert.equal(tamperedRes.status, 1, 'CLI 必须拦截非入口产物被篡改');
+  assert.equal(tamperedRes.payload.code, 'core_build_files_mismatch');
+
+  // 反向 2：清单外多余文件
+  const extra = makeBuildFixture('CLI多余文件');
+  fs.writeFileSync(path.join(extra.outDir, 'core', 'rogue.js'), 'export const rogue = 1;\n', 'utf8');
+  const extraRes = runCli(extra.outDir);
+  assert.equal(extraRes.status, 1, 'CLI 必须拦截清单外多余文件');
+  assert.equal(extraRes.payload.code, 'core_build_files_extra');
+
+  // 反向 3：清单登记文件缺失
+  const missing = makeBuildFixture('CLI缺件');
+  fs.unlinkSync(path.join(missing.outDir, 'server', 'index.js'));
+  const missingRes = runCli(missing.outDir);
+  assert.equal(missingRes.status, 1, 'CLI 必须拦截非入口产物缺失');
+  assert.equal(missingRes.payload.code, 'core_build_files_missing');
+
+  // 反向 4：非规范入口路径
+  const hijacked = makeBuildFixture('CLI入口劫持');
+  const manifest = readManifest(hijacked.manifestPath);
+  manifest.entryRelativePath = 'core/helper.js';
+  writeManifest(hijacked.manifestPath, manifest);
+  const hijackedRes = runCli(hijacked.outDir);
+  assert.equal(hijackedRes.status, 1, 'CLI 必须拦截非规范入口路径');
+  assert.equal(hijackedRes.payload.code, 'core_build_path_unsafe');
+});
+
+test('T10-13 无 .env.standalone 的隔离目录运行 build:site 仍注入 standalone 标记，且免疫 VITE_USER_NODE_ENV', () => {
+  const root = makeTempRoot('拾念 003d 独立站点模式');
+  writeTextFile(path.join(root, 'index.html'), `<script type="module">
+    window.probe = [
+      import.meta.env.MODE,
+      import.meta.env.VITE_SHINIAN_STANDALONE === "1" ? "standalone-on" : "standalone-off",
+      import.meta.env.DEV ? "development-only" : "release-only",
+    ];
+  </script>`);
+  const env = { ...process.env, NODE_ENV: 'development', VITE_USER_NODE_ENV: 'development' };
+  delete env.VITE_SHINIAN_STANDALONE;
+  const result = spawnSync(
+    process.execPath,
+    [path.resolve('scripts/buildClient.mjs'), '--mode', 'standalone', root, '--outDir', 'site-dist'],
+    { env, windowsHide: true, encoding: 'utf8', timeout: 30_000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const assets = path.join(root, 'site-dist', 'assets');
+  const js = fs.readdirSync(assets).filter((name) => name.endsWith('.js'))
+    .map((name) => fs.readFileSync(path.join(assets, name), 'utf8')).join('\n');
+  assert.equal(js.includes('standalone-on'), true, '缺少 .env.standalone 时 build:site 仍必须产出 standalone 传输模式');
+  assert.equal(js.includes('standalone-off'), false);
+  assert.equal(js.includes('release-only'), true);
+  assert.equal(js.includes('development-only'), false);
 });
 
 test('T10-8 源码指纹：受控扩展名/排序稳定，中文空格路径下可计算（正向）', () => {

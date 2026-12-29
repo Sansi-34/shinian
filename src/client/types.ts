@@ -11,7 +11,7 @@ export type Capture = {
   kind?: 'thought' | 'experience';
 };
 
-export type AttemptState = 'todo' | 'in_progress' | 'done' | 'cancelled';
+export type AttemptState = keyof typeof import('../contracts/attemptTransitions.json');
 export type AttemptOutcome = 'success' | 'failure' | 'partial' | 'undetermined';
 export type AttemptOrigin =
   | 'manual'
@@ -95,9 +95,13 @@ export type ReferenceTo = AttemptReference & {
   } | null;
 };
 
+export type FtsEntityType = 'capture' | 'attempt' | 'experience' | 'diary'
+  | 'topic' | 'resource' | 'memory' | 'conversation';
+
 export type SearchExperienceHit = ExperienceListItem & {
   matchReason: string;
   snippet: string;
+  score?: number;
 };
 
 export type SearchCaptureHit = {
@@ -106,17 +110,122 @@ export type SearchCaptureHit = {
   archived: boolean;
   snippet: string;
   matchField: string;
+  score?: number;
+  createdAt?: number;
+  updatedAt?: number;
 };
 
 export type SearchAttemptHit = {
   id: string;
-  captureId: string;
+  captureId: string | null;
   step: string;
   state: AttemptState;
   resultText: string | null;
   outcome: AttemptOutcome | null;
   snippet: string;
   matchField: string;
+  score?: number;
+  updatedAt?: number;
+};
+
+export type SearchDiaryHit = {
+  id: string;
+  dateKey: string;
+  title: string;
+  status: string;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchTopicHit = {
+  id: string;
+  title: string;
+  description: string | null;
+  exploringQuestion: string | null;
+  archived: boolean;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchResourceHit = {
+  id: string;
+  title: string;
+  resourceType: string;
+  description: string | null;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchMemoryHit = {
+  id: string;
+  kind: string;
+  title: string | null;
+  content: string;
+  status: string;
+  scope: string;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchConversationHit = {
+  id: string;
+  title: string;
+  status: string;
+  messageCount: number;
+  snippet: string;
+  matchField: string;
+  score: number;
+  updatedAt: number;
+};
+
+export type SearchUnifiedHit = {
+  docKey: string;
+  entityType: FtsEntityType;
+  id: string;
+  title: string;
+  snippet: string;
+  matchField: string;
+  href: string;
+  score: number;
+  updatedAt: number;
+  badge: string;
+};
+
+export type SearchResponse = {
+  query: string;
+  engine?: 'fts5' | 'like_fallback';
+  elapsedMs?: number;
+  terms?: string[];
+  totalHits?: number;
+  captures: SearchCaptureHit[];
+  attempts: SearchAttemptHit[];
+  experiences?: SearchExperienceHit[];
+  diaries?: SearchDiaryHit[];
+  topics?: SearchTopicHit[];
+  resources?: SearchResourceHit[];
+  memories?: SearchMemoryHit[];
+  conversations?: SearchConversationHit[];
+  unified?: SearchUnifiedHit[];
+};
+
+export type FtsIndexStats = {
+  maintenance?: {
+    status: 'ok' | 'pending' | 'failed'; throughSeq: number; latestSeq: number;
+    failedAt: number | null; errorCode: string | null; rebuildRequired: boolean;
+  } | null;
+  consistency?: { ok: boolean; expected: number; missing: number; mismatched: number };
+  ready: boolean;
+  totalDocs: number;
+  counts: Record<FtsEntityType, number>;
+  lastIndexedAt: number | null;
 };
 
 export type DeletePreview = {
@@ -547,7 +656,7 @@ export type ActivityResponse = {
 
 export const ACTIVITY_TYPE_LABEL: Record<ActivityEventType, string> = {
   capture: '念头',
-  attempt: '尝试',
+  attempt: '行动',
   result: '结果',
   reference: '引用',
   ai: 'AI',
@@ -842,7 +951,7 @@ export const REVIEW_BASIS_LABEL: Record<ReviewBasis, string> = {
 
 export const REVIEW_RECORD_TYPE_LABEL: Record<ReviewRecordType, string> = {
   capture: '念头',
-  attempt: '尝试',
+  attempt: '行动',
   reference: '引用',
 };
 
@@ -1169,9 +1278,10 @@ export const SCHEDULE_STATUS_LABEL: Record<ScheduleStatus, string> = {
 };
 
 export const STATE_LABEL: Record<AttemptState, string> = {
-  todo: '待尝试',
+  todo: '待办',
   in_progress: '进行中',
-  done: '已结束',
+  done: '已完成',
+  interrupted: '已中断',
   cancelled: '已放弃',
 };
 
@@ -1757,7 +1867,7 @@ export const ASK_STATUS_LABEL: Record<AskQueryStatus, string> = {
 };
 
 export const ASK_TYPE_LABEL: Record<AskCandidateType, string> = {
-  attempt: '尝试',
+  attempt: '行动',
   capture: '念头',
 };
 
@@ -1895,7 +2005,7 @@ export type GraphSearchResponse = {
 export const GRAPH_TYPE_LABEL: Record<GraphNodeType, string> = {
   capture: '念头',
   experience: '经验',
-  attempt: '实践',
+  attempt: '行动',
   resource: '资料',
   research: '研究',
   review: '回顾',
@@ -2766,6 +2876,16 @@ export type AgentWithheldContext = {
   reason: string;
 };
 
+/** 本轮实时联网检索或网页正文读取到的结构化公开来源（用于前端参考卡片与一键收藏） */
+export type CompanionWebSource = {
+  title: string;
+  url: string;
+  snippet: string;
+  engine: string;
+  kind: 'search_hit' | 'webpage';
+  publishedAt?: string | null;
+};
+
 /** 后端真实出站与来源披露契约（POST /api/ai/chat、POST /api/ai/respond 与 ContextEngine） */
 export type ContextDisclosure = {
   candidates: ContextDisclosureCandidate[];
@@ -2794,6 +2914,8 @@ export type ContextDisclosure = {
   budget?: ContextBudgetPlan;
   /** 本次纳入的工具结果摘要（contextEngine.ts:1032） */
   toolResults?: Array<{ toolId: string; title: string | null; chars: number }>;
+  /** 本次实时联网检索/网页读取到的结构化公开来源 */
+  webSources?: CompanionWebSource[];
 };
 
 export type OutboundSummary = {
@@ -3237,6 +3359,9 @@ export function workspacePlanErrorText(code?: string, fallback = '操作失败�
     case 'context_too_large':
       return '附带的上下文资料过长，请精简描述或减少引用条目。';
     case 'invalid_response':
+      if (fallback && fallback !== '生成规划草案失败，请重试。' && fallback !== 'AI 伙伴暂时未能完成响应，请稍后重试。') {
+        return fallback;
+      }
       return 'AI 返回的结构不完整，未写入任何正式记录，请重试或改为手动编辑。';
     case 'timeout':
       return 'AI 响应超时，请稍后重试。';
@@ -3644,6 +3769,8 @@ export type CompanionChatInput = {
   refs?: string[];
   useMemory?: boolean;
   useMcp?: boolean;
+  /** WEB-ACCESS-001：本轮显式启用实时联网搜索或网页正文读取（需 L3 联网策略开启）。 */
+  useWeb?: boolean;
   /** DESKTOP-003A：服务端按会话 id 取短期上下文（不再采信客户端拼的历史）。 */
   conversationId?: string;
   /** DESKTOP-003C：用户可主动指定或纠正伙伴模式。 */
@@ -3652,6 +3779,8 @@ export type CompanionChatInput = {
   resolveHistory?: boolean;
   /** 幂等键：重试防重，确保同一提问不会重复落库。 */
   operationId?: string;
+  /** 用户展示时区（例如 Asia/Shanghai），用于提供今日实时视野与时段规划。 */
+  timezone?: string;
 };
 
 export type CompanionSentItem = {
@@ -3710,6 +3839,8 @@ export type CompanionChatResponse = {
   /** 兼容旧版：直接返回的已发送来源对象列表 */
   sent?: CompanionSentItem[];
   steps?: CompanionToolStep[];
+  /** 本轮实时联网检索/网页读取到的结构化公开来源 */
+  webSources?: CompanionWebSource[];
   degraded: string;
   observability?: {
     promptVersion?: string;
@@ -3951,6 +4082,8 @@ export type RetryConversationTurnInput = {
   messageId?: string;
   useMemory?: boolean;
   useMcp?: boolean;
+  /** WEB-ACCESS-001：本轮显式启用实时联网搜索或网页正文读取（需 L3 联网策略开启）。 */
+  useWeb?: boolean;
   partnerMode?: PartnerMode;
   resolveHistory?: boolean;
   topicId?: string;
@@ -4213,3 +4346,331 @@ export type ImportLocalDiariesResponse = {
   dateKeys: string[];
 };
 
+// ===== DAILY-PLANNER-001：今日实况与需求拆解时段优先级规划 =====
+
+export type TimeBucket = 'morning' | 'afternoon' | 'evening' | 'later';
+export type PlanPriority = 'P0' | 'P1' | 'P2';
+
+export const TIME_BUCKET_LABEL: Record<TimeBucket, string> = {
+  morning: '上午必做',
+  afternoon: '下午推进',
+  evening: '晚上收尾',
+  later: '暂缓备选',
+};
+
+export type TodayScheduleItem = {
+  id: string;
+  attemptId: string;
+  title: string;
+  startTime: string;
+  endTime: string;
+  startsAt: number;
+  endsAt: number;
+  bucket: TimeBucket;
+  state: string;
+  note: string | null;
+};
+
+export type TodayTodoItem = {
+  id: string;
+  captureId: string | null;
+  step: string;
+  cleanTitle: string;
+  bucket: TimeBucket;
+  priority: PlanPriority;
+  state?: string;
+  completed?: boolean;
+  revision?: number;
+  scheduledStartTime: string | null;
+  scheduledEndTime: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type TodayDiarySummary = {
+  id: string;
+  dateKey: string;
+  title: string;
+  status: string;
+};
+
+export type TodayOverview = {
+  dateKey: string;
+  weekday: string;
+  localTime: string;
+  currentBucket: Exclude<TimeBucket, 'later'>;
+  timezone: string;
+  schedules: TodayScheduleItem[];
+  todos: TodayTodoItem[];
+  buckets: Record<TimeBucket, TodayTodoItem[]>;
+  recentDiaries: TodayDiarySummary[];
+  counts: {
+    schedules: number;
+    todos: number;
+    p0Todos: number;
+    completedToday?: number;
+  };
+};
+
+export type DailyPlanRequirement = {
+  id: string;
+  title: string;
+  detail: string;
+  priority: PlanPriority;
+};
+
+export type DailyPlanItem = {
+  id: string;
+  title: string;
+  bucket: TimeBucket;
+  priority: PlanPriority;
+  estimatedMinutes: number | null;
+  why: string;
+  suggestedStartTime: string | null;
+  suggestedEndTime: string | null;
+  scheduleByDefault: boolean;
+};
+
+export type DailyPlanProposal = {
+  dateKey: string;
+  weekday: string;
+  timezone: string;
+  summary: string;
+  requirements: DailyPlanRequirement[];
+  items: DailyPlanItem[];
+  modelId: string;
+  durationMs: number;
+};
+
+export type ProposeDailyPlanInput = {
+  conversationId?: string;
+  text?: string;
+  userPrompt?: string;
+  assistantReply?: string;
+  topicId?: string;
+  timezone?: string;
+  useMemory?: boolean;
+};
+
+export type CommitDailyPlanInput = {
+  operationId: string;
+  dateKey: string;
+  timezone?: string;
+  topicId?: string | null;
+  summary?: string;
+  requirements: Array<{
+    title: string;
+    detail?: string;
+    priority: PlanPriority;
+  }>;
+  items: Array<{
+    title: string;
+    bucket: TimeBucket;
+    priority: PlanPriority;
+    estimatedMinutes?: number | null;
+    why?: string | null;
+    addToSchedule?: boolean;
+    startTime?: string | null;
+    endTime?: string | null;
+  }>;
+};
+
+export type CommitDailyPlanResult = {
+  captureId: string;
+  attempts: Array<{
+    id: string;
+    step: string;
+    bucket: TimeBucket;
+    priority: PlanPriority;
+    scheduled: boolean;
+    scheduleId: string | null;
+    startTime: string | null;
+    endTime: string | null;
+  }>;
+  scheduledCount: number;
+  skippedSchedules: Array<{ title: string; reason: string }>;
+  replayed?: boolean;
+};
+
+/* ============================================================================
+ *  WEB-ACCESS-001 & AGENT-MCP-001：联网策略、Personal Agent Token 与审计类型
+ * ========================================================================== */
+
+export type NetworkSettingsView = {
+  webAccessEnabled: boolean;
+  effectiveAllowed: boolean;
+  offlineOnly: boolean;
+  runtimeMode: 'web' | 'desktop';
+  maxLevel: number;
+  customSearchUrl: string | null;
+  hasCustomSearchKey: boolean;
+  defaultEngine: 'custom' | 'builtin_public';
+  reason: string;
+};
+
+export type NetworkSearchTestResponse = {
+  ok: boolean;
+  engine?: string;
+  elapsedMs?: number;
+  items?: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    engine: string;
+  }>;
+  note?: string;
+  error?: string;
+};
+
+export type AgentScope = 'read' | 'write' | 'delete';
+
+export type AgentTokenItem = {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: AgentScope[];
+  enabled: boolean;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+};
+
+export type AgentTokensOverviewResponse = {
+  tokens: AgentTokenItem[];
+  endpoints: {
+    origin: string;
+    mcpHttpUrl: string;
+    restBaseUrl: string;
+    openApiUrl: string;
+  };
+  availableTools: Array<{
+    name: string;
+    scope: AgentScope;
+    description: string;
+  }>;
+};
+
+export type CreateAgentTokenResponse = {
+  token: AgentTokenItem;
+  secretToken: string;
+};
+
+export type AgentAuditLogItem = {
+  id: string;
+  tokenId: string | null;
+  tokenName: string | null;
+  transport: 'mcp_http' | 'rest_api';
+  action: string;
+  targetRef: string | null;
+  scopeRequired: AgentScope;
+  status: 'ok' | 'denied' | 'error';
+  summary: string | null;
+  createdAt: number;
+};
+
+/* ============================================================================
+ *  SYNC-ENGINE-001：多端联网双向增量同步类型
+ * ========================================================================== */
+
+export type SyncQuarantineAction = 'preserve_copy' | 'apply_via_two_step' | 'adopt_remote' | 'keep_local_preserve_remote' | 'revalidate_retry';
+export type SyncQuarantineItem = {
+  id: string; direction: 'push' | 'pull'; entityType: string; entityId: string; title: string;
+  reasonCode: string; reason: string; status: 'open' | 'resolved';
+  localRevision: number | null; localState: string | null; localHash: string | null;
+  remoteRevision: number | null; remoteState: string | null; remoteHash: string | null;
+  baseRevision: number | null; windowSeq: number; coveredSourceSeq: number;
+  preservedCopyId: string | null; attemptCount: number; lastAction: string | null; lastResult: string | null;
+  availableActions: SyncQuarantineAction[]; createdAt: number; updatedAt: number; resolvedAt: number | null;
+};
+export type SyncQuarantineActionResult = { ok: boolean; code: string; message: string; preservedCopyId?: string | null; status: SyncRemoteConfigView };
+export type SyncConflictRecord = {
+  id: string; entityType: string; entityId: string; conflictCopyId: string | null;
+  localRevision: number | null; remoteRevision: number | null; summary: string;
+  resolved: boolean; createdAt: number; resolvedAt: number | null;
+};
+export type SyncRemoteConfigView = {
+  enabled: boolean; serverUrl: string | null; hasToken: boolean; allowLocal: boolean;
+  deviceId: string; deviceName: string; lastPulledSeq: number; lastPushedSeq: number;
+  localLatestSeq: number; pendingPushCount: number; autoSyncIntervalSec: number;
+  lastSyncAt: number | null; lastSyncStatus: string; lastSyncMessage: string | null;
+  lastPullCount: number; lastPushCount: number;
+  unresolvedConflicts: SyncConflictRecord[];
+  quarantinedCount: number; quarantinedItems: SyncQuarantineItem[];
+};
+export type SyncTestResult = {
+  ok: boolean; serverUrl?: string; protocolVersion?: string; latestSeq?: number;
+  counts?: Record<string, number>; elapsedMs: number; error?: string;
+};
+
+/* ============================================================================
+ *  BRIEFING-001：每日早报与晚间自动汇总日记草稿类型
+ * ========================================================================== */
+
+export type MorningBriefCaptureItem = {
+  id: string;
+  kind: string;
+  excerpt: string;
+  createdAt: number;
+};
+
+export type MorningBriefReport = {
+  dateKey: string;
+  weekday: string;
+  localTime: string;
+  currentBucket: Exclude<TimeBucket, 'later'>;
+  timezone: string;
+  greeting: string;
+  recommendedTab: 'morning' | 'evening';
+  focusHeadline: string;
+  topPriorities: TodayTodoItem[];
+  schedules: TodayScheduleItem[];
+  buckets: TodayOverview['buckets'];
+  recentCaptures: MorningBriefCaptureItem[];
+  yesterdayOpenCount: number;
+  todayDiaryStatus: 'none' | 'draft_generated' | 'user_editing' | 'user_confirmed' | 'dismissed';
+  counts: {
+    schedules: number;
+    todos: number;
+    p0Todos: number;
+    recentCaptures: number;
+  };
+};
+
+export type EveningDiaryDraftResult = {
+  dateKey: string;
+  timezone: string;
+  generatedBy: 'ai_assisted' | 'local_deterministic';
+  aiModelLabel: string | null;
+  aiFallbackReason: string | null;
+  bodyMarkdown: string;
+  counts: {
+    captures: number;
+    completedAttempts: number;
+    activeAttempts: number;
+    experiences: number;
+    schedules: number;
+    resources: number;
+    totalMaterials: number;
+  };
+  sources: Array<{
+    sourceRef: string;
+    title: string;
+    excerptSnapshot: string;
+    href: string | null;
+    epistemicKind: 'fact' | 'user_feeling' | 'ai_inference' | 'ai_suggestion';
+  }>;
+  existingDiary: {
+    id: string;
+    status: string;
+    revision: number;
+    lockVersion: number;
+    bodyMarkdown: string;
+  } | null;
+};
+
+export type SyncRunSummary = {
+  ok: boolean; pulled: number; pushed: number; conflicts: number; quarantined?: number;
+  lastPulledSeq: number; lastPushedSeq: number; elapsedMs: number; message: string;
+};

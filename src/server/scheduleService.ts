@@ -1,7 +1,8 @@
 // 日程安排数据层：校验、重叠检测、revision CAS、幂等回执与关联读取。
 // 所有写路径都由路由层包在 sqlite.transaction 中；这里只做同步读写，不 await。
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { insertAttempt } from '../db/attemptWrites';
 import { sqlite } from '../db/db';
 import {
   MAX_SCHEDULE_SPAN_DAYS,
@@ -450,14 +451,38 @@ export function createSchedule(
   attemptId: string,
   raw: Record<string, unknown>
 ): CreateScheduleOutcome {
+  return createScheduleFor({ attemptId }, raw);
+}
+
+/** 未安排的念头以稳定的 captureId + step 校验冲突，真正保存时才分配行动 ID。 */
+export function createCaptureSchedule(
+  captureId: string,
+  raw: Record<string, unknown>
+): CreateScheduleOutcome {
+  const step = typeof raw.step === 'string' ? raw.step.trim() : '';
+  if (!step || step.length > 500) {
+    throw new ScheduleHttpError(400, { error: 'invalid_attempt', message: '行动内容需为 1 到 500 字。' });
+  }
+  return createScheduleFor({ captureId, step }, raw);
+}
+
+export interface ScheduledPractice {
+  practiceFingerprint: string;
+  insert: () => string;
+}
+
+export function createScheduleFor(
+  target: { attemptId: string } | { captureId: string; step: string } | ScheduledPractice,
+  raw: Record<string, unknown>
+): CreateScheduleOutcome {
   const input = parseScheduleInput(raw);
   const operationId = requireOperationId(raw.operationId);
-  if (!attemptExists(attemptId)) {
+  if ('attemptId' in target && !attemptExists(target.attemptId)) {
     throw new ScheduleHttpError(404, { error: 'attempt_not_found', message: '尝试不存在。' });
   }
 
   const params: ConflictParams = {
-    attemptId,
+    ...('insert' in target ? { practiceFingerprint: target.practiceFingerprint } : target),
     startsAt: input.startsAt,
     endsAt: input.endsAt,
     timezone: input.timezone,
@@ -492,11 +517,23 @@ export function createSchedule(
     // 进入事务后再次确认回执，避免两个窗口同时提交相同 operationId。
     if (getReceipt(operationId)) return replay();
 
+    if ('captureId' in target) {
+      const capture = sqlite.prepare('SELECT archived_at FROM captures WHERE id = ?').get(target.captureId) as
+        { archived_at: number | null } | undefined;
+      if (!capture) throw new ScheduleHttpError(404, { error: 'capture_not_found', message: '念头已删除。' });
+      if (capture.archived_at !== null) {
+        throw new ScheduleHttpError(409, { error: 'capture_archived', message: '请先恢复已归档的念头。' });
+      }
+    }
     const conflicts = listConflictingActive(input.startsAt, input.endsAt, null);
     if (conflicts.length > 0) assertOverlapConfirmed('create', params, conflicts, raw);
 
     const id = `sch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const t = Date.now();
+    const attemptId = 'attemptId' in target ? target.attemptId : 'insert' in target ? target.insert() : insertAttempt({
+      id: randomUUID(), captureId: target.captureId, step: target.step,
+      state: 'todo', createdAt: t, updatedAt: t,
+    }).id;
     sqlite
       .prepare(
         `INSERT INTO schedule_blocks

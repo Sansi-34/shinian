@@ -148,7 +148,7 @@ export interface ShinianDesktopApi {
   getDesktopState(): Promise<DesktopState>;
   // —— 阶段三新增 4 个（内置停机备份清单/恢复 + 恢复密钥导出/导入）——
   listOfflineBackups(): Promise<OfflineBackupSummaryItem[]>;
-  restoreOfflineBackup(options: { bundlePath: string }): Promise<OfflineRestoreResult>;
+  restoreOfflineBackup(options: { bundlePath: string; expectedManifestSha256?: string }): Promise<OfflineRestoreResult>;
   exportRecoveryKey(options: { passphrase: string }): Promise<RecoveryKeyExportResult>;
   importRecoveryKey(options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult>;
   // —— 001BC 新增 1 个事件订阅（契约 §3.3）——
@@ -332,8 +332,8 @@ const api = {
   // —— 阶段三新增 4 个 ——
   listOfflineBackups: (): Promise<OfflineBackupSummaryItem[]> =>
     invoke<OfflineBackupSummaryItem[]>(CH.backupList),
-  restoreOfflineBackup: (options: { bundlePath: string }): Promise<OfflineRestoreResult> =>
-    invoke<OfflineRestoreResult>(CH.backupRestore, { bundlePath: options.bundlePath }),
+  restoreOfflineBackup: (options: { bundlePath: string; expectedManifestSha256?: string }): Promise<OfflineRestoreResult> =>
+    invoke<OfflineRestoreResult>(CH.backupRestore, { bundlePath: options.bundlePath, expectedManifestSha256: options.expectedManifestSha256 }),
   exportRecoveryKey: (options: { passphrase: string }): Promise<RecoveryKeyExportResult> =>
     invoke<RecoveryKeyExportResult>(CH.recoveryExport, { passphrase: options.passphrase }),
   importRecoveryKey: (options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult> =>

@@ -49,7 +49,17 @@ export default function HoldConfirm({
     }, TICK);
   }, [disabled, onConfirm, stop]);
 
-  useEffect(() => () => stop(false), [stop]);
+  useEffect(() => {
+    if (disabled) stop();
+    const cancel = () => stop();
+    window.addEventListener('blur', cancel);
+    document.addEventListener('visibilitychange', cancel);
+    return () => {
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', cancel);
+      stop(false);
+    };
+  }, [disabled, stop]);
 
   useEffect(() => {
     if (!hint) return;
@@ -66,9 +76,11 @@ export default function HoldConfirm({
       style={{ ['--p' as string]: String(progress) }}
       disabled={disabled}
       onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
         e.preventDefault();
         start();
       }}
+      onPointerCancel={() => stop()}
       onPointerUp={() => {
         if (!done.current) {
           stop();
@@ -81,7 +93,7 @@ export default function HoldConfirm({
       onKeyDown={(e) => {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          start();
+          if (!e.repeat) start();
         }
       }}
       onKeyUp={(e) => {

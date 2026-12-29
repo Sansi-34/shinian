@@ -1,15 +1,13 @@
 """给预览环境灌入演示数据（只写 preview.sqlite，绝不碰主库）。
 
 用法：
-    $env:SHINIAN_BASE="http://127.0.0.1:3001"; python db/_seed_preview.py
+    $env:SHINIAN_BASE="http://127.0.0.1:3001"; python scripts/seed_preview.py
 """
 import os
-import sys
 import random
 import datetime
 
-sys.path.insert(0, r"D:\联动日程表\scripts")
-from common import Client  # noqa: E402
+from common import Client
 
 BASE = os.environ.get("SHINIAN_BASE", "http://127.0.0.1:3001")
 c = Client(BASE)

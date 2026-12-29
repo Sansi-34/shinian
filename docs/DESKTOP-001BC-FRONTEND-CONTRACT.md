@@ -3,7 +3,7 @@
 > 归属：`SHINIAN DESKTOP-001BC` · 工作流 **FRONTEND-CONTRACT**
 > 权威上游：`docs/DESKTOP-001BC-CONTRACT.md` §3.1 / §3.3 / §3.5 / §3.6 / §7（**冲突以契约为准**）
 > 上游基线：`output/desktop-001a/SHINIAN-DESKTOP-001A.md` §10.3 第 3 条
-> 日期：2026-11-30 · Asia/Shanghai · 项目根：`D:\联动日程表`
+> 日期：2026-11-30 · Asia/Shanghai · 项目：拾念 SHINIAN
 >
 > **状态：全部 `UNVERIFIED`。** 本轮只交付「类型 + 接口封装 + 文档 + 一个最小入口页」，并只做了
 > 静态类型检查（`npm run typecheck` = exit 0）。**没有任何运行时证据**：没启动 Electron、没启动 Vite、
@@ -694,7 +694,8 @@ interface WorkspaceView {
 ### 8.2 自检（真实结果）
 
 ```powershell
-cd 'D:\联动日程表'; npm run typecheck
+# 在项目根目录执行
+npm run typecheck
 # > shinian@0.1.0 typecheck
 # > tsc --noEmit
 # EXITCODE=0

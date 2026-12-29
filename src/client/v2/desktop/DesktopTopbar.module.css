@@ -9,8 +9,10 @@
   grid-template-columns: minmax(140px, 1fr) minmax(180px, 420px) minmax(140px, 1fr);
   align-items: center;
   gap: 10px;
-  padding: 0 12px;
+  padding: 0 14px;
   background: var(--topbar-bg, var(--panel));
+  backdrop-filter: saturate(150%) blur(14px);
+  -webkit-backdrop-filter: saturate(150%) blur(14px);
   border-bottom: 1px solid var(--line);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -77,16 +79,20 @@
   gap: 7px;
   max-width: 220px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 11px;
   border: 1px solid var(--line);
-  border-radius: var(--r-1, 6px);
+  border-radius: 999px;
   background: var(--raise);
+  box-shadow: var(--shadow-card);
   color: var(--ink);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 120ms var(--ease-out), background 120ms var(--ease-out);
+  transition:
+    border-color 160ms var(--ease-native, var(--ease-out)),
+    background 160ms var(--ease-native, var(--ease-out)),
+    box-shadow 160ms var(--ease-native, var(--ease-out));
 }
 .vaultBtn:hover {
   border-color: var(--line-2);

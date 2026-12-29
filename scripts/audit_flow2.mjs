@@ -156,7 +156,8 @@ await req('DELETE', `/api/topics/${topicId}`);
 const { createRequire } = await import('node:module');
 const require2 = createRequire(import.meta.url);
 const Database = require2('better-sqlite3');
-const db = new Database('D:/联动日程表/db/ui-review.sqlite', { readonly: true });
+const { fileURLToPath } = await import('node:url');
+const db = new Database(fileURLToPath(new URL('../db/ui-review.sqlite', import.meta.url)), { readonly: true });
 const orphan = (sql) => db.prepare(sql).get().n;
 const orph = {
   attempts: orphan('select count(*) n from attempts a left join captures c on c.id = a.capture_id where c.id is null'),

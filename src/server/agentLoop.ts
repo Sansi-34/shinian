@@ -35,7 +35,7 @@
  *  `sentRefs` 只来自传输确认，绝不从「本来要发什么」推断。
  */
 import { z } from 'zod';
-import { callModel, extractJsonText } from './aiProvider';
+import { callModel, extractJsonText, stripThinkTags } from './aiProvider';
 import { decryptApiKey, getAiTimeoutMs, getSettingsRow } from './aiSettings';
 import {
   availableTools, CATEGORY_SOURCE, executeTool, TOOL_LIMITS,
@@ -517,7 +517,18 @@ export async function runAgent(
         memorySent: ledger?.memorySent === true,
         memoryDerivedSent: ledger?.memorySent === true || declaration.memoryDerived === true,
       });
-      turn = modelTurn.parse(JSON.parse(extractJsonText(response.text)));
+      try {
+        turn = modelTurn.parse(JSON.parse(extractJsonText(response.text)));
+      } catch {
+        // 兼容自然文本直答：若模型没有返回工具调用 JSON，但给出了实质自然回答，保留完整回答而非丢弃！
+        const plain = stripThinkTags(response.text).trim();
+        if (plain && !/"action"\s*:/.test(plain)) {
+          degraded = 'no_tool_calling';
+          turn = { answer: plain.slice(0, 6000) };
+        } else {
+          throw new Error('invalid_agent_turn_json');
+        }
+      }
     } catch (error) {
       const classified = classifyModelError(error);
       if (classified.status === 'denied') {

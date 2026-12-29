@@ -13,6 +13,7 @@
 import { createGuardedFetch } from './aiSettings';
 import { extractTerms } from './contextEngine';
 import { searchResources } from './resourceService';
+import { isWebAccessAllowedNow, searchWebNow } from './webAccessService';
 
 export type SourceType = 'resource' | 'github' | 'paper' | 'web';
 
@@ -185,46 +186,30 @@ export const academicProvider: SearchProvider = {
   },
 };
 
-// ---- 通用网页检索（需部署方配置） --------------------------------------------
-
-const webEndpoint = () => process.env.SHINIAN_WEB_SEARCH_URL?.trim() || '';
-const webKey = () => process.env.SHINIAN_WEB_SEARCH_KEY?.trim() || '';
+// ---- 通用网页检索（受 L3 联网总开关控制，支持内置免 Key 检索与自定义 Tavily/SearXNG） ----
 
 export const webProvider: SearchProvider = {
   id: 'web',
   label: '网页检索',
-  available: () => webEndpoint().length > 0,
-  unavailableReason: () => (webEndpoint().length > 0
-    ? null
-    : '未配置外部网页检索服务（SHINIAN_WEB_SEARCH_URL），该能力在本部署中不可用'),
+  available: () => isWebAccessAllowedNow().ok,
+  unavailableReason: () => {
+    const gate = isWebAccessAllowedNow();
+    return gate.ok ? null : gate.reason;
+  },
   async search(query, { limit, signal }) {
-    if (!webEndpoint()) throw new Error('search_unavailable');
-    const guarded = createGuardedFetch({ allowLocal: false, capability: 'research' });
-    const response = await guarded(webEndpoint(), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
-        ...(webKey() ? { authorization: `Bearer ${webKey()}` } : {}),
+    const result = await searchWebNow(query, { limit, signal });
+    return result.items.map((item, index) => ({
+      key: `web:${item.url}#${index}`,
+      sourceType: 'web' as const,
+      title: item.title,
+      url: item.url,
+      excerpt: item.snippet,
+      metadata: {
+        engine: item.engine,
+        ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
       },
-      body: JSON.stringify({ query, limit }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-    });
-    if (!response.ok) throw new Error(`web_http_${response.status}`);
-    const payload = await response.json() as {
-      results?: Array<{ title?: string; url?: string; snippet?: string; content?: string }>;
-    };
-    return (payload.results ?? []).slice(0, limit)
-      .filter((item) => item.url)
-      .map((item, index) => ({
-        key: `web:${item.url}#${index}`,
-        sourceType: 'web' as const,
-        title: item.title ?? item.url!,
-        url: item.url!,
-        excerpt: (item.snippet ?? item.content ?? '').slice(0, 800),
-        metadata: {},
-        retrievedAt: now(),
-      }));
+      retrievedAt: now(),
+    }));
   },
 };
 

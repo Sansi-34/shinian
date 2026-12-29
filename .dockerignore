@@ -1,0 +1,16 @@
+node_modules
+dist
+release
+desktop/dist
+db
+.git
+.github
+.env
+.env.*
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+coverage
+tmp
+.vscode

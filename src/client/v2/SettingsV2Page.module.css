@@ -43,23 +43,25 @@
 }
 .section h1 {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 22px;
+  font-family: var(--font-display);
+  font-size: 20px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--ink);
 }
 .lead {
   margin: -6px 0 0;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-3);
 }
 
 .card {
   padding: 18px 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-2);
-  background: var(--raise);
+  border: 0.5px solid var(--line);
+  border-radius: 15px;
+  background: var(--mac-card-bg, var(--raise));
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -88,9 +90,12 @@
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.settingRow > div {
+.settingRow > div:first-child {
   flex: 1 1 220px;
   min-width: 0;
+}
+.settingRow > [role='group'] {
+  flex: 0 0 auto;
 }
 .settingRow:first-child {
   padding-top: 0;
@@ -402,29 +407,309 @@
 .presetGrid {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px;
 }
 .presetChip {
-  padding: 5px 11px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-pill);
-  background: var(--panel);
+  height: 29px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--mac-pill-bg, var(--sunk));
   color: var(--ink-2);
   font-family: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  transition: background 130ms ease, color 130ms ease, box-shadow 130ms ease;
 }
 .presetChip:hover {
-  border-color: var(--accent);
   color: var(--ink);
   background: var(--hover);
 }
 .presetChipActive {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ---------- macOS Tahoe 系统设置（System Settings）分组卡片与胶囊开关 ---------- */
+.macAiStatusCard {
+  padding: 15px 18px;
+  border-radius: 15px;
+  border: 0.5px solid var(--line);
+  background: var(--mac-card-bg, var(--raise));
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.macAiStatusLeft {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.macStatusDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ink-3);
+}
+
+.macStatusDotActive {
+  background: #34c759;
+  box-shadow: 0 0 0 3.5px rgba(52, 199, 89, 0.16);
+}
+
+.macAiStatusTitle {
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--ink);
+}
+
+.macAiStatusSub {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+
+.macGroupLabel {
+  margin: 4px 4px -6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.macFormGroup {
+  border-radius: 15px;
+  border: 0.5px solid var(--line);
+  background: var(--mac-card-bg, var(--raise));
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.macFormRow {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.macFormRow:last-child {
+  border-bottom: 0;
+}
+
+.macFormRowLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.macFormRowTitle {
+  font-size: 13px;
   font-weight: 500;
+  color: var(--ink);
+}
+
+.macFormRowHint {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+
+.macInput {
+  width: 100%;
+  height: 33px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 0.5px solid var(--line-2);
+  background: var(--mac-pill-bg, var(--sunk));
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 130ms ease, background 130ms ease, box-shadow 130ms ease;
+}
+
+.macInput::placeholder {
+  color: var(--ink-3);
+}
+
+.macInput:focus {
+  border-color: var(--accent);
+  background: var(--raise-2);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+
+.macModelInputWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.macDiscoverBtn {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--mac-pill-bg, var(--sunk));
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms ease, opacity 130ms ease;
+}
+
+.macDiscoverBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.macDiscoverBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.macToggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.macToggleRow:last-child {
+  border-bottom: 0;
+}
+
+/* 纯正 macOS 胶囊滑块开关 */
+.macSwitch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(120, 120, 128, 0.26);
+  cursor: pointer;
+  flex: none;
+  transition: background 160ms var(--ease-native, ease);
+}
+
+.macSwitchOn {
+  background: var(--accent);
+}
+
+.macSwitchThumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 160ms var(--ease-native, ease);
+}
+
+.macSwitchOn .macSwitchThumb {
+  transform: translateX(16px);
+}
+
+.macActionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.macActionLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.macPrimaryBtn {
+  height: 33px;
+  padding: 0 16px;
+  border-radius: 9.5px;
+  border: 0;
+  background: var(--ink);
+  color: var(--bg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 130ms ease;
+}
+
+.macPrimaryBtn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.macPrimaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.macSecondaryBtn {
+  height: 33px;
+  padding: 0 14px;
+  border-radius: 9.5px;
+  border: 0.5px solid var(--line-2);
+  background: var(--mac-card-bg, var(--raise));
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 130ms ease;
+}
+
+.macSecondaryBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.macSecondaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.macDangerTextBtn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--st-fail);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.macDangerTextBtn:hover:not(:disabled) {
+  background: var(--st-fail-bg);
+}
+
+@media (max-width: 720px) {
+  .macFormRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
 }
 
 .modelRow {
@@ -485,6 +770,59 @@
   background: color-mix(in srgb, var(--accent) 14%, var(--bg));
   color: var(--ink);
   font-weight: 600;
+}
+
+.aboutDesc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+.aboutFlow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.aboutFlowItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aboutFlowArrow {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.aboutFlowChip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+  color: var(--ink);
+  font-size: 12px;
+}
+.aboutBetaBox {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-2, var(--line));
+  background: var(--sunk);
+}
+.aboutBetaBadge {
+  flex: 0 0 auto;
+  width: 68px;
+  height: 52px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2, var(--line));
+  background: var(--surface-2, var(--raise));
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 @media (max-width: 720px) {

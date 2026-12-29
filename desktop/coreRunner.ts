@@ -95,6 +95,12 @@ const CORE_ENV_ALLOWLIST: readonly string[] = [
   'TEMP',
   'TMP',
   'SHINIAN_OFFLINE_ONLY',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
 ];
 
 function buildCoreEnv(): Record<string, string> {
@@ -105,7 +111,6 @@ function buildCoreEnv(): Record<string, string> {
   }
   env['SHINIAN_ALLOW_MCP_EXECUTION'] = '0';
   env['SHINIAN_ALLOW_MCP_WRITE_EXECUTION'] = '0';
-  env['SHINIAN_ALLOW_RESEARCH'] = '0';
   return env;
 }
 

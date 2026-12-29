@@ -1,5 +1,5 @@
 // 拾念 V2 · 正式计划详情页（/plans/:planId）
-// 能力：查看步骤与关联实践记录、发起步骤实践/排程、调整计划（含保护已有实践）、
+// 能力：查看步骤与关联行动记录、发起步骤行动/排程、调整计划（含保护已有行动）、
 // 生命周期流转（暂停 / 恢复 / 完成 / 放弃 / 重新开始）、请 AI 给调整草案、查看修订历史与归属主题。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -53,8 +53,8 @@ function practiceStatusPill(p: PracticeAttempt): { kind: StatusKind; label: stri
     return { kind: 'done', label: '已记录结果' };
   }
   if (p.state === 'in_progress') return { kind: 'active', label: '进行中' };
-  if (p.state === 'cancelled') return { kind: 'idle', label: '已取消' };
-  return { kind: 'idle', label: '待尝试' };
+  if (p.state === 'cancelled') return { kind: 'idle', label: '已放弃' };
+  return { kind: 'idle', label: '待办' };
 }
 
 function errMsg(e: unknown, fallback: string): string {
@@ -104,13 +104,13 @@ export default function PlanV2Page() {
     attemptId: string;
   } | null>(null);
 
-  // 单步轻量「记录一次实践」弹窗（与标记步骤完成严格区分，不强制总结）
+  // 单步轻量「记录一次行动」弹窗（与标记步骤完成严格区分，不强制总结）
   const [recordPracticeStep, setRecordPracticeStep] = useState<PlanStep | null>(null);
   const [recordResultText, setRecordResultText] = useState('');
   const [recordProblems, setRecordProblems] = useState('');
   const [recordOpenQuestions, setRecordOpenQuestions] = useState('');
 
-  // 单步「关联已有实践」弹窗
+  // 单步「关联已有行动」弹窗
   const [linkPracticeStep, setLinkPracticeStep] = useState<PlanStep | null>(null);
 
   const load = useCallback(async () => {
@@ -192,7 +192,7 @@ export default function PlanV2Page() {
         operationId: newOperationId(),
       });
       setPlan(res.plan);
-      setNotice(`计划状态已更新为「${PLAN_STATUS_LABEL[nextStatus]}」。已有的实践记录与日程均保持不变。`);
+      setNotice(`计划状态已更新为「${PLAN_STATUS_LABEL[nextStatus]}」。已有的行动记录与日程均保持不变。`);
       void load();
     } catch (e) {
       setActionError(errMsg(e, '更新计划状态失败，请重试。'));
@@ -302,7 +302,7 @@ export default function PlanV2Page() {
       setNotice(
         decision === 'done'
           ? attemptId
-            ? `已将步骤「${step.title}」标记完成并关联所选实践。`
+            ? `已将步骤「${step.title}」标记完成并关联所选行动。`
             : `已将步骤「${step.title}」标记完成（无需强制填写总结）。`
           : decision === 'reopened'
             ? `已重新打开步骤「${step.title}」。`
@@ -340,12 +340,10 @@ export default function PlanV2Page() {
       setRecordResultText('');
       setRecordProblems('');
       setRecordOpenQuestions('');
-      setNotice(
-        `已为「${recordPracticeStep.title}」记录一次实践（步骤完成状态保持由你自主决定）。`
-      );
+      setNotice(`已为「${recordPracticeStep.title}」记录一次行动（步骤完成状态保持由你自主决定）。`);
       void load();
     } catch (e) {
-      setActionError(errMsg(e, '保存实践记录失败，请重试。'));
+      setActionError(errMsg(e, '保存行动记录失败，请重试。'));
     } finally {
       setBusy(false);
     }
@@ -624,7 +622,7 @@ export default function PlanV2Page() {
 
       <Module title="危险操作" defaultOpen={false}>
         <p className="v2-muted" style={{ fontSize: 12, marginTop: 0 }}>
-          删除计划仅移除计划结构，不会删除已经写下的实践记录与日程安排。
+          删除计划仅移除计划结构，不会删除已经写下的行动记录与日程安排。
         </p>
         <HoldConfirm
           label="删除计划"
@@ -776,7 +774,7 @@ export default function PlanV2Page() {
                   <span>·</span>
                   <span>{doneStepsCount} 步已标记完成</span>
                   <span>·</span>
-                  <span>{stepsWithResultsCount} 步已有实践结果</span>
+                  <span>{stepsWithResultsCount} 步已有行动结果</span>
                   <span>·</span>
                   <span>修订 v{plan.revision}</span>
                   <span>·</span>
@@ -786,7 +784,7 @@ export default function PlanV2Page() {
 
               {plan.status === 'paused' && (
                 <div className={styles.pausedCallout} data-testid="plan-paused-callout">
-                  <span>这份计划目前处于暂停状态，所有已完成的实践记录完好保留。准备好了随时可以继续。</span>
+                  <span>这份计划目前处于暂停状态，所有已完成的行动记录完好保留。准备好了随时可以继续。</span>
                   <Button
                     variant="primary"
                     disabled={busy}
@@ -799,7 +797,7 @@ export default function PlanV2Page() {
 
               {plan.status === 'abandoned' && (
                 <div className={styles.pausedCallout} data-testid="plan-abandoned-callout">
-                  <span>这份计划已放弃。你之前记下的真实实践观察与经验均完整保留，随时也可重新启动。</span>
+                  <span>这份计划已放弃。你之前记下的真实行动观察与经验均完整保留，随时也可重新启动。</span>
                   <Button
                     variant="ghost"
                     disabled={busy}
@@ -886,7 +884,7 @@ export default function PlanV2Page() {
                                 onClick={() => void handleStartPractice(step)}
                                 data-testid={`plan-step-practice-${idx}`}
                               >
-                                {stepPractices.length > 0 ? '+ 记录实践' : '记录一次实践'}
+                                {stepPractices.length > 0 ? '+ 记录行动' : '记录一次行动'}
                               </button>
                               {allPractices.filter((p) => !p.planId || p.planId === plan.id).length > 0 && (
                                 <button
@@ -896,7 +894,7 @@ export default function PlanV2Page() {
                                   onClick={() => setLinkPracticeStep(step)}
                                   data-testid={`plan-step-link-practice-${idx}`}
                                 >
-                                  关联已有实践
+                                  关联已有行动
                                 </button>
                               )}
                               <button
@@ -1030,10 +1028,10 @@ export default function PlanV2Page() {
             }}
           />
 
-          {/* 单步轻量记录一次实践弹窗（不自动改步骤完成标记，不强制写总结） */}
+          {/* 单步轻量记录一次行动弹窗（不自动改步骤完成标记，不强制写总结） */}
           <Modal
             open={Boolean(recordPracticeStep)}
-            title={recordPracticeStep ? `记录一次实践：${recordPracticeStep.title}` : '记录一次实践'}
+            title={recordPracticeStep ? `记录一次行动：${recordPracticeStep.title}` : '记录一次行动'}
             width={500}
             onClose={() => {
               if (!busy) setRecordPracticeStep(null);
@@ -1049,7 +1047,7 @@ export default function PlanV2Page() {
                   onClick={() => void handleSaveStepPractice()}
                   data-testid="plan-record-practice-submit"
                 >
-                  {busy ? '保存中…' : '保存实践记录'}
+                  {busy ? '保存中…' : '保存行动记录'}
                 </Button>
               </>
             }
@@ -1094,16 +1092,16 @@ export default function PlanV2Page() {
             </div>
           </Modal>
 
-          {/* 单步关联已有实践弹窗 */}
+          {/* 单步关联已有行动弹窗 */}
           <Modal
             open={Boolean(linkPracticeStep)}
-            title={linkPracticeStep ? `关联已有实践：${linkPracticeStep.title}` : '关联已有实践'}
+            title={linkPracticeStep ? `关联已有行动：${linkPracticeStep.title}` : '关联已有行动'}
             width={500}
             onClose={() => setLinkPracticeStep(null)}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <p className="v2-groupNote" style={{ margin: 0 }}>
-                选择一条已记录的实践（独立实践或本计划实践）关联到该步骤并标记完成：
+                选择一条已记录的行动（独立行动或本计划行动）关联到该步骤并标记完成：
               </p>
               {allPractices
                 .filter((p) => !p.planId || p.planId === plan.id)

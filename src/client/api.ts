@@ -44,9 +44,9 @@ import type {
   AttemptDeletePreview,
   AttemptSchedulesResponse,
   FutureScheduleAction,
-  SearchAttemptHit,
-  SearchCaptureHit,
-  SearchExperienceHit,
+  FtsEntityType,
+  FtsIndexStats,
+  SearchResponse,
   ResearchPreview,
   ResearchPublic,
   ResearchListItem,
@@ -161,74 +161,53 @@ import type {
   GrowthDiaryStatusApi,
   ImportLocalDiariesItemInput,
   ImportLocalDiariesResponse,
+  TodayOverview,
+  DailyPlanProposal,
+  ProposeDailyPlanInput,
+  CommitDailyPlanInput,
+  CommitDailyPlanResult,
   SaveDiaryDraftInput,
+  NetworkSettingsView,
+  NetworkSearchTestResponse,
+  AgentScope,
+  AgentTokenItem,
+  AgentTokensOverviewResponse,
+  CreateAgentTokenResponse,
+  AgentAuditLogItem,
+  SyncQuarantineAction,
+  SyncQuarantineActionResult,
+  SyncRemoteConfigView,
+  SyncTestResult,
+  SyncRunSummary,
+  MorningBriefReport,
+  EveningDiaryDraftResult,
 } from './types';
 
-const API_BASE = '/api';
-
-// 线上体验版（Qoder Site）不接后端，请求改为读写访问者浏览器里的 localStorage。
-const STANDALONE_MODE = import.meta.env.VITE_SHINIAN_STANDALONE === '1';
-
-export type ApiTransportMode = 'standalone' | 'same-origin';
-
 /**
- * 传输模式判定（遵循 DESKTOP-001BC 契约 §7.1 修订 R5）：
- *  - 桌面模式由 Electron 加载同源 Core Origin（http://127.0.0.1:<port>/），
- *    令牌由主进程按 webContentsId 精确注入，因此桌面与 Web 共用同源相对路径 `/api/...`，
- *    严禁在渲染进程拼接 port / baseUrl。
+ * ARCH-001E：传输层已抽到 `src/client/api/transport`（唯一知道"请求怎么发出去"的地方）。
+ * 这里**只做再导出**，保持既有的 `import api, { ApiError } from '../api'` 全部可用。
  */
-export function resolveApiTransportMode(): ApiTransportMode {
-  return STANDALONE_MODE ? 'standalone' : 'same-origin';
-}
-
-async function standaloneTransport<T>(path: string, options?: RequestInit): Promise<T> {
-  const { localRequest } = await import('./standalone');
-  const { status, body } = await localRequest(path, options);
-  if (status >= 400) throw new ApiError(status, body);
-  return body as T;
-}
-
-async function sameOriginFetchTransport<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      // 无请求体时不要声明 JSON，避免服务端把空 body 当作非法 JSON
-      ...(options?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(options?.headers ?? {}),
-    },
-  });
-
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(res.status, body);
-  }
-  return body as T;
-}
-
-// 本地时间戳：shinian-export-YYYYMMDD-HHmmss.json
-function exportStamp(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(
-    date.getHours()
-  )}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-export class ApiError extends Error {
-  status: number;
-  body: any;
-  constructor(status: number, body: any) {
-    super(body?.error ?? `请求失败 (${status})`);
-    this.status = status;
-    this.body = body ?? {};
-  }
-}
-
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  if (resolveApiTransportMode() === 'standalone') {
-    return standaloneTransport<T>(path, options);
-  }
-  return sameOriginFetchTransport<T>(path, options);
-}
+import {
+  API_BASE,
+  ApiError,
+  consumeSseEventStream,
+  isStandaloneMode,
+  request,
+  exportStamp,
+  resolveApiTransportMode,
+  toApiErrorLike,
+  type ApiErrorLike,
+  type ApiTransportMode,
+} from './api/transport';
+export {
+  API_BASE,
+  ApiError,
+  exportStamp,
+  resolveApiTransportMode,
+  toApiErrorLike,
+  type ApiErrorLike,
+  type ApiTransportMode,
+};
 
 // ---------- 主题：集中适配层 ----------
 // 后端契约字段可能随实现调整；页面只依赖这里的 Topic 结构。
@@ -902,7 +881,7 @@ export const api = {
     },
     signal?: AbortSignal
   ): Promise<AssistCaptureResponse> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       return request<AssistCaptureResponse>('/ai/assist-capture/stream', {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1095,7 +1074,7 @@ export const api = {
   async updateAttempt(
     id: string,
     patch: {
-      state?: string;
+      state?: Attempt['state'];
       resultText?: string | null;
       outcome?: string | null;
       sourceUrl?: string | null;
@@ -1144,6 +1123,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  async createCaptureSchedule(captureId: string, input: CreateScheduleInput & { step: string }) {
+    return request<ScheduleCreateResponse>(`/captures/${encodeURIComponent(captureId)}/schedules`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  },
+
+  async createPracticeSchedule(practice: Pick<CreatePracticeInput, 'step' | 'topicId' | 'planStep' | 'actionDescription'>, input: CreateScheduleInput) {
+    return request<ScheduleCreateResponse>('/schedules/with-practice', { method: 'POST', body: JSON.stringify({ ...input, practice }) });
   },
 
   async updateSchedule(id: string, input: UpdateScheduleInput) {
@@ -1379,7 +1368,7 @@ export const api = {
 
   // 导出：返回文件 blob 与服务端建议的文件名
   async exportData() {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       const { localExport } = await import('./standalone');
       return localExport();
     }
@@ -1399,7 +1388,7 @@ export const api = {
   },
 
   async exportMarkdownVault(): Promise<{ blob: Blob; filename: string; fileCount: number | null }> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       throw new ApiError(409, {
         error: 'standalone_unsupported',
         message: '线上体验版暂不支持全库 Markdown ZIP 导出，请在桌面版或本地服务使用。',
@@ -1441,7 +1430,7 @@ export const api = {
     };
     totalRecords: number;
   }> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       return {
         version: 'v1',
         installed: false,
@@ -1499,14 +1488,21 @@ export const api = {
     return request('/workspace/sample-seed', { method: 'DELETE' });
   },
 
-  // 搜索
-  async search(q: string) {
-    return request<{
-      query: string;
-      captures: SearchCaptureHit[];
-      attempts: SearchAttemptHit[];
-      experiences?: SearchExperienceHit[];
-    }>(`/search?q=${encodeURIComponent(q)}`);
+  // 全文搜索（SQLite FTS5，支持全部 8 类资产与多词检索）
+  async search(q: string, opts?: { types?: FtsEntityType[]; limit?: number }) {
+    const sp = new URLSearchParams();
+    sp.set('q', q);
+    if (opts?.types && opts.types.length > 0) sp.set('types', opts.types.join(','));
+    if (opts?.limit && opts.limit > 0) sp.set('limit', String(opts.limit));
+    return request<SearchResponse>(`/search?${sp.toString()}`);
+  },
+
+  async getSearchStats() {
+    return request<FtsIndexStats>('/search/stats');
+  },
+
+  async rebuildSearchIndex() {
+    return request<FtsIndexStats>('/search/rebuild', { method: 'POST', body: '{}' });
   },
 
   // 研究一下（GitHub 开源项目调研）
@@ -1674,7 +1670,7 @@ export const api = {
     if (options.limit) params.set('limit', String(options.limit));
     if (options.q) params.set('q', options.q);
     const qs = params.toString();
-    return request<{ experiences: ExperienceListItem[] }>(`/experiences${qs ? `?${qs}` : ''}`);
+    return request<{ experiences: ExperienceListItem[]; total?: number }>(`/experiences${qs ? `?${qs}` : ''}`);
   },
 
   async getExperience(id: string) {
@@ -2112,7 +2108,7 @@ export const api = {
     id: string,
     input: TopicExportDownloadInput
   ): Promise<TopicExportDownloadResult> {
-    if (STANDALONE_MODE) {
+    if (isStandaloneMode()) {
       throw new ApiError(400, {
         error: 'export_unavailable',
         message: '线上体验版暂不支持 ZIP 导出，请在本地版使用。',
@@ -2258,6 +2254,7 @@ export const api = {
       prompt: string;
       topicId?: string | null;
       targetPlanId?: string;
+      conversationId?: string;
       refs?: string[];
       operationId: string;
       allowClarify?: boolean;
@@ -2265,13 +2262,14 @@ export const api = {
       promptSource?: 'user' | 'discussion';
     },
     signal?: AbortSignal
-  ): Promise<{ draft: PlanDraft; replayed: boolean }> {
+  ): Promise<{ draft: PlanDraft | null; questions?: string[] | null; replayed: boolean }> {
     const body: Record<string, unknown> = {
       prompt: input.prompt,
       operationId: input.operationId,
     };
     if (input.topicId !== undefined) body.topicId = input.topicId;
     if (input.targetPlanId) body.targetPlanId = input.targetPlanId;
+    if (input.conversationId) body.conversationId = input.conversationId;
     if (input.refs && input.refs.length > 0) body.refs = input.refs;
     if (input.allowClarify !== undefined) body.allowClarify = input.allowClarify;
     if (input.promptSource) body.promptSource = input.promptSource;
@@ -2293,7 +2291,7 @@ export const api = {
         .filter((h) => h.text.length > 0)
         .slice(-6);
     }
-    return request<{ draft: PlanDraft; replayed: boolean }>('/ai/plan-drafts', {
+    return request<{ draft: PlanDraft | null; questions?: string[] | null; replayed: boolean }>('/ai/plan-drafts', {
       method: 'POST',
       body: JSON.stringify(body),
       signal,
@@ -2549,9 +2547,11 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.conversationId?.trim()) body.conversationId = input.conversationId.trim().slice(0, 200);
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     return request<CompanionChatResponse>('/ai/chat', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2680,9 +2680,11 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     return request<ConversationTurnResponse>(`/conversations/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2700,6 +2702,7 @@ export const api = {
     if (input.messageId?.trim()) body.messageId = input.messageId.trim();
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.topicId?.trim()) body.topicId = input.topicId.trim();
@@ -2728,6 +2731,7 @@ export const api = {
     if (input.messageId?.trim()) body.messageId = input.messageId.trim();
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.topicId?.trim()) body.topicId = input.topicId.trim();
@@ -2743,39 +2747,23 @@ export const api = {
       const payload = await response.json().catch(() => ({}));
       throw new ApiError(response.status, payload);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let index = buffer.indexOf('\n\n');
-      while (index >= 0) {
-        const chunk = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
-        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
-        if (eventLine && dataLine) {
-          const event = eventLine[1]!.trim();
-          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
-          if (event === 'status') handlers.onStatus?.(data as never);
-          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
-          else if (event === 'done') handlers.onDone?.(data as never);
-          else if (event === 'error') handlers.onError?.(data as never);
-        }
-        index = buffer.indexOf('\n\n');
-      }
-    }
+    await consumeSseEventStream(response.body, (event, data) => {
+      if (event === 'status') handlers.onStatus?.(data as never);
+      else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+      else if (event === 'done') handlers.onDone?.(data as never);
+      else if (event === 'error') handlers.onError?.(data as never);
+    });
   },
 
   /** 中断本轮：只有真在跑的那一轮能被中断；返回被中断的消息 id。 */
   async cancelConversationTurn(
     id: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operationId?: string
   ): Promise<{ cancelled: boolean; messageId: string | null }> {
+    const suffix = operationId ? '?operationId=' + encodeURIComponent(operationId) : '';
     return request<{ cancelled: boolean; messageId: string | null }>(
-      `/conversations/${encodeURIComponent(id)}/cancel`,
+      `/conversations/${encodeURIComponent(id)}/cancel${suffix}`,
       { method: 'POST', signal }
     );
   },
@@ -2823,9 +2811,11 @@ export const api = {
     if (input.refs && input.refs.length > 0) body.refs = input.refs.slice(0, 8);
     if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
     if (typeof input.useMcp === 'boolean') body.useMcp = input.useMcp;
+    if (typeof input.useWeb === 'boolean') body.useWeb = input.useWeb;
     if (input.partnerMode) body.partnerMode = input.partnerMode;
     if (typeof input.resolveHistory === 'boolean') body.resolveHistory = input.resolveHistory;
     if (input.operationId?.trim()) body.operationId = input.operationId.trim().slice(0, 200);
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim().slice(0, 100);
     const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
@@ -2836,31 +2826,12 @@ export const api = {
       const payload = await response.json().catch(() => ({}));
       throw new ApiError(response.status, payload);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      // SSE 以空行分隔事件。
-      let index = buffer.indexOf('\n\n');
-      while (index >= 0) {
-        const chunk = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        const eventLine = /^event:\s*(.+)$/m.exec(chunk);
-        const dataLine = /^data:\s*(.+)$/m.exec(chunk);
-        if (eventLine && dataLine) {
-          const event = eventLine[1]!.trim();
-          const data = JSON.parse(dataLine[1]!) as Record<string, unknown>;
-          if (event === 'status') handlers.onStatus?.(data as never);
-          else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
-          else if (event === 'done') handlers.onDone?.(data as never);
-          else if (event === 'error') handlers.onError?.(data as never);
-        }
-        index = buffer.indexOf('\n\n');
-      }
-    }
+    await consumeSseEventStream(response.body, (event, data) => {
+      if (event === 'status') handlers.onStatus?.(data as never);
+      else if (event === 'delta') handlers.onDelta?.(String(data.text ?? ''));
+      else if (event === 'done') handlers.onDone?.(data as never);
+      else if (event === 'error') handlers.onError?.(data as never);
+    });
   },
 
   async getMemorySettings(signal?: AbortSignal): Promise<{
@@ -3129,17 +3100,38 @@ export const api = {
     title?: string;
     description?: string;
     noFetch?: boolean;
+    fallbackToBookmark?: boolean;
   }): Promise<ResourceMutationOutcome> {
+    if (input.url.trim().length > 2000 || (input.description?.trim().length ?? 0) > 2000) {
+      throw new ApiError(400, { error: 'resource_field_too_long', message: '链接和备注各限 2000 个字符，请缩短后再保存。' });
+    }
     const body: Record<string, unknown> = {
-      url: input.url.trim().slice(0, 2000),
+      url: input.url.trim(),
     };
     if (input.title?.trim()) body.title = input.title.trim().slice(0, 300);
-    if (input.description?.trim()) body.description = input.description.trim().slice(0, 2000);
+    if (input.description?.trim()) body.description = input.description.trim();
     if (typeof input.noFetch === 'boolean') body.noFetch = input.noFetch;
-    return request<ResourceMutationOutcome>('/resources/import-url', {
+    const save = () => request<ResourceMutationOutcome>('/resources/import-url', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    let result: ResourceMutationOutcome;
+    try {
+      result = await save();
+    } catch (err) {
+      // 仅在服务端明确未入库时降级。超时、响应丢失等情况可能已经写入正文。
+      if (!input.fallbackToBookmark || input.noFetch || !(err instanceof ApiError) || !(
+        (err.status === 502 && err.body?.error === 'fetch_failed') ||
+        (err.status === 415 && err.body?.error === 'unsupported_content_type') ||
+        (err.status === 413 && err.body?.error === 'resource_too_large')
+      )) throw err;
+      body.noFetch = true;
+      result = await save();
+    }
+    if (!result?.resource?.id || typeof result.duplicate !== 'boolean') {
+      throw new Error('未收到完整的保存结果，请先在资料库中核对。');
+    }
+    return result;
   },
 
   async editResource(
@@ -3498,6 +3490,160 @@ export const api = {
     return request<ImportLocalDiariesResponse>('/diaries/import-local', {
       method: 'POST',
       body: JSON.stringify({ items }),
+    });
+  },
+
+  // ---- DAILY-PLANNER-001：今日实况与需求拆解时段优先级规划 ----
+
+  async getTodayOverview(timezone?: string): Promise<TodayOverview> {
+    const q = new URLSearchParams();
+    if (timezone?.trim()) q.set('timezone', timezone.trim());
+    const qs = q.toString();
+    return request<TodayOverview>(qs ? `/today/overview?${qs}` : '/today/overview');
+  },
+
+  async getMorningBrief(timezone?: string, signal?: AbortSignal): Promise<MorningBriefReport> {
+    const q = new URLSearchParams();
+    if (timezone?.trim()) q.set('timezone', timezone.trim());
+    const qs = q.toString();
+    return request<MorningBriefReport>(qs ? `/briefing/morning?${qs}` : '/briefing/morning', { signal });
+  },
+
+  async generateEveningDiaryDraft(
+    input: { dateKey?: string; timezone?: string; useAi?: boolean; useMemory?: boolean } = {},
+    signal?: AbortSignal
+  ): Promise<EveningDiaryDraftResult> {
+    const body: Record<string, unknown> = {};
+    if (input.dateKey?.trim()) body.dateKey = input.dateKey.trim();
+    if (input.timezone?.trim()) body.timezone = input.timezone.trim();
+    if (typeof input.useAi === 'boolean') body.useAi = input.useAi;
+    if (typeof input.useMemory === 'boolean') body.useMemory = input.useMemory;
+    return request<EveningDiaryDraftResult>('/briefing/evening-draft', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
+  async proposeDailyPlan(
+    input: ProposeDailyPlanInput,
+    signal?: AbortSignal
+  ): Promise<DailyPlanProposal> {
+    return request<DailyPlanProposal>('/ai/daily-plan/propose', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    });
+  },
+
+  async commitDailyPlan(
+    input: CommitDailyPlanInput
+  ): Promise<CommitDailyPlanResult> {
+    return request<CommitDailyPlanResult>('/daily-plan/commit', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  // ---- WEB-ACCESS-001：L3 联网设置与连通性测试 ----
+
+  async getNetworkSettings(): Promise<NetworkSettingsView> {
+    return request<NetworkSettingsView>('/settings/network');
+  },
+
+  async updateNetworkSettings(patch: {
+    webAccessEnabled?: boolean;
+    customSearchUrl?: string | null;
+    customSearchKey?: string | null;
+    clearCustomSearchKey?: boolean;
+  }): Promise<NetworkSettingsView> {
+    return request<NetworkSettingsView>('/settings/network', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async testNetworkSearch(query?: string, limit = 3): Promise<NetworkSearchTestResponse> {
+    return request<NetworkSearchTestResponse>('/settings/network/test', {
+      method: 'POST',
+      body: JSON.stringify({ ...(query?.trim() ? { query: query.trim() } : {}), limit }),
+    });
+  },
+
+  // ---- AGENT-MCP-001：Personal Agent Token 权限管理与审计 ----
+
+  async getAgentTokensOverview(): Promise<AgentTokensOverviewResponse> {
+    return request<AgentTokensOverviewResponse>('/settings/agent-tokens');
+  },
+
+  async createAgentToken(input: {
+    name: string;
+    scopes: AgentScope[];
+    note?: string | null;
+  }): Promise<CreateAgentTokenResponse> {
+    return request<CreateAgentTokenResponse>('/settings/agent-tokens', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateAgentToken(
+    id: string,
+    patch: { name?: string; scopes?: AgentScope[]; enabled?: boolean; note?: string | null },
+  ): Promise<{ token: AgentTokenItem }> {
+    return request<{ token: AgentTokenItem }>(`/settings/agent-tokens/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async revokeAgentToken(id: string): Promise<{ token: AgentTokenItem }> {
+    return request<{ token: AgentTokenItem }>(`/settings/agent-tokens/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async deleteAgentToken(id: string): Promise<{ ok: true }> {
+    return request<{ ok: true }>(`/settings/agent-tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getAgentAuditLogs(limit = 40): Promise<{ items: AgentAuditLogItem[] }> {
+    return request<{ items: AgentAuditLogItem[] }>(`/settings/agent-audit?limit=${limit}`);
+  },
+
+  // ---- SYNC-ENGINE-001：多端联网双向增量同步 ----
+  async getSyncSettings(): Promise<SyncRemoteConfigView> {
+    return request<SyncRemoteConfigView>('/settings/sync');
+  },
+  async updateSyncSettings(patch: {
+    enabled?: boolean; serverUrl?: string | null; token?: string | null; clearToken?: boolean;
+    allowLocal?: boolean; deviceName?: string; autoSyncIntervalSec?: number; resetCursors?: boolean;
+  }): Promise<SyncRemoteConfigView> {
+    return request<SyncRemoteConfigView>('/settings/sync', { method: 'PATCH', body: JSON.stringify(patch) });
+  },
+  async testSyncConnection(): Promise<SyncTestResult> {
+    return request<SyncTestResult>('/settings/sync/test', { method: 'POST', body: JSON.stringify({}) });
+  },
+  async runSyncNow(): Promise<{ summary: SyncRunSummary; status: SyncRemoteConfigView }> {
+    return request<{ summary: SyncRunSummary; status: SyncRemoteConfigView }>('/settings/sync/now', { method: 'POST', body: JSON.stringify({}) });
+  },
+  async resolveSyncConflict(id: string): Promise<{ ok: true; status: SyncRemoteConfigView }> {
+    return request<{ ok: true; status: SyncRemoteConfigView }>(`/settings/sync/conflicts/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST', body: JSON.stringify({}),
+    });
+  },
+  async actOnSyncQuarantine(
+    id: string,
+    input: {
+      action: SyncQuarantineAction; expectedLocalRevision?: number | null; expectedRemoteRevision?: number | null;
+      expectedLocalHash?: string | null; expectedRemoteHash?: string | null;
+    },
+  ): Promise<SyncQuarantineActionResult> {
+    return request<SyncQuarantineActionResult>(`/settings/sync/quarantine/${encodeURIComponent(id)}/action`, {
+      method: 'POST', body: JSON.stringify(input),
     });
   },
 };

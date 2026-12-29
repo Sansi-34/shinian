@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kind": "shinian.migration-resources",
-  "generatedAt": "2026-12-08T02:45:12.268Z",
+  "generatedAt": "2026-12-17T14:07:25.530Z",
   "generator": "scripts/ci/write-expected-migration-resources.mjs",
   "dirs": {
     "tenant": [
@@ -154,6 +154,51 @@
         "path": "0028_growth_diaries.sql",
         "bytes": 8870,
         "sha256": "6bbb721c1a8cc0fa77483effca7b8d036190ab208da1bfb8fe7f933894605fa1"
+      },
+      {
+        "path": "0029_fts5_search.sql",
+        "bytes": 4683,
+        "sha256": "df0608df914ccc82045576d610e47dfc88a6a0ec81b7074d3238aad95949316c"
+      },
+      {
+        "path": "0030_agent_tokens.sql",
+        "bytes": 1640,
+        "sha256": "dfefa1fdd8243000920cf95b236112822e3ec29fa65ae9dc642a6cb78ec40dbd"
+      },
+      {
+        "path": "0031_sync_engine.sql",
+        "bytes": 11399,
+        "sha256": "cb4564ed62980d326546e4bc8255253d414e568353084a0cf5402e633a296e2b"
+      },
+      {
+        "path": "0032_diary_derived_privacy_scrub.sql",
+        "bytes": 16352,
+        "sha256": "5e73b820675ac62fbcdd5a6e46034ebcd3300a8dbd7a4ca28eedaef74737e810"
+      },
+      {
+        "path": "0033_sync_pending_refs.sql",
+        "bytes": 1784,
+        "sha256": "61354f990ed6f39ea19e47f37be2e577f0d0f90d2cf4ec078183d0e291f00738"
+      },
+      {
+        "path": "0034_attempt_plan_reference.sql",
+        "bytes": 10980,
+        "sha256": "1e6f0efcbfdcf2d7475f5ad953d2bfc237505f9afad8c1658c8f3891b8570332"
+      },
+      {
+        "path": "0035_fts_projection.sql",
+        "bytes": 1343,
+        "sha256": "a81106391f03b2b4a379d85f45ec734000ea419dc0fa82385876b3ac0a1bd29f"
+      },
+      {
+        "path": "0036_sync_entity_baselines.sql",
+        "bytes": 818,
+        "sha256": "87091a46f01ac2e2b34fe4c9e906203da9cbffb668680f574ef75b6de8c91aa5"
+      },
+      {
+        "path": "0037_sync_quarantine.sql",
+        "bytes": 1351,
+        "sha256": "152fad5aa4332ad89f9a5be7ce5fa75811e1a26f2d959ba3e8fa632f85dc6118"
       },
       {
         "path": "meta/0000_snapshot.json",

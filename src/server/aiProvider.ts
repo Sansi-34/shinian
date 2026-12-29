@@ -26,8 +26,17 @@ import {
   type SendTimeAuth,
 } from './outboundGuard';
 import { resolvePolicy } from './contextPolicy';
-import { effectiveMemoryAllowed } from './workspaceSettings';
+import { effectiveMemoryAllowed, readLongTermMemoryState } from './workspaceSettings';
 import { getOfflineOnly, isLoopbackUrl } from '../core/runtimeState';
+import {
+  extractJsonObjectText,
+  parseJsonLoose,
+  sanitizeJsonCandidate,
+  stripThinkTags,
+  stripThinkTagsStreaming,
+} from '../core/jsonLoose';
+
+export { parseJsonLoose, sanitizeJsonCandidate, stripThinkTags, stripThinkTagsStreaming };
 
 export type { OutboundAttestation, OutboundGrant, OutboundLedger } from './outboundGuard';
 export { OutboundDenied } from './outboundGuard';
@@ -102,17 +111,11 @@ function invalidResponse(detail: string): AiError {
   return new AiError('invalid_response', '响应格式不支持。', detail);
 }
 
-/** 剥掉 ```json 围栏，取第一个 { 到最后一个 } 之间的内容。 */
+/** 剥掉 `<think>` 与代码围栏（兼容多围栏/未闭合围栏与外围杂文含 `{}`），提取最外层 JSON 对象文本。 */
 export function extractJsonText(raw: string): string {
-  let text = raw.trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence && fence[1]) text = fence[1].trim();
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) {
-    throw invalidResponse('模型返回内容中找不到 JSON 对象。');
-  }
-  return text.slice(start, end + 1);
+  const extracted = extractJsonObjectText(raw);
+  if (extracted) return extracted;
+  throw invalidResponse('模型返回内容中找不到 JSON 对象。');
 }
 
 function semanticError(message: string): AiError {
@@ -246,6 +249,8 @@ export type ModelCallResult = {
   durationMs: number;
   /** 本次实际生效的出站账本（未声明授权时为 null）。 */
   outbound: OutboundLedger | null;
+  /** 模型结束原因（如 stop / length），用于判断是否被 maxOutputTokens 截断。 */
+  finishReason?: string;
 };
 
 /**
@@ -261,9 +266,12 @@ export type ModelCallResult = {
  */
 function currentSendTimeAuth(): SendTimeAuth {
   try {
+    // B4：发送时复检必须如实区分「未配置（可信默认）」与「读取失败（不可信）」。
+    // 旧实现无条件 readable:true，于是库一坏，用户关闭的长期记忆在发送时被重新放行。
+    const state = readLongTermMemoryState();
     return {
       longTermMemoryEnabled: effectiveMemoryAllowed({ requestUseMemory: true, sceneAllowMemory: true }),
-      readable: true,
+      readable: state.kind === 'configured' || state.kind === 'unconfigured',
     };
   } catch {
     return { longTermMemoryEnabled: false, readable: false };
@@ -347,10 +355,13 @@ export async function callModel(
   const model = provider.chatModel(config.modelId);
   const controller = new AbortController();
   let timedOut = false;
+  // 非流式生成（如规划草案/今日规划）遇思考模型时可能需要较长时间思考后再输出，放宽至至少 90s（不影响短超时测试）
+  const effectiveTimeoutMs =
+    options.timeoutMs >= 30_000 ? Math.max(options.timeoutMs, 90_000) : options.timeoutMs;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, options.timeoutMs);
+  }, effectiveTimeoutMs);
   const onAbort = () => controller.abort();
   if (options.signal) {
     if (options.signal.aborted) controller.abort();
@@ -367,15 +378,26 @@ export async function callModel(
       maxRetries: 0,
       abortSignal: controller.signal,
     });
-    const text = result.text ?? '';
-    if (!text.trim()) {
-      throw invalidResponse('模型返回了空文本。');
+    // 仅接受模型正文。推理通道可能带有未选用的候选操作或结构化草案。
+    const text = stripThinkTags(result.text ?? '');
+    if (!text) {
+      throw invalidResponse('模型返回了空文本（可能是思考过程耗尽输出长度或上游模型无响应）。');
     }
-    return { text, usage: mapUsage(result.usage), durationMs: Date.now() - startedAt, outbound: ledger };
+    const finishReason =
+      typeof (result as { finishReason?: unknown }).finishReason === 'string'
+        ? (result as { finishReason: string }).finishReason
+        : undefined;
+    return {
+      text,
+      usage: mapUsage(result.usage),
+      durationMs: Date.now() - startedAt,
+      outbound: ledger,
+      ...(finishReason ? { finishReason } : {}),
+    };
   } catch (error) {
     // 超时优先于取消判断：超时也通过 abort 触发，但必须归类为 timeout。
     if (timedOut) {
-      throw new AiError('timeout', '请求超时。', `请求超过 ${options.timeoutMs}ms 未完成。`);
+      throw new AiError('timeout', '请求超时。', `请求超过 ${effectiveTimeoutMs}ms 未完成。`);
     }
     if (options.signal?.aborted) {
       throw new AiError('cancelled', '已取消本次生成。', '用户已取消本次生成。');
@@ -441,6 +463,7 @@ export async function streamModelText(
 
   const startedAt = Date.now();
   let full = '';
+  let visibleLength = 0;
   try {
     const result = streamText({
       model: provider.chatModel(config.modelId),
@@ -457,7 +480,11 @@ export async function streamModelText(
       resetIdle();
       if (part.type === 'text-delta') {
         full += part.text;
-        onDelta(part.text, full);
+        const visible = stripThinkTagsStreaming(full);
+        if (visible.length > visibleLength) {
+          onDelta(visible.slice(visibleLength), visible);
+          visibleLength = visible.length;
+        }
       } else if (part.type === 'error') {
         streamError = part.error;
         break;
@@ -469,9 +496,10 @@ export async function streamModelText(
     if (!sawFinish) {
       throw new AiError('incomplete_stream', '流式回复在完成前中断。', '模型响应流在结束信号前断开。');
     }
-    if (!full.trim()) throw invalidResponse('模型返回了空文本。');
+    const text = stripThinkTags(full);
+    if (!text) throw invalidResponse('模型没有返回可展示的正文。');
     const usage = await Promise.resolve(result.totalUsage).catch(() => undefined);
-    return { text: full, usage: usage ? mapUsage(usage) : null, durationMs: Date.now() - startedAt, outbound: ledger };
+    return { text, usage: usage ? mapUsage(usage) : null, durationMs: Date.now() - startedAt, outbound: ledger };
   } catch (error) {
     if (timedOut) throw new AiError('timeout', '请求超时。', `流式请求超过 ${idleTimeoutMs}ms 无数据。`);
     if (options.signal?.aborted) throw new AiError('cancelled', '已取消本次生成。', '用户已取消本次生成。');
@@ -633,7 +661,8 @@ function normalizeAssistDraft(rawDraft: z.infer<typeof assistDraftSchema>): Assi
 }
 
 export function parseAssistCaptureOutput(raw: string): { reply: string; draft: AssistDraft | null } {
-  const trimmed = raw.trim();
+  const trimmed = stripThinkTags(raw);
+  if (!trimmed) throw invalidResponse('模型没有返回可展示的正文。');
 
   // 1) 新协议：正文在前，末尾附带 <shinian_draft>...</shinian_draft>
   const tagMatch = trimmed.match(/<shinian_draft>\s*([\s\S]*?)\s*<\/shinian_draft>/i);
@@ -681,29 +710,30 @@ export function parseAssistCaptureOutput(raw: string): { reply: string; draft: A
 
 const DRAFT_OPEN_TAG = '<shinian_draft>';
 
-/** 计算流式推送期间可安全展示给用户的前缀文本，隐藏末尾草案标记及未闭合片段 */
+/** 计算流式推送期间可安全展示给用户的前缀文本，隐藏思考块、末尾草案标记及未闭合片段 */
 export function visibleReplyPrefix(raw: string): string {
-  const trimmedLeft = raw.trimStart();
+  const visible = stripThinkTagsStreaming(raw);
+  const trimmedLeft = visible.trimStart();
   if (!trimmedLeft) return '';
   // 若偶发模型按旧 JSON 顶层包壳，暂缓至结束解析出 cleanReply 再展示
   if (trimmedLeft.startsWith('{')) return '';
 
-  const lower = raw.toLowerCase();
+  const lower = visible.toLowerCase();
   const tagIdx = lower.indexOf(DRAFT_OPEN_TAG);
   if (tagIdx >= 0) {
-    return raw.slice(0, tagIdx).trimEnd();
+    return visible.slice(0, tagIdx).trimEnd();
   }
 
   // 检查末尾是否正在吐出半截 <shinian_draft> 标签前缀
-  const tailStart = Math.max(0, raw.length - DRAFT_OPEN_TAG.length);
-  const lastLt = raw.lastIndexOf('<');
+  const tailStart = Math.max(0, visible.length - DRAFT_OPEN_TAG.length);
+  const lastLt = visible.lastIndexOf('<');
   if (lastLt >= tailStart) {
-    const tailLower = raw.slice(lastLt).toLowerCase();
+    const tailLower = visible.slice(lastLt).toLowerCase();
     if (DRAFT_OPEN_TAG.startsWith(tailLower)) {
-      return raw.slice(0, lastLt).trimEnd();
+      return visible.slice(0, lastLt).trimEnd();
     }
   }
-  return raw;
+  return visible;
 }
 
 function buildAssistUserPrompt(input: {
@@ -1361,12 +1391,13 @@ export async function streamAssistCaptureWithAi(
       throw streamError;
     }
 
-    if (!fullRaw.trim()) {
-      throw invalidResponse('模型返回了空文本。');
+    const fullText = stripThinkTags(fullRaw);
+    if (!fullText) {
+      throw invalidResponse('模型没有返回可展示的正文。');
     }
 
     const hasUnclosedDraft =
-      fullRaw.includes('<shinian_draft>') && !fullRaw.includes('</shinian_draft>');
+      fullText.includes('<shinian_draft>') && !fullText.includes('</shinian_draft>');
     if (!sawFinish || finishReason === 'error' || hasUnclosedDraft) {
       throw new AiError(
         'incomplete_stream',
@@ -1378,7 +1409,7 @@ export async function streamAssistCaptureWithAi(
     }
 
     const totalUsage = await Promise.resolve(result.totalUsage).catch(() => undefined);
-    const parsed = parseAssistCaptureOutput(fullRaw);
+    const parsed = parseAssistCaptureOutput(fullText);
     const outbound = assistOutboundReport(grant, filter, (input.history ?? []).length, gate);
     return {
       reply: parsed.reply,

@@ -10,15 +10,17 @@
   font-weight: 500;
 }
 
-/* 左栏行：克制中性选中态，无蓝框外晕 */
+/* 左栏行：Apple Notes × Bear 柔和圆润胶囊选中态 */
 .v2-leftItem {
   display: block;
-  margin: 2px var(--sp-2);
+  margin: 3px var(--sp-2);
   padding: 9px var(--sp-3);
-  border-radius: var(--r-1);
+  border-radius: 10px;
   color: inherit;
   text-decoration: none;
-  transition: background 120ms var(--ease-out);
+  transition:
+    background 160ms var(--ease-native, var(--ease-out)),
+    box-shadow 160ms var(--ease-native, var(--ease-out));
 }
 .v2-leftItem:hover {
   background: var(--hover);
@@ -28,8 +30,9 @@
   outline-offset: -2px;
 }
 .v2-leftItem[aria-current='page'] {
-  background: var(--hover);
-  box-shadow: inset 2px 0 0 var(--ink);
+  background: var(--raise);
+  box-shadow: var(--shadow-card);
+  font-weight: 500;
 }
 .v2-leftTitle {
   display: -webkit-box;
@@ -812,6 +815,25 @@ a.v2-groupItem:hover {
   color: var(--cta-ink);
   border-color: transparent;
 }
+.v2-root .modal-backdrop .modal,
+.v2-root .topic-export-panel {
+  --paper: var(--raise-2);
+  --paper-2: var(--raise);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-2);
+  --text-helper: var(--ink-3);
+  overscroll-behavior: contain;
+}
+.v2-root .experience-editor .experience-user-note,
+.v2-root .experience-editor .experience-model-note {
+  color: var(--ink-2);
+  background: var(--bg);
+}
+.v2-root .modal-backdrop .experience-editor {
+  padding-bottom: 0;
+  scroll-padding-bottom: 84px;
+}
+.v2-root .modal-backdrop .modal .modal-actions,
 .v2-root .modal-backdrop .modal .form-actions,
 .v2-root .modal-backdrop .modal .row-actions,
 .v2-root .topic-export-footer {
@@ -820,7 +842,7 @@ a.v2-groupItem:hover {
   z-index: 2;
   background: var(--raise-2);
   padding-top: 10px;
-  padding-bottom: max(4px, env(safe-area-inset-bottom));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
 }
 @media (max-width: 900px) {

@@ -6,7 +6,7 @@
  *
  * 严格隔离：全部文件操作只在 `os.tmpdir()` 临时目录执行，绝不触碰仓库 `db/`、`backups/` 或真实密钥。
  */
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,6 +36,7 @@ import {
   restoreOfflineBackup,
   verifyOfflineBackup,
 } from '../../desktop/offlineBackup.ts';
+import { mayRestartAfterMaintenance, runOfflineMaintenance } from '../../desktop/recovery/maintenanceOutcome.ts';
 import {
   CONTROL_DB_FILE_NAME,
   SHINIAN_DIR_NAME,
@@ -506,3 +507,457 @@ test('B08 桌面护栏：已移除 packaged-unavailable 占位阻断且 4 个新
   assert.equal(mainSource.includes('withStoppedCoreForMaintenance'), true, '应走停 Core 维护编排');
   assert.equal(mainSource.includes('assertBundleInsideActiveBackupsDir'), true, '恢复路径必须限制在 backupsDir 内');
 });
+
+// 只改变本测试工作空间中一段已知内容的写入结果，不干扰清单和其他文件。
+function injectWrite(t: TestContext, text: string, mode: 'short' | 'zero' | 'corrupt') {
+  const original = fs.writeSync;
+  const expected = Buffer.from(text);
+  let hits = 0;
+  t.mock.method(fs, 'writeSync', (...args: unknown[]) => {
+    const [fd, data, offset = 0, length] = args;
+    if (typeof fd === 'number' && Buffer.isBuffer(data) && typeof offset === 'number' &&
+        length === expected.length && data.subarray(offset, offset + expected.length).equals(expected)) {
+      if (++hits > 1) throw new Error('不能在没有写入进展的情况下循环');
+      if (mode === 'zero') return 0;
+      if (mode === 'short') return original(fd, data, offset, 3);
+      const altered = Buffer.from(expected);
+      altered[0] = 0;
+      return original(fd, altered, 0, altered.length);
+    }
+    return Reflect.apply(original, fs, args);
+  });
+  return () => hits;
+}
+
+function backupFixture(v: ReturnType<typeof createFakeVault>) {
+  return { vault: v.info, backupsDir: v.backupsDir, appVersion: '0.1.5', writersConfirmedStopped: true };
+}
+
+test('B09 数据库只写入部分字节时补写余量，备份本身必须可通过验证', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const hits = injectWrite(t, 'SQLITE_TENANT_V1_RECORDS', 'short');
+    const result = createOfflineBackup(backupFixture(v));
+    assert.equal(hits(), 1);
+    assert.ok(result.ok);
+    assert.equal(fs.readFileSync(path.join(result.bundlePath, TENANT_DB_FILE_NAME), 'utf8'), 'SQLITE_TENANT_V1_RECORDS');
+    assert.ok(verifyOfflineBackup(result.bundlePath).ok);
+  }));
+
+test('B10 附件写入无进展时立即失败，不发布不完整备份', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const hits = injectWrite(t, 'attachment-v1', 'zero');
+    const result = createOfflineBackup(backupFixture(v));
+    assert.equal(hits(), 1);
+    assert.ok(!result.ok);
+    assert.equal(result.code, 'backup_io_failed');
+    assert.deepEqual(fs.readdirSync(v.backupsDir), []);
+    assert.equal(fs.readFileSync(path.join(v.attachmentsDir, 'note.txt'), 'utf8'), 'attachment-v1');
+  }));
+
+test('B11 恢复前的安全副本即使长度正确，内容不一致也禁止覆盖现有数据库', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const options = backupFixture(v);
+    const backup = createOfflineBackup(options);
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '最新记录');
+    const hits = injectWrite(t, '最新记录', 'corrupt');
+    const result = restoreOfflineBackup({ ...options, bundlePath: backup.bundlePath });
+    assert.equal(hits(), 1);
+    assert.ok(!result.ok);
+    assert.equal(result.code, 'restore_safety_backup_failed');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '最新记录');
+    assert.deepEqual(fs.readdirSync(v.backupsDir), [path.basename(backup.bundlePath)]);
+  }));
+
+test('B12 恢复暂存写入不完整时原件保持原位，不能把损坏的附件替换进去', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const options = backupFixture(v);
+    const backup = createOfflineBackup(options);
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    const note = path.join(v.attachmentsDir, 'note.txt');
+    fs.writeFileSync(tenant, '当前记录');
+    fs.writeFileSync(note, '本地附件');
+    const inode = fs.statSync(tenant, { bigint: true }).ino;
+    const hits = injectWrite(t, 'attachment-v1', 'corrupt');
+    const result = restoreOfflineBackup({ ...options, bundlePath: backup.bundlePath });
+    assert.equal(hits(), 1);
+    assert.ok(!result.ok);
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '当前记录');
+    assert.equal(fs.statSync(tenant, { bigint: true }).ino, inode);
+    assert.equal(fs.readFileSync(note, 'utf8'), '本地附件');
+    assert.ok(!fs.readdirSync(v.shinianDir).some(name => /^\.(?:restore-staging|attachments-restoring)-/.test(name)));
+    assert.ok(verifyOfflineBackup(backup.bundlePath).ok);
+  }));
+
+test('B13 目标数据库被占用时绝不删除原件，已换入的文件从安全副本回滚', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const options = backupFixture(v);
+    const backup = createOfflineBackup(options);
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    const control = path.join(v.shinianDir, CONTROL_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '占用中的原库');
+    fs.writeFileSync(control, '当前控制库');
+    const before = fs.statSync(tenant, { bigint: true }).ino;
+    const rename = fs.renameSync;
+    let attempts = 0;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      if (dest === tenant && String(src).includes('.restore-staging-')) {
+        attempts++;
+        throw Object.assign(new Error('模拟文件正被占用'), { code: 'EBUSY' });
+      }
+      rename(src, dest);
+    });
+    const res = restoreOfflineBackup({ ...options, bundlePath: backup.bundlePath });
+    assert.ok(!res.ok);
+    assert.equal(res.code, 'restore_failed_rolled_back');
+    assert.equal(attempts, 1);
+    assert.equal(fs.statSync(tenant, { bigint: true }).ino, before);
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '占用中的原库');
+    assert.equal(fs.readFileSync(control, 'utf8'), '当前控制库');
+    assert.ok(res.safetyBackupPath && verifyOfflineBackup(res.safetyBackupPath).ok);
+  }));
+
+test('B14 身份编号相同但本机密钥不同，恢复前拒绝写入或创建回滚点', () =>
+  withTempDir((dir) => {
+    const source = createFakeVault(path.join(dir, 'source'));
+    const target = createFakeVault(path.join(dir, 'target'), { vaultId: source.vaultId });
+    const backup = createOfflineBackup(backupFixture(source));
+    assert.ok(backup.ok);
+    const tenant = path.join(target.shinianDir, TENANT_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '目标库');
+    const res = restoreOfflineBackup({ ...backupFixture(target), bundlePath: backup.bundlePath });
+    assert.ok(!res.ok);
+    assert.equal(res.code, 'restore_vault_mismatch');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '目标库');
+    assert.deepEqual(fs.readdirSync(target.backupsDir), []);
+  }));
+
+test('B15 清单工作空间编号与包内身份文件不一致时停止恢复', () =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const result = createOfflineBackup(backupFixture(v));
+    assert.ok(result.ok);
+    const manifest = path.join(result.bundlePath, 'manifest.json');
+    const doc = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    doc.vaultId = randomUUID();
+    fs.writeFileSync(manifest, JSON.stringify(doc));
+    assert.equal(verifyOfflineBackup(result.bundlePath).ok, false);
+  }));
+
+test('B16 当前目录身份发生变化或附件目录异常时不产生看似成功的完整备份', () =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const current = backupFixture(v);
+    assert.ok(!createOfflineBackup({ ...current, vault: { ...current.vault, vaultId: randomUUID() } }).ok);
+    fs.renameSync(v.attachmentsDir, path.join(v.shinianDir, 'old-attachments'));
+    fs.writeFileSync(v.attachmentsDir, '附件目录被同名文件占用');
+    assert.ok(!createOfflineBackup(current).ok);
+    assert.deepEqual(fs.readdirSync(v.backupsDir), []);
+  }));
+
+test('B17 覆盖多块二进制、零字节附件、中文子目录和最后一个不完整块', () =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const subdir = path.join(v.attachmentsDir, '资料 目录');
+    fs.mkdirSync(subdir);
+    const attachment = path.join(subdir, '跨块.bin');
+    const expected = Buffer.alloc(2 * 1024 * 1024 + 17, Buffer.from([0, 47, 203, 255, 123]));
+    fs.writeFileSync(attachment, expected);
+    fs.writeFileSync(path.join(subdir, '空文件'), '');
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    assert.ok(verifyOfflineBackup(backup.bundlePath).ok);
+    fs.writeFileSync(attachment, '最近编辑');
+    const result = restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath });
+    assert.ok(result.ok);
+    assert.ok(fs.readFileSync(attachment).equals(expected));
+    assert.equal(fs.statSync(path.join(subdir, '空文件')).size, 0);
+  }));
+
+test('B18 备份清单写后内容不一致时阻止发布，不能用写入后的摘要掩盖错误', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const rename = fs.renameSync;
+    let damaged = 0;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      rename(src, dest);
+      if (path.basename(String(dest)) === 'manifest.json') {
+        fs.appendFileSync(dest, ' ');
+        damaged++;
+      }
+    });
+    const result = createOfflineBackup(backupFixture(v));
+    assert.equal(damaged, 1);
+    assert.ok(!result.ok);
+    assert.deepEqual(fs.readdirSync(v.backupsDir), []);
+  }));
+
+test('B19 备份列表标记截断、缺失和身份不匹配的备份，完整备份仍可选择', () =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = () => {
+      const result = createOfflineBackup(backupFixture(v));
+      assert.ok(result.ok);
+      return result.bundlePath;
+    };
+    const [valid, short, missing] = [backup(), backup(), backup()] as const;
+    fs.truncateSync(path.join(short, 'attachments', 'note.txt'), 3);
+    fs.unlinkSync(path.join(missing, CONTROL_DB_FILE_NAME));
+    const list = listOfflineBackups(v.backupsDir, v.info);
+    assert.equal(list.length, 3);
+    assert.deepEqual(list.filter(item => item.restorable).map(item => item.bundlePath), [valid]);
+    for (const item of list.filter(item => !item.restorable)) assert.ok(item.note);
+    const other = createFakeVault(path.join(dir, 'other'), { vaultId: v.vaultId });
+    const mismatched = listOfflineBackups(v.backupsDir, other.info).find(item => item.bundlePath === valid);
+    assert.equal(mismatched?.restorable, false);
+    assert.match(mismatched?.note ?? '', /密钥/);
+  }));
+
+test('B20 列表不读取普通附件内容，同长度损坏由恢复前全量校验拦截', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const entry = path.join(backup.bundlePath, 'attachments', 'note.txt');
+    fs.writeFileSync(entry, 'attachment-v2');
+    const open = fs.openSync;
+    let opens = 0;
+    t.mock.method(fs, 'openSync', (...args: unknown[]) => {
+      if (args[0] === entry) opens++;
+      return Reflect.apply(open, fs, args);
+    });
+    assert.equal(listOfflineBackups(v.backupsDir, v.info)[0]?.restorable, true);
+    assert.equal(opens, 0);
+    const result = restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath });
+    assert.ok(!result.ok);
+    assert.equal(result.code, 'restore_bundle_corrupt');
+    assert.ok(opens > 0);
+    assert.deepEqual(fs.readdirSync(v.backupsDir), [backup.bundleName]);
+    assert.equal(fs.readFileSync(path.join(v.attachmentsDir, 'note.txt'), 'utf8'), 'attachment-v1');
+  }));
+
+test('B21 安全副本完成后才出现的非空日志不能被删除，恢复前停止替换', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '尚未保存到旧备份中的新内容');
+    const controlShm = path.join(v.shinianDir, CONTROL_DB_FILE_NAME + '-shm');
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      rename(src, dest);
+      if (path.basename(String(dest)) === 'manifest.json') {
+        fs.writeFileSync(controlShm, '缓存');
+        fs.writeFileSync(tenant + '-wal', '未刷盘事务');
+      }
+    });
+    const res = restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath });
+    assert.ok(!res.ok);
+    assert.equal(res.code, 'restore_staging_failed');
+    assert.equal(fs.readFileSync(tenant + '-wal', 'utf8'), '未刷盘事务');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '尚未保存到旧备份中的新内容');
+    assert.equal(fs.readFileSync(controlShm, 'utf8'), '缓存');
+    assert.ok(res.safetyBackupPath && verifyOfflineBackup(res.safetyBackupPath).ok);
+  }));
+
+test('B22 历史备份子目录被换成指向外部的链接时拒绝列为可恢复', () =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const child = path.join(backup.bundlePath, 'attachments', '2026');
+    const outside = path.join(dir, 'outside');
+    fs.renameSync(child, outside);
+    fs.symlinkSync(outside, child, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(listOfflineBackups(v.backupsDir, v.info)[0]?.restorable, false);
+    assert.equal(verifyOfflineBackup(backup.bundlePath).ok, false);
+    assert.equal(fs.readFileSync(path.join(outside, 'pdf', 'paper.pdf'), 'utf8'), '%PDF-1.7-v1');
+  }));
+
+test('B23 备份期间其他写入者生成日志时停止发布，完整保留日志和数据库', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    const write = fs.writeSync;
+    t.mock.method(fs, 'writeSync', (...args: unknown[]) => {
+      const data = args[1];
+      if (Buffer.isBuffer(data) && data.subarray(0, 13).toString() === 'attachment-v1') {
+        fs.writeFileSync(tenant + '-wal', '新事务', { flag: 'wx' });
+      }
+      return Reflect.apply(write, fs, args);
+    });
+    const result = createOfflineBackup(backupFixture(v));
+    assert.ok(!result.ok);
+    assert.deepEqual(fs.readdirSync(v.backupsDir), []);
+    assert.equal(fs.readFileSync(tenant + '-wal', 'utf8'), '新事务');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), 'SQLITE_TENANT_V1_RECORDS');
+  }));
+
+test('B24 确认后同一路径被另一份合法备份替换时拒绝，并保留原库可用状态', () =>
+  withTempDir(async (dir) => {
+    const v = createFakeVault(dir);
+    const options = backupFixture(v);
+    const source = createOfflineBackup(options);
+    assert.ok(source.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '另一份合法备份');
+    const other = createOfflineBackup(options);
+    assert.ok(other.ok);
+    fs.writeFileSync(tenant, '当前，尚未备份');
+    const input = { bundlePath: source.bundlePath, expectedManifestSha256: source.manifestSha256 };
+    fs.renameSync(source.bundlePath, path.join(v.backupsDir, 'earlier'));
+    fs.renameSync(other.bundlePath, source.bundlePath);
+    assert.ok(verifyOfflineBackup(source.bundlePath).ok);
+    const task = await runOfflineMaintenance(() => restoreOfflineBackup({ ...options, ...input }), true);
+    assert.ok(task.returned && !task.result.ok);
+    assert.equal(task.result.code, 'restore_bundle_changed');
+    assert.equal(task.outcome.kind, 'no-write');
+    assert.equal(fs.readdirSync(v.backupsDir).length, 2);
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '当前，尚未备份');
+    const refreshed = await runOfflineMaintenance(() => restoreOfflineBackup({
+      ...options, ...input, expectedManifestSha256: other.manifestSha256,
+    }), true);
+    assert.ok(refreshed.returned && refreshed.result.ok);
+    assert.equal(refreshed.outcome.kind, 'committed-verified');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '另一份合法备份');
+  }));
+
+test('B25 恢复抛错、返回未完成或安全副本路径已存在时，主进程不得误判为未写入', async () => {
+  const fault = new Error('替换中意外中断');
+  const interrupted = await runOfflineMaintenance(async () => { throw fault; }, true);
+  assert.ok(!interrupted.returned);
+  assert.equal(interrupted.error, fault);
+  const incomplete = await runOfflineMaintenance(() => ({
+    ok: false, code: 'restore_failed', message: '自动回滚失败', safetyBackupPath: 'pre-restore-example',
+  }), true);
+  assert.ok(incomplete.outcome.kind === 'incomplete');
+  assert.equal(incomplete.outcome.detail, '自动回滚失败');
+  assert.equal(incomplete.outcome.safetyBackupPath, 'pre-restore-example');
+  const conflict = await runOfflineMaintenance(() => ({
+    ok: false, rejectedBeforeWrite: true as const, safetyBackupPath: 'pre-restore-example',
+  }), true);
+  for (const { outcome } of [interrupted, incomplete, conflict]) {
+    assert.equal(outcome.kind, 'incomplete');
+    assert.equal(mayRestartAfterMaintenance({
+      outcome, sessionState: 'writable', exitLatch: false, vaultSessionPresent: true, coreIsNull: true,
+    }).allowed, false);
+  }
+});
+
+test('B26 安全副本完成后附件发生等长变更时，变化后的附件和当前数据库原样保留', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    const note = path.join(v.attachmentsDir, 'note.txt');
+    fs.writeFileSync(tenant, '较新的数据库');
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      rename(src, dest);
+      if (path.basename(String(dest)) === 'manifest.json') {
+        fs.writeFileSync(note, 'attachment-v2');
+        fs.utimesSync(note, new Date(), new Date('2025-01-02T12:00:00Z'));
+      }
+    });
+    const result = restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath });
+    assert.ok(!result.ok);
+    assert.equal(result.code, 'restore_staging_failed');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '较新的数据库');
+    assert.equal(fs.readFileSync(note, 'utf8'), 'attachment-v2');
+    assert.equal(fs.readdirSync(v.shinianDir).some(entry => entry.includes('-restoring-') || entry.includes('-staging-')), false);
+  }));
+
+test('B27 写清单没有进展时中止并清理半成品，历史缺清单的备份仍列出故障原因', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const write = fs.writeSync;
+    let hits = 0;
+    t.mock.method(fs, 'writeSync', (...args: unknown[]) => {
+      const bytes = args[1];
+      if (Buffer.isBuffer(bytes) && bytes.subarray(0, 64).toString().includes('"manifestFormat": 2')) {
+        if (++hits > 1) throw new Error('不能无进展地循环');
+        return 0;
+      }
+      return Reflect.apply(write, fs, args);
+    });
+    const res = createOfflineBackup(backupFixture(v));
+    assert.ok(!res.ok);
+    assert.equal(hits, 1);
+    assert.deepEqual(fs.readdirSync(v.backupsDir), []);
+    for (const prefix of ['offline-backup-', 'pre-restore-', 'unrelated-']) fs.mkdirSync(path.join(v.backupsDir, prefix + 'test'));
+    const list = listOfflineBackups(v.backupsDir, v.info);
+    assert.equal(list.length, 2);
+    assert.ok(list.every(item => !item.restorable && item.note?.includes('缺失')));
+  }));
+
+test('B28 换入附件目录时被占用，原目录、两份库和身份文件都回到恢复前的字节', (t) =>
+  withTempDir((dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    const control = path.join(v.shinianDir, CONTROL_DB_FILE_NAME);
+    const note = path.join(v.attachmentsDir, 'note.txt');
+    const identity = path.join(v.shinianDir, VAULT_JSON_FILE_NAME);
+    fs.writeFileSync(tenant, '当前租户库');
+    fs.writeFileSync(control, '当前控制库');
+    fs.writeFileSync(note, '当前附件');
+    fs.appendFileSync(identity, '\n');
+    const before = [tenant, control, note, identity].map(file => ({ file, content: fs.readFileSync(file) }));
+    const rename = fs.renameSync;
+    let failures = 0;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      if (String(dest) === v.attachmentsDir && path.basename(String(src)).startsWith('.attachments-restoring-')) {
+        failures++;
+        throw Object.assign(new Error('附件被占用'), { code: 'EBUSY' });
+      }
+      rename(src, dest);
+    });
+    const res = restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath });
+    assert.ok(!res.ok);
+    assert.equal(failures, 1);
+    assert.equal(res.code, 'restore_failed_rolled_back');
+    for (const { file, content } of before) assert.deepEqual(fs.readFileSync(file), content);
+    assert.ok(res.safetyBackupPath && verifyOfflineBackup(res.safetyBackupPath).ok);
+  }));
+
+test('B29 回滚时附件路径被新目录占用，保留两套文件、回滚已换入的数据库，不报告回滚成功', (t) =>
+  withTempDir(async (dir) => {
+    const v = createFakeVault(dir);
+    const backup = createOfflineBackup(backupFixture(v));
+    assert.ok(backup.ok);
+    const tenant = path.join(v.shinianDir, TENANT_DB_FILE_NAME);
+    fs.writeFileSync(tenant, '更新后的数据库');
+    fs.writeFileSync(path.join(v.attachmentsDir, 'note.txt'), '更新后的附件');
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (src: fs.PathLike, dest: fs.PathLike) => {
+      if (String(dest) === v.attachmentsDir && path.basename(String(src)).startsWith('.attachments-restoring-')) {
+        fs.mkdirSync(v.attachmentsDir);
+        fs.writeFileSync(path.join(v.attachmentsDir, 'other.txt'), '并发写入');
+        throw Object.assign(new Error('目录已被重建'), { code: 'EEXIST' });
+      }
+      rename(src, dest);
+    });
+    const run = await runOfflineMaintenance(() => restoreOfflineBackup({ ...backupFixture(v), bundlePath: backup.bundlePath }), true);
+    assert.ok(run.returned && !run.result.ok);
+    assert.equal(run.result.code, 'restore_failed');
+    assert.equal(run.outcome.kind, 'incomplete');
+    assert.equal(fs.readFileSync(tenant, 'utf8'), '更新后的数据库');
+    const stage = fs.readdirSync(v.shinianDir).find(item => item.startsWith('.restore-staging-'));
+    assert.ok(stage);
+    const previous = fs.readdirSync(path.join(v.shinianDir, stage)).find(item => item.startsWith('.attachments-previous-'));
+    assert.ok(previous);
+    assert.equal(fs.readFileSync(path.join(v.shinianDir, stage, previous, 'note.txt'), 'utf8'), '更新后的附件');
+    assert.equal(fs.readFileSync(path.join(v.attachmentsDir, 'other.txt'), 'utf8'), '并发写入');
+    assert.ok(run.result.safetyBackupPath && verifyOfflineBackup(run.result.safetyBackupPath).ok);
+  }));

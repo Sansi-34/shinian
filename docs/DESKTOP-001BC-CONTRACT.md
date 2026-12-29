@@ -4,7 +4,7 @@
 > 前置：`output/desktop-001a/SHINIAN-DESKTOP-001A.md`（已完成，`desktop/*` 与 `src/core/*` 已存在）
 > 依据：`docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md` §6 / §9.2 / §9.3；`docs/DESKTOP-001A-CONTRACT.md`；`docs/DESKTOP-001A-VAULT-CONTRACT.md`
 > 负责人：Lead · 并行工作流：SHELL-IPC / CORE-LIFECYCLE / VAULT-WORKSPACE / KEYSTORE / FRONTEND-CONTRACT
-> 日期：2026-11-30 · Asia/Shanghai · 项目：`D:\联动日程表`
+> 日期：2026-11-30 · Asia/Shanghai · 项目：拾念 SHINIAN
 
 ---
 

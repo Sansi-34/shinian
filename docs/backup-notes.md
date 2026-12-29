@@ -76,7 +76,7 @@ node scripts/restore.mjs --backup "<repo>\backups\shinian-backup-20260101-120000
        $env:PORT="3001"
        npm run serve
      bash:
-       DATABASE_URL="D:/联动日程表/db/restored-20260101-120000.sqlite" PORT=3001 npm run serve
+       DATABASE_URL="$PWD/db/restored-20260101-120000.sqlite" PORT=3001 npm run serve
 4) 在 3001 端口检查记录、引用、归档与写入均正常后，再停旧服务并切换正式路径。
 5) 不要用恢复文件直接覆盖旧库，也不要在旧服务仍写入时移动/删除旧库文件。
 ```

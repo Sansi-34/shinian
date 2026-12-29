@@ -10,6 +10,7 @@ import type {
 import { formatTime } from '../../types';
 import { useMcpToolsEnabled } from '../preferences';
 import { toolHumanLabel } from './CompanionToolStatus';
+import styles from './ToolsMcpSettingsSection.module.css';
 
 function errMsg(e: unknown, fallback: string): string {
   if (e instanceof ApiError) {
@@ -200,13 +201,13 @@ export default function ToolsMcpSettingsSection() {
   }
 
   return (
-    <section className="section info-section" data-testid="settings-tools-mcp-section">
-      <div className="section-head">
-        <h3>工具能力与外部连接（MCP）</h3>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+    <section className={styles.panel} data-testid="settings-tools-mcp-section">
+      <div className={styles.head}>
+        <h3 className={styles.title}>工具能力与外部连接（MCP）</h3>
+        <div className={styles.headActions}>
           <button
             type="button"
-            className="btn small"
+            className={styles.btn}
             onClick={() => setShowInternal((v) => !v)}
             data-testid="settings-toggle-internal-tools"
           >
@@ -214,7 +215,7 @@ export default function ToolsMcpSettingsSection() {
           </button>
           <button
             type="button"
-            className="btn small"
+            className={styles.btn}
             onClick={() => setAddOpen((v) => !v)}
             data-testid="settings-add-mcp-btn"
           >
@@ -223,38 +224,16 @@ export default function ToolsMcpSettingsSection() {
         </div>
       </div>
 
-      <p className="info-text">
+      <p className={styles.lead}>
         AI 伙伴在需要查询记录、主题或可用时间时，会在受控范围内使用内置只读工具。所有正式业务修改（计划、日程、记忆、知识关联）均不开放给模型直接写入，必须经过你的明确确认。使用第三方外部 MCP 工具时，相关查询参数可能会发送给该外部服务端点。
       </p>
 
       {/* 服务端真实外部 MCP 执行总闸门状态（严禁将连接成功伪装成执行授权） */}
-      <div
-        style={{
-          marginTop: 10,
-          marginBottom: 10,
-          padding: '9px 12px',
-          borderRadius: 8,
-          border: '1px solid var(--line)',
-          background: 'var(--sunk)',
-          fontSize: 12.5,
-          lineHeight: 1.55,
-        }}
-        data-testid="settings-mcp-execution-policy"
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+      <div className={styles.policyBox} data-testid="settings-mcp-execution-policy">
+        <div className={styles.policyHead}>
           <strong>外部 MCP 部署闸门与执行权限：</strong>
           <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              padding: '1px 8px',
-              borderRadius: 999,
-              fontSize: 11.5,
-              fontWeight: 600,
-              border: '1px solid var(--line)',
-              background: mcpExecutionEnabled && mcpWriteExecutionEnabled ? 'var(--accent-soft)' : 'var(--raise)',
-              color: mcpExecutionEnabled && mcpWriteExecutionEnabled ? 'var(--accent)' : 'var(--ink-2)',
-            }}
+            className={`${styles.policyBadge}${mcpExecutionEnabled && mcpWriteExecutionEnabled ? ' ' + styles.policyBadgeOpen : ''}`}
             data-testid="settings-mcp-policy-badge"
           >
             {!mcpExecutionEnabled
@@ -263,12 +242,12 @@ export default function ToolsMcpSettingsSection() {
                 ? '部署允许执行（仍需本轮授权）'
                 : '当前禁止执行（仅开执行闸门，写操作闸门关闭）'}
           </span>
-          <span className="muted" style={{ fontSize: 11.5 }} data-testid="settings-mcp-gates-detail">
+          <span className={styles.policyGates} data-testid="settings-mcp-gates-detail">
             执行总闸门：{mcpExecutionEnabled ? '开启' : '关闭'} · 写操作闸门：
             {mcpWriteExecutionEnabled ? '开启' : '关闭'}
           </span>
         </div>
-        <span className="muted">
+        <span>
           {!mcpExecutionEnabled
             ? '服务端默认关闭第三方 MCP 工具执行（SHINIAN_ALLOW_MCP_EXECUTION 与 SHINIAN_ALLOW_MCP_WRITE_EXECUTION 均未开启）。你仍可配置、测试连接并发现工具，但所有外部调用均会被执行器拒绝；「已连接 / 已发现工具」绝不代表「允许执行」。'
             : !mcpWriteExecutionEnabled
@@ -278,12 +257,7 @@ export default function ToolsMcpSettingsSection() {
       </div>
 
       <label
-        className="checkbox-row"
-        style={{
-          marginTop: 6,
-          marginBottom: 8,
-          opacity: mcpExecutionEnabled && mcpWriteExecutionEnabled ? 1 : 0.65,
-        }}
+        className={`${styles.checkRow}${!mcpExecutionEnabled || !mcpWriteExecutionEnabled ? ' ' + styles.checkRowDisabled : ''}`}
       >
         <input
           type="checkbox"
@@ -300,38 +274,26 @@ export default function ToolsMcpSettingsSection() {
       </label>
 
       {!mcpAllowLocal && (
-        <p className="hint">
-          网络边界：当前服务端默认拦截本机/内网 MCP 地址；如需连接本地 MCP 服务，请在启动环境变量中显式设置{' '}
-          <code>SHINIAN_MCP_ALLOW_LOCAL=1</code>。
+        <p className={styles.hint}>
+          网络边界：当前服务端默认拦截本机/内网 MCP 地址；如需连接本地 MCP 服务，请在启动环境变量中显式设置
+          <code className={styles.inlineCode}>SHINIAN_MCP_ALLOW_LOCAL=1</code>。
         </p>
       )}
 
       {notice && (
-        <p className="ok-msg" role="status" style={{ marginTop: 8 }}>
+        <p className={styles.okMsg} role="status">
           {notice}
         </p>
       )}
       {error && (
-        <p className="error-msg" role="alert" style={{ marginTop: 8 }}>
+        <p className={styles.errMsg} role="alert">
           {error}
         </p>
       )}
 
       {addOpen && (
-        <form
-          onSubmit={handleAddServer}
-          style={{
-            marginTop: 12,
-            padding: 12,
-            borderRadius: 8,
-            border: '1px solid var(--line)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-          data-testid="settings-mcp-form"
-        >
-          <div className="field">
+        <form onSubmit={handleAddServer} className={styles.addForm} data-testid="settings-mcp-form">
+          <div className={styles.field}>
             <label>服务名称</label>
             <input
               type="text"
@@ -342,7 +304,7 @@ export default function ToolsMcpSettingsSection() {
               required
             />
           </div>
-          <div className="field">
+          <div className={styles.field}>
             <label>HTTP Endpoint 地址</label>
             <input
               type="url"
@@ -353,7 +315,7 @@ export default function ToolsMcpSettingsSection() {
               required
             />
           </div>
-          <div className="field">
+          <div className={styles.field}>
             <label>访问凭据 Token（可选，AES-256-GCM 加密存储）</label>
             <input
               type="password"
@@ -362,8 +324,8 @@ export default function ToolsMcpSettingsSection() {
               placeholder="Bearer Token（如无需鉴权可留空）"
             />
           </div>
-          <div className="row-actions">
-            <button type="submit" className="btn primary" disabled={busyId === 'create'}>
+          <div className={styles.formActions}>
+            <button type="submit" className={`${styles.btn} ${styles.primaryBtn}`} disabled={busyId === 'create'}>
               {busyId === 'create' ? '保存中…' : '保存外部连接'}
             </button>
           </div>
@@ -371,7 +333,7 @@ export default function ToolsMcpSettingsSection() {
       )}
 
       {!loading && servers.length > 0 && (
-        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className={styles.serverList}>
           {servers.map((srv) => {
             const disabledSet = new Set(srv.disabledTools ?? []);
             const serverRegTools = allTools.filter((item) => item.source === 'mcp' && item.serverId === srv.id);
@@ -428,35 +390,20 @@ export default function ToolsMcpSettingsSection() {
             return (
               <div
                 key={srv.id}
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--line)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
+                className={styles.serverCard}
                 data-testid={`mcp-server-item-${srv.id}`}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
+                <div className={styles.serverHead}>
                   <div>
                     <strong>{srv.name}</strong>{' '}
-                    <span className="muted" style={{ fontSize: 12 }}>
+                    <span className={styles.serverMeta}>
                       · {srv.endpoint}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <div className={styles.headActions}>
                     <button
                       type="button"
-                      className="btn small"
+                      className={styles.btn}
                       disabled={busyId === srv.id}
                       onClick={() => void handleTestServer(srv)}
                       data-testid={`mcp-server-test-${srv.id}`}
@@ -465,7 +412,7 @@ export default function ToolsMcpSettingsSection() {
                     </button>
                     <button
                       type="button"
-                      className="btn small"
+                      className={styles.btn}
                       disabled={busyId === srv.id}
                       onClick={() => void handleToggleServer(srv)}
                     >
@@ -473,7 +420,7 @@ export default function ToolsMcpSettingsSection() {
                     </button>
                     <button
                       type="button"
-                      className="btn small danger-outline"
+                      className={`${styles.btn} ${styles.dangerBtn}`}
                       disabled={busyId === srv.id}
                       onClick={() => void handleDeleteServer(srv)}
                     >
@@ -484,7 +431,7 @@ export default function ToolsMcpSettingsSection() {
 
                 {/* 明确区分 5 种状态：已配置 / 已连接 / 已发现工具 / 允许执行 / 当前禁止执行 */}
                 <div
-                  style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}
+                  className={styles.badgeRow}
                   data-testid="mcp-server-status-badges"
                 >
                   <span style={pillStyle(false, false)} data-testid="mcp-badge-configured">
@@ -507,12 +454,12 @@ export default function ToolsMcpSettingsSection() {
                 </div>
 
                 {srv.lastError && (
-                  <p className="error-msg" style={{ margin: 0, fontSize: 12 }}>
+                  <p className={styles.errMsg}>
                     最近错误：{srv.lastError}
                   </p>
                 )}
                 {srv.tools.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                  <div className={styles.toolGrid}>
                     {srv.tools.map((t) => {
                       const isToolOn = !disabledSet.has(t.name);
                       const reg = regByName.get(t.name);
@@ -537,15 +484,7 @@ export default function ToolsMcpSettingsSection() {
                       return (
                         <label
                           key={t.name}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            fontSize: 12,
-                            padding: '2px 8px',
-                            borderRadius: 6,
-                            border: `1px ${schemaStatus === 'missing' || schemaStatus === 'unsupported' ? 'dashed' : 'solid'} var(--line)`,
-                          }}
+                          className={`${styles.toolChip}${schemaStatus === 'missing' || schemaStatus === 'unsupported' ? ' ' + styles.toolChipDashed : ''}`}
                           title={tooltip}
                           data-testid={`mcp-tool-item-${t.name}`}
                           data-schema-status={schemaStatus ?? 'unknown'}
@@ -560,7 +499,7 @@ export default function ToolsMcpSettingsSection() {
                             }
                           />
                           <span>{t.name}</span>
-                          <span className="muted" style={{ fontSize: 11 }}>
+                          <span className={styles.mutedText} style={{ fontSize: 11 }}>
                             · {statusDetail}
                           </span>
                         </label>
@@ -575,36 +514,15 @@ export default function ToolsMcpSettingsSection() {
       )}
 
       {showInternal && (
-        <div
-          style={{
-            marginTop: 12,
-            padding: '10px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--line)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
-          data-testid="settings-internal-tools-list"
-        >
-          <strong style={{ fontSize: 12.5 }}>内置受控能力（服务端固定权限边界）</strong>
+        <div className={styles.internalBox} data-testid="settings-internal-tools-list">
+          <strong className={styles.internalTitle}>内置受控能力（服务端固定权限边界）</strong>
           {internalTools.map((tool) => (
-            <div
-              key={tool.id}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: 8,
-                fontSize: 12.5,
-                padding: '3px 0',
-                borderTop: '1px solid var(--line-subtle)',
-              }}
-            >
+            <div key={tool.id} className={styles.internalRow}>
               <span>
                 <strong>{toolHumanLabel(tool.id)}</strong> ·{' '}
-                <span className="muted">{tool.description}</span>
+                <span className={styles.mutedText}>{tool.description}</span>
               </span>
-              <span className="muted" style={{ whiteSpace: 'nowrap' }}>
+              <span className={styles.mutedText} style={{ whiteSpace: 'nowrap' }}>
                 {tool.readOnly ? '只读' : '仅提草案'}
               </span>
             </div>
@@ -613,26 +531,23 @@ export default function ToolsMcpSettingsSection() {
       )}
 
       {executions.length > 0 && (
-        <div style={{ marginTop: 10 }}>
+        <div className={styles.auditBox}>
           <button
             type="button"
-            className="btn small"
+            className={styles.btn}
             onClick={() => setShowAudit((v) => !v)}
           >
             {showAudit ? '收起最近调用记录' : `查看最近能力调用记录 (${executions.length})`}
           </button>
           {showAudit && (
-            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <div className={styles.auditList}>
               {executions.map((ex) => (
-                <div
-                  key={ex.id}
-                  style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}
-                >
+                <div key={ex.id} className={styles.auditRow}>
                   <span>
                     {toolHumanLabel(ex.toolId)} ·{' '}
                     {auditStatusLabel(ex.permissionStatus, ex.executionStatus, ex.errorCode)}
                   </span>
-                  <span className="muted">{formatTime(ex.createdAt)}</span>
+                  <span className={styles.mutedText}>{formatTime(ex.createdAt)}</span>
                 </div>
               ))}
             </div>

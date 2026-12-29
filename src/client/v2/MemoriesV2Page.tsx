@@ -5,6 +5,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
+import {
+  classifyMemoryError,
+  fromDateInputValue,
+  hasBrokenSource,
+  isTerminalMemoryStatus,
+  memoryHeadline,
+  toDateInputValue,
+} from '../features/memory/memoryViewModel';
 import type {
   AiSettings,
   MemoryCandidateConflict,
@@ -48,6 +56,7 @@ type SourceOption = {
   href: string | null;
 };
 
+/** 来源探测状态（与 `features/memory/memoryViewModel` 的 SourceLookupState 结构一致）。 */
 type SourceLookupState =
   | { status: 'loading' }
   | { status: 'ok'; title: string; href: string | null }
@@ -56,23 +65,14 @@ type SourceLookupState =
 
 const PAGE_LIMIT = 100;
 
-function memoryHeadline(memory: PersonalMemory): string {
-  if (memory.title?.trim()) return memory.title.trim();
-  const first = memory.content.trim().split(/[\n。！？]/)[0]?.trim() || memory.content.trim();
-  return first.length > 48 ? `${first.slice(0, 48)}…` : first;
-}
-
-function toDateInputValue(ts: number | null): string {
-  if (!ts || !Number.isFinite(ts)) return '';
-  return new Date(ts).toISOString().slice(0, 10);
-}
-
-function fromDateInputValue(raw: string): number | null {
-  if (!raw.trim()) return null;
-  const ms = new Date(`${raw.trim()}T23:59:59`).getTime();
-  return Number.isFinite(ms) && ms > 0 ? ms : null;
-}
-
+/**
+ * ARCH-001E：以下纯逻辑已抽到 `features/memory/memoryViewModel`（可独立单测）：
+ *  - memoryHeadline / toDateInputValue / fromDateInputValue
+ *  - hasBrokenSource（来源失效判定）
+ *  - isTerminalMemoryStatus（终态判定）
+ *  - classifyMemoryError（错误归类，替代本地的 parseApiError）
+ * 兼容适配：保留本地 `parseApiError` 名称与返回形状，内部委托给 classifyMemoryError。
+ */
 function parseApiError(
   e: unknown,
   fallback: string
@@ -84,70 +84,16 @@ function parseApiError(
   isAuthError: boolean;
 } {
   if (e instanceof ApiError) {
-    const code = String(e.body?.error ?? '');
-    if (e.status === 401) {
-      return {
-        code: 'unauthenticated',
-        message: memoryErrorText('unauthenticated'),
-        isConflict: false,
-        isUnavailable: false,
-        isAuthError: true,
-      };
-    }
-    if (e.status === 403) {
-      return {
-        code: 'forbidden',
-        message: memoryErrorText('forbidden'),
-        isConflict: false,
-        isUnavailable: false,
-        isAuthError: true,
-      };
-    }
-    if (e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504) {
-      return {
-        code: code || 'service_unavailable',
-        message: e.body?.message || memoryErrorText('service_unavailable'),
-        isConflict: false,
-        isUnavailable: true,
-        isAuthError: false,
-      };
-    }
-    const msg = e.body?.message || memoryErrorText(code, fallback);
-    return {
-      code,
-      message: msg,
-      isConflict: e.status === 409 && code === 'revision_conflict',
-      isUnavailable: false,
-      isAuthError: code === 'authorization_revoked' || code === 'outbound_memory_denied',
-    };
+    return classifyMemoryError(
+      { kind: 'api', status: e.status, code: String(e.body?.error ?? ''), message: e.body?.message || undefined },
+      fallback,
+      memoryErrorText
+    );
   }
   if (e instanceof TypeError) {
-    return {
-      code: 'service_unavailable',
-      message: '无法连接本地后端服务，请确认服务正在运行后重试。',
-      isConflict: false,
-      isUnavailable: true,
-      isAuthError: false,
-    };
+    return classifyMemoryError({ kind: 'type' }, fallback, memoryErrorText);
   }
-  return { code: '', message: fallback, isConflict: false, isUnavailable: false, isAuthError: false };
-}
-
-/** 检测一条记忆是否有任一来源已被服务端标为 missing 或前端探测已删除 */
-function hasBrokenSource(
-  memory: PersonalMemory,
-  sourceMeta: Record<string, SourceLookupState>
-): boolean {
-  if ((memory.sources ?? []).some((s) => s.status === 'missing')) return true;
-  if (sourceMeta[memory.sourceRef]?.status === 'deleted') return true;
-  return (memory.sources ?? []).some(
-    (s) => sourceMeta[`${s.sourceEntityType}:${s.sourceEntityId}`]?.status === 'deleted'
-  );
-}
-
-/** 终态记忆按 memoryLifecycle.ts 规则不可原地编辑或恢复启用 */
-function isTerminalMemoryStatus(status: PersonalMemory['status']): boolean {
-  return status === 'superseded' || status === 'expired';
+  return classifyMemoryError({ kind: 'unknown' }, fallback, memoryErrorText);
 }
 
 export default function MemoriesV2Page() {
@@ -755,7 +701,7 @@ export default function MemoriesV2Page() {
       setNewValidUntil('');
       setComposerOpen(false);
       setExpandedId(res.memory.id);
-      setNotice('已由服务端确认保存为用户长期记忆。');
+      setNotice('已由服务端确认保存为用户个人记忆。');
     } catch (err) {
       const parsed = parseApiError(err, '保存记忆失败，请检查内容与来源后重试。');
       setError(parsed.message);
@@ -913,12 +859,12 @@ export default function MemoriesV2Page() {
       syncLocalMemoryUpsert(res.memory);
       const msg =
         res.memory.status === 'active'
-          ? '后端已确认恢复启用，后续请求在开启长期记忆时可参考它。'
+          ? '后端已确认恢复启用，后续请求在开启个人记忆时可参考它。'
           : '后端已确认停用，后续检索与模型请求不再注入该记忆（已发送的历史请求不会虚构撤回）。';
       setNotice(msg);
       const nextRevision = res.memory.revision;
       const memId = memory.id;
-      pushNotice('ok', wasActive ? '已停用该条长期记忆。' : '已恢复启用该条长期记忆。', {
+      pushNotice('ok', wasActive ? '已停用该条个人记忆。' : '已恢复启用该条个人记忆。', {
         actionLabel: '撤销',
         onAction: async () => {
           try {
@@ -1057,7 +1003,7 @@ export default function MemoriesV2Page() {
           `已写入 ${added} 条服务端待确认候选记忆${duplicated > 0 ? `（跳过 ${duplicated} 条重复内容）` : ''}${blockedCount > 0 ? `（安全策略拦截 ${blockedCount} 条）` : ''}，确认前不会进入 AI 上下文。`
         );
       } else if (blockedCount > 0) {
-        setError(`提炼出的 ${blockedCount} 条候选被服务端安全或来源策略拦截，未写入长期记忆。`);
+        setError(`提炼出的 ${blockedCount} 条候选被服务端安全或来源策略拦截，未写入个人记忆。`);
       } else if (duplicated > 0) {
         setNotice(`提炼出的 ${duplicated} 条内容已存在于记忆库中，未重复生成。`);
       } else {
@@ -1083,28 +1029,28 @@ export default function MemoriesV2Page() {
         return {
           cls: styles.stateTagWarn,
           syncCls: styles.syncBadgeWarn,
-          label: longTermEnabled ? '长期记忆：开启中（等待后端确认…）' : '长期记忆：关闭中（等待后端确认…）',
+          label: longTermEnabled ? '个人记忆：开启中（等待后端确认…）' : '个人记忆：关闭中（等待后端确认…）',
           syncText: '正在同步至服务端，等待后端确认…',
         };
       case 'failed':
         return {
           cls: styles.stateTagErr,
           syncCls: styles.syncBadgeErr,
-          label: '长期记忆：后端确认失败（已保持原授权）',
+          label: '个人记忆：后端确认失败（已保持原授权）',
           syncText: memorySettingMeta.error || '后端未确认此次更改，请重试。',
         };
       case 'unverified':
         return {
           cls: styles.stateTagWarn,
           syncCls: styles.syncBadgeWarn,
-          label: '长期记忆：后端未确认',
+          label: '个人记忆：后端未确认',
           syncText: memorySettingMeta.syncError || '暂无法连接本地后端核实授权状态。',
         };
       case 'syncing':
         return {
           cls: styles.stateTag,
           syncCls: styles.syncBadge,
-          label: '长期记忆：正在核实后端状态…',
+          label: '个人记忆：正在核实后端状态…',
           syncText: '正在读取服务端权威设置…',
         };
       default:
@@ -1112,7 +1058,7 @@ export default function MemoriesV2Page() {
           ? {
               cls: styles.stateTagOk,
               syncCls: styles.syncBadgeOk,
-              label: '长期记忆：已开启（后端已确认）',
+              label: '个人记忆：已开启（后端已确认）',
               syncText: memorySettingMeta.lastConfirmedAt
                 ? `后端已确认开启 · ${formatTime(memorySettingMeta.lastConfirmedAt)}`
                 : '后端已确认开启',
@@ -1120,7 +1066,7 @@ export default function MemoriesV2Page() {
           : {
               cls: styles.stateTagOff,
               syncCls: styles.syncBadge,
-              label: '长期记忆：已关闭（后端已确认）',
+              label: '个人记忆：已关闭（后端已确认）',
               syncText: memorySettingMeta.lastConfirmedAt
                 ? `后端已确认关闭 · ${formatTime(memorySettingMeta.lastConfirmedAt)}`
                 : '后端已确认关闭',
@@ -1148,7 +1094,7 @@ export default function MemoriesV2Page() {
       return '服务端授权状态尚未核实；未确认前不假定可出站。';
     }
     if (!longTermEnabled) {
-      return '账户级全局长期记忆已关闭：无论单条状态如何，均不会检索或发送给模型。';
+      return '账户级全局个人记忆已关闭：无论单条状态如何，均不会检索或发送给模型。';
     }
     if (memory.status === 'active') {
       return '允许在授权对话中按相关性检索（仍受单轮开关与场景策略约束）。';
@@ -1219,7 +1165,7 @@ export default function MemoriesV2Page() {
               记忆使用设置
             </p>
             <label className={styles.switchRow}>
-              <span>账户级全局启用长期记忆</span>
+              <span>账户级全局启用个人记忆</span>
               <input
                 type="checkbox"
                 checked={longTermEnabled}
@@ -1250,7 +1196,7 @@ export default function MemoriesV2Page() {
             <p className={styles.switchNote}>
               {longTermEnabled
                 ? '开启时（服务端权威配置，跨浏览器生效）：对话可按单轮开关与场景策略读取「有效记忆」。'
-                : '关闭时（服务端总闸门）：后续对话与工具循环均无法注入长期记忆（含主题已确认决定）；已发往模型的历史请求数据不会被虚构撤回。'}
+                : '关闭时（服务端总闸门）：后续对话与工具循环均无法注入个人记忆（含主题已确认决定）；已发往模型的历史请求数据不会被虚构撤回。'}
             </p>
           </div>
         </>
@@ -1313,7 +1259,7 @@ export default function MemoriesV2Page() {
           <div data-testid="memory-five-scopes-guide">
             <h3 className="v2-groupTitle">5 类上下文范围区分</h3>
             <p className="v2-groupNote">
-              <strong>长期记忆</strong>（<code>memory:*</code> 与主题已确认决定）受账户级总闸门及单轮开关控制；<strong>当前会话上下文</strong>、<strong>当前主题信息</strong>、<strong>历史记录检索</strong>与<strong>主动选中资料</strong>分别按场景或显式选择生效。
+              <strong>个人记忆</strong>（<code>memory:*</code> 与主题已确认决定）受账户级总闸门及单轮开关控制；<strong>当前会话上下文</strong>、<strong>当前主题信息</strong>、<strong>历史记录检索</strong>与<strong>主动选中资料</strong>分别按场景或显式选择生效。
             </p>
           </div>
 
@@ -1341,12 +1287,12 @@ export default function MemoriesV2Page() {
       statusRight={
         <span>
           {memorySettingMeta.confirmationState === 'pending_confirm'
-            ? '长期记忆：等待后端确认…'
+            ? '个人记忆：等待后端确认…'
             : memorySettingMeta.confirmationState === 'unverified'
-              ? '长期记忆：状态未确认'
+              ? '个人记忆：状态未确认'
               : longTermEnabled
-                ? '长期记忆：开启'
-                : '长期记忆：已关闭'}
+                ? '个人记忆：开启'
+                : '个人记忆：已关闭'}
         </span>
       }
     >
@@ -1581,7 +1527,7 @@ export default function MemoriesV2Page() {
           >
             <span>
               {offlineLocked
-                ? '当前处于桌面离线模式：本地长期记忆的查看、编辑、确认、停用与删除均正常可用；外部模型提炼与远程调用已禁用。'
+                ? '当前处于桌面离线模式：本地个人记忆的查看、编辑、确认、停用与删除均正常可用；外部模型提炼与远程调用已禁用。'
                 : '当前网络已断开：本机服务仍可管理本地记忆，外部 AI 提炼暂不可用。'}
             </span>
           </div>
@@ -1594,7 +1540,7 @@ export default function MemoriesV2Page() {
             data-testid="memory-auth-revoked-banner"
           >
             <span>
-              {authErrorNotice || memorySettingMeta.error || '授权校验失败或长期记忆开关未获后端确认。'}
+              {authErrorNotice || memorySettingMeta.error || '授权校验失败或个人记忆开关未获后端确认。'}
             </span>
             <span className={styles.inlineBannerActions}>
               <button
@@ -1611,7 +1557,7 @@ export default function MemoriesV2Page() {
         {!longTermEnabled && (
           <div className={styles.inlineBanner} data-testid="memory-disabled-banner">
             <span>
-              账户级长期记忆当前已关闭
+              账户级个人记忆当前已关闭
               {memorySettingMeta.confirmationState === 'pending_confirm'
                 ? '（等待后端确认中…）'
                 : memorySettingMeta.confirmationState === 'confirmed'
@@ -1701,7 +1647,7 @@ export default function MemoriesV2Page() {
       {composerOpen && (
         <form className={styles.composer} onSubmit={(e) => void handleCreateMemory(e)} data-testid="memory-create-form">
           <div className={styles.composerHead}>
-            <h2 className={styles.composerTitle}>手动新增长期记忆</h2>
+            <h2 className={styles.composerTitle}>手动新增个人记忆</h2>
             <span className={styles.composerHint}>
               由你直接记录的条目会标记为「用户明确陈述 · 用户已确认」，且必须绑定一条真实来源记录。
             </span>
@@ -2488,7 +2434,7 @@ export default function MemoriesV2Page() {
             ) : (
               <>
                 <p>
-                  还没有保存个人记忆。拾念不会自动把全部聊天内容转为长期记忆；你可以点击「+ 新增记忆」手动记录长期偏好或阶段目标，或在对话中按需保存有价值的背景。
+                  还没有保存个人记忆。拾念不会自动把全部聊天内容转为个人记忆；你可以点击「+ 新增记忆」手动记录长期偏好或阶段目标，或在对话中按需保存有价值的背景。
                 </p>
                 <Button
                   variant="primary"

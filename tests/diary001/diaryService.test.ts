@@ -6,6 +6,7 @@
  */
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { listenFixture } from '../loopbackHttp.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -426,7 +427,7 @@ test('D08 AI 每日草稿：无记录拒绝编造；严格走 P0-01 显式 grant
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenFixture(server);
   const addr = server.address();
   assert.ok(addr && typeof addr === 'object');
   const baseUrl = `http://127.0.0.1:${addr.port}/v1`;

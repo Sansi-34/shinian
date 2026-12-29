@@ -233,7 +233,7 @@
 .gz-stat__note { margin: 0; color: var(--text-secondary); font-size: var(--fs-small); line-height: 1.6; max-width: 24em; }
 
 /* 统计卡容器：列数跟着卡片数走，避免 4 张卡排成 3+1 留一大片空 */
-.activity-stats,
+.activity-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-4, 14px); }
 .graph-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--sp-6) var(--sp-7); }
 .stat-card {
   background: var(--paper-card);
@@ -2161,7 +2161,7 @@ select:focus:not(.v2-root *):not(.v2-chrome *) {
   border-radius: var(--radius-lg, 14px) !important;
   border: 1px solid var(--line, #e2e0d8) !important;
   box-shadow: var(--shadow-modal) !important;
-  background: #ffffff !important;
+  background: var(--raise-2, #ffffff);
 }
 
 .impact-list {

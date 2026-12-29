@@ -11,7 +11,13 @@ import { useV2Theme } from '../theme';
 import { useDesktop } from './DesktopContext';
 import styles from './DesktopTopbar.module.css';
 
-export default function DesktopTopbar({ hasRightPanel = false }: { hasRightPanel?: boolean }) {
+export default function DesktopTopbar({
+  hasRightPanel = false,
+  toastOnly = false,
+}: {
+  hasRightPanel?: boolean;
+  toastOnly?: boolean;
+}) {
   const navigate = useNavigate();
   const [theme, changeTheme] = useV2Theme();
   const {
@@ -75,7 +81,7 @@ export default function DesktopTopbar({ hasRightPanel = false }: { hasRightPanel
 
   return (
     <>
-      <header className={styles.topbar} aria-label="工作空间顶栏">
+      {!toastOnly && <header className={styles.topbar} aria-label="工作空间顶栏">
         <div className={styles.leftGroup}>
           <button
             type="button"
@@ -332,7 +338,7 @@ export default function DesktopTopbar({ hasRightPanel = false }: { hasRightPanel
             </button>
           )}
         </div>
-      </header>
+      </header>}
 
       {notice && (
         <div

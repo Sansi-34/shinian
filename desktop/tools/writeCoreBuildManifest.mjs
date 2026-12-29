@@ -8,7 +8,7 @@
  * 它做四件事，缺一即非 0 退出（构建失败必须失败，不能"尽力写一个清单"）：
  *  1. 遍历产物目录，记录每个 .js/.cjs/.json 的 sha256 与字节数（相对路径，不含盘符）；
  *  2. ESM 自检：产物里所有相对导入/导出说明符必须以 `.js` 结尾（Node ESM 不做扩展名推断）；
- *  3. 计算源码候选指纹（`src/core`、`src/server`、`src/db` 下全部 .ts），与运行时校验算法逐字一致；
+ *  3. 计算源码候选指纹，覆盖 Core、服务端、持久化层的 .ts 和 src/contracts 的 JSON 契约。
  *  4. 写 `core-build-manifest.json`。
  *
  * 纪律：不联网、不装包、不读 `.env`/密钥、不写产物目录以外的位置。
@@ -20,7 +20,7 @@ import process from 'node:process';
 
 const MANIFEST_FILE = 'core-build-manifest.json';
 const ALGORITHM = 'shinian.core.source-fingerprint.v1';
-const SOURCE_ROOTS = ['src/core', 'src/server', 'src/db'];
+const SOURCE_ROOTS = ['src/core', 'src/server', 'src/db', 'src/contracts'];
 const PERMITTED_OUTPUT_EXTENSIONS = new Set(['.js', '.cjs', '.mjs', '.json']);
 const RELATIVE_SPECIFIER = /(?:from\s*|import\s*|import\(\s*)['"](\.[^'"]*)['"]/g;
 
@@ -70,7 +70,8 @@ function computeSourceFingerprint(repoRoot) {
         continue;
       }
       if (!entry.isFile()) continue;
-      if (!entry.name.endsWith('.ts') || entry.name.endsWith('.d.ts')) continue;
+      const contract = relative.startsWith('src/contracts/') && entry.name.endsWith('.json');
+      if (!contract && (!entry.name.endsWith('.ts') || entry.name.endsWith('.d.ts'))) continue;
       collected.push({ relativePath: relative, sha256: sha256(readFileSync(absolute)) });
     }
   };

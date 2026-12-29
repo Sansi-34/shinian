@@ -1,14 +1,14 @@
 // 拾念 V2 · 日程空间手动新增日程弹窗（100% 真实 API：支持个人日程与关联计划步骤）
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import api, { ApiError } from '../../api';
 import type { ScheduleBlock, WorkspacePlan } from '../../types';
 import { newOperationId } from '../../types';
 import {
-  dateKeyDiffDays,
+  addDaysToDateKey,
   formatScheduleFullRange,
   isValidDateKey,
   isValidTimeString,
-  minutesOfTime,
+  scheduleEndFromDuration,
   todayDateKey,
 } from '../../scheduleTime';
 import Modal from '../ui/Modal';
@@ -17,12 +17,6 @@ import Segment from '../ui/Segment';
 import DateField from '../ui/DateField';
 
 type SourceKind = 'personal' | 'plan';
-
-function addMinutes(startTime: string, minutes: number): string {
-  const base = minutesOfTime(startTime);
-  const clamped = Math.min(23 * 60 + 55, base + Math.max(15, Math.min(240, minutes)));
-  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
-}
 
 export type ScheduleCreateModalProps = {
   open: boolean;
@@ -36,7 +30,12 @@ export type ScheduleCreateModalProps = {
   onCreated: (schedule: ScheduleBlock) => void;
 };
 
-export default function ScheduleCreateModal({
+export default function ScheduleCreateModal(props: ScheduleCreateModalProps) {
+  // 每次打开创建一份表单。刷新日历和计划列表时保留用户输入、原计划版本及操作 ID。
+  return props.open ? <ScheduleCreateForm {...props} /> : null;
+}
+
+function ScheduleCreateForm({
   open,
   onClose,
   timezone,
@@ -47,11 +46,12 @@ export default function ScheduleCreateModal({
   initialPlanId,
   onCreated,
 }: ScheduleCreateModalProps) {
-  const activePlans = useMemo(() => plans.filter((p) => p.status === 'active'), [plans]);
-  const [sourceKind, setSourceKind] = useState<SourceKind>(initialPlanId ? 'plan' : 'personal');
+  const [activePlans] = useState(() => plans.filter((p) => p.status === 'active'));
+  const defaultPlan = activePlans.find((p) => p.id === initialPlanId) ?? activePlans[0];
+  const [sourceKind, setSourceKind] = useState<SourceKind>(initialPlanId && defaultPlan ? 'plan' : 'personal');
   const [title, setTitle] = useState('');
-  const [selectedPlanId, setSelectedPlanId] = useState('');
-  const [selectedStepId, setSelectedStepId] = useState('');
+  const [selectedPlanId, setSelectedPlanId] = useState(defaultPlan?.id ?? '');
+  const [selectedStepId, setSelectedStepId] = useState(defaultPlan?.content.steps[0]?.id ?? '');
   const [date, setDate] = useState(initialDate || todayDateKey(timezone));
   const [startTime, setStartTime] = useState(initialStartTime);
   const [endTime, setEndTime] = useState(initialEndTime);
@@ -62,31 +62,11 @@ export default function ScheduleCreateModal({
   const [conflicts, setConflicts] = useState<ScheduleBlock[] | null>(null);
   const [conflictToken, setConflictToken] = useState<string | null>(null);
 
-  // 若第一步创建了行动但第二步遇到时间冲突，复用该 attemptId，避免重复创建行动
-  const createdAttemptIdRef = useRef<string | null>(null);
-  const practiceOpIdRef = useRef(newOperationId());
-  const scheduleOpIdRef = useRef(newOperationId());
-
-  useEffect(() => {
-    if (!open) return;
-    const defaultPlan =
-      (initialPlanId ? activePlans.find((p) => p.id === initialPlanId) : activePlans[0]) ?? null;
-    setSourceKind(initialPlanId && defaultPlan ? 'plan' : 'personal');
-    setTitle('');
-    setSelectedPlanId(defaultPlan?.id ?? '');
-    setSelectedStepId(defaultPlan?.content.steps[0]?.id ?? '');
-    setDate(initialDate || todayDateKey(timezone));
-    setStartTime(initialStartTime);
-    setEndTime(initialEndTime);
-    setNote('');
-    setSaving(false);
-    setError(null);
-    setConflicts(null);
-    setConflictToken(null);
-    createdAttemptIdRef.current = null;
-    practiceOpIdRef.current = newOperationId();
-    scheduleOpIdRef.current = newOperationId();
-  }, [open, initialDate, initialStartTime, initialEndTime, initialPlanId, activePlans, timezone]);
+  const endDate = endTime < startTime ? addDaysToDateKey(date, 1) : date;
+  const suggestEnd = (start: string, minutes: number) =>
+    scheduleEndFromDuration(date, start, Math.max(15, Math.min(240, minutes))).endTime;
+  // 重试和重叠确认复用同一请求 ID，成功时行动与日程一起保存。
+  const [operationId] = useState(newOperationId);
 
   const currentPlan = useMemo(
     () => activePlans.find((p) => p.id === selectedPlanId) ?? null,
@@ -109,43 +89,29 @@ export default function ScheduleCreateModal({
       setError('请选择有效的日期与起止时间。');
       return;
     }
-    const diff = dateKeyDiffDays(date, date) * 1440 + minutesOfTime(endTime) - minutesOfTime(startTime);
-    if (diff <= 0) {
-      setError('结束时间需要晚于开始时间。');
+    if (endTime === startTime) {
+      setError('开始和结束时间不能相同。');
       return;
     }
 
     setSaving(true);
     setError(null);
     try {
-      let attemptId = createdAttemptIdRef.current;
-      if (!attemptId) {
-        const created = await api.createPractice({
-          operationId: practiceOpIdRef.current,
-          step: effectiveTitle,
-          topicId: sourceKind === 'plan' ? currentPlan?.topicId ?? undefined : undefined,
-          planStep:
-            sourceKind === 'plan' && currentPlan && currentStep
-              ? {
-                  planId: currentPlan.id,
-                  stepId: currentStep.id,
-                  revision: currentPlan.revision,
-                }
-              : undefined,
-          state: 'todo',
-          actionDescription: sourceKind === 'plan' ? currentStep?.description ?? null : null,
-        });
-        attemptId = created.attempt.id;
-        createdAttemptIdRef.current = attemptId;
-      }
-
+      const practice = {
+        step: effectiveTitle,
+        topicId: sourceKind === 'plan' ? currentPlan?.topicId ?? undefined : undefined,
+        planStep: sourceKind === 'plan' && currentPlan && currentStep
+          ? { planId: currentPlan.id, stepId: currentStep.id, revision: currentPlan.revision }
+          : undefined,
+        actionDescription: sourceKind === 'plan' ? currentStep?.description ?? null : null,
+      };
       const finalNote =
         note.trim() ||
         (sourceKind === 'plan' && currentPlan ? `计划《${currentPlan.content.title}》` : null);
 
-      const res = await api.createSchedule(attemptId, {
+      const res = await api.createPracticeSchedule(practice, {
         date,
-        endDate: date,
+        endDate,
         startTime,
         endTime,
         timezone,
@@ -153,7 +119,7 @@ export default function ScheduleCreateModal({
         confirmOverlap,
         conflictToken: confirmOverlap ? conflictToken : null,
         expectedConflictIds: confirmOverlap && conflicts ? conflicts.map((c) => c.id).sort() : [],
-        operationId: confirmOverlap ? newOperationId() : scheduleOpIdRef.current,
+        operationId,
       });
       onCreated(res.schedule);
     } catch (e) {
@@ -166,6 +132,8 @@ export default function ScheduleCreateModal({
           setConflicts(Array.isArray(body.conflicts) ? body.conflicts : []);
           setConflictToken(typeof body.conflictToken === 'string' ? body.conflictToken : null);
           setError('此时段与已有安排重叠，你可以修改时间或确认允许重叠。');
+        } else if (body.error === 'revision_conflict' || body.error === 'plan_step_not_found') {
+          setError('计划步骤已发生变化，请重新打开日程窗口核对后再保存。');
         } else {
           setError(body.message || '创建日程失败，请重试。');
         }
@@ -212,7 +180,14 @@ export default function ScheduleCreateModal({
         </>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div
+        style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        onChange={() => {
+          setConflicts(null);
+          setConflictToken(null);
+          setError(null);
+        }}
+      >
         {activePlans.length > 0 && (
           <Segment<SourceKind>
             ariaLabel="日程类型"
@@ -221,7 +196,6 @@ export default function ScheduleCreateModal({
               setSourceKind(next);
               setError(null);
               setConflicts(null);
-              createdAttemptIdRef.current = null;
             }}
             items={[
               { value: 'personal', label: '个人日程' },
@@ -268,9 +242,8 @@ export default function ScheduleCreateModal({
                   setSelectedPlanId(e.target.value);
                   setSelectedStepId(p?.content.steps[0]?.id ?? '');
                   if (p?.content.steps[0]?.estimatedMinutes) {
-                    setEndTime(addMinutes(startTime, p.content.steps[0].estimatedMinutes));
+                    setEndTime(suggestEnd(startTime, p.content.steps[0].estimatedMinutes));
                   }
-                  createdAttemptIdRef.current = null;
                 }}
               >
                 {activePlans.map((p) => (
@@ -296,9 +269,8 @@ export default function ScheduleCreateModal({
                     setSelectedStepId(e.target.value);
                     const st = currentPlan.content.steps.find((s) => s.id === e.target.value);
                     if (st?.estimatedMinutes) {
-                      setEndTime(addMinutes(startTime, st.estimatedMinutes));
+                      setEndTime(suggestEnd(startTime, st.estimatedMinutes));
                     }
-                    createdAttemptIdRef.current = null;
                   }}
                 >
                   {currentPlan.content.steps.map((s, idx) => (
@@ -337,7 +309,7 @@ export default function ScheduleCreateModal({
               onChange={(e) => {
                 const st = e.target.value;
                 setStartTime(st);
-                setEndTime(addMinutes(st, currentStep?.estimatedMinutes ?? 45));
+                setEndTime(suggestEnd(st, sourceKind === 'plan' ? currentStep?.estimatedMinutes ?? 45 : 45));
                 setConflicts(null);
                 setConflictToken(null);
               }}
@@ -360,6 +332,9 @@ export default function ScheduleCreateModal({
               }}
               data-testid="schedule-create-end"
             />
+            {endDate !== date && isValidTimeString(endTime) && (
+              <span className="v2-hint" role="status">次日 {endDate} 结束</span>
+            )}
           </div>
         </div>
 

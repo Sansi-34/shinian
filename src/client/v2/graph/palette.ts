@@ -122,7 +122,7 @@ export const EXTENDED_GRAPH_TYPES: GraphNodeType[] = ['topic', 'plan'];
 export const NODE_TYPE_LABEL: Record<GraphNodeType, string> = {
   capture: '念头',
   experience: '经验',
-  attempt: '实践',
+  attempt: '行动',
   resource: '资料',
   research: '研究',
   review: '回顾',

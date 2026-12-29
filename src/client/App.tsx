@@ -1,11 +1,11 @@
 // 拾念 SHINIAN - 应用主组件（桌面 / Web 兼容双模式路由 + 会话 + 路由级按需拆包）
 // - 桌面模式（isDesktopRuntime() === true）：遵循 DESKTOP-001BC 契约 §5.3 提案 A/B，
 //   不强制跳转 /login，接入 /workspace 工作空间管理与统一桌面工作栏/命令面板；
-// - Web 模式：保持原有 /login 强制守卫与完整路由零回归；
+// - Web 模式：本地直接进入，受保护的服务通过会话检查决定是否显示登录页。
 // - 性能：全部页面路由按需懒加载（含 Cytoscape 知识网络、设置页、成长日记与旧版兼容页），
 //   显著降低冷启动首屏脚本解析体积。
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import DesktopTopbar from './v2/desktop/DesktopTopbar';
 import CommandPalette from './v2/desktop/CommandPalette';
 import { DesktopProvider } from './v2/desktop/DesktopContext';
@@ -14,8 +14,10 @@ import CosmosBackdrop from './v2/ui/CosmosBackdrop';
 import { useV2Theme } from './v2/theme';
 import './v2/tokens.css';
 import './v2/legacy-cosmos.css';
-import api from './api';
+import api, { ApiError } from './api';
 import { isDesktopRuntime } from './desktop/bridge';
+
+const LoginPage = lazy(() => import('./pages/LoginPage'));
 
 // ---- V2 正式页面（路由级懒加载） ----
 const HomeV2Page = lazy(() => import('./v2/HomeV2Page'));
@@ -39,9 +41,9 @@ const GraphV2Page = lazy(() => import('./v2/GraphV2Page'));
 const WorkspaceV2Page = lazy(() => import('./v2/WorkspaceV2Page'));
 const GrowthDiaryV2Page = lazy(() => import('./v2/GrowthDiaryV2Page'));
 const SettingsV2Page = lazy(() => import('./v2/SettingsV2Page'));
+const QuickCapturePage = lazy(() => import('./v2/QuickCapturePage'));
 
 // ---- 旧版兼容与二级页（按需加载） ----
-const LoginPage = lazy(() => import('./pages/LoginPage'));
 const SettingsAiPage = lazy(() => import('./pages/SettingsAiPage'));
 const ActivityPage = lazy(() => import('./pages/ActivityPage'));
 const ReviewPage = lazy(() => import('./pages/ReviewPage'));
@@ -57,10 +59,18 @@ const CoPlanningPrototypePage = import.meta.env.DEV
   : null;
 
 function RouteFallback() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 140);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!visible) {
+    return <div style={{ minHeight: '40vh' }} aria-hidden="true" />;
+  }
   return (
-    <div className="app-loading" role="status" aria-live="polite">
+    <div className="app-loading" role="status" aria-live="polite" style={{ opacity: 0.72 }}>
       <span className="spinner" aria-hidden="true" />
-      <span>正在打开视图…</span>
+      <span>正在载入…</span>
     </div>
   );
 }
@@ -86,28 +96,32 @@ function ResourceRedirect() {
 }
 
 function Shell() {
-  const navigate = useNavigate();
   const location = useLocation();
-  const [username, setUsername] = useState<string | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [access, setAccess] = useState<'checking' | 'login' | 'ready' | 'unavailable'>('checking');
   const [v2Theme] = useV2Theme();
 
   useEffect(() => {
-    api
-      .checkSession()
-      .then((res) => setUsername(res.username))
-      .catch(() => setUsername(null))
-      .finally(() => setChecked(true));
+    let active = true;
+    api.checkSession().then(
+      () => { if (active) setAccess('ready'); },
+      (error) => {
+        if (!active) return;
+        const needsLogin = error instanceof ApiError && error.status === 401 && !isDesktopRuntime();
+        setAccess(needsLogin ? 'login' : 'unavailable');
+      },
+    );
+    return () => { active = false; };
   }, []);
 
-  // Web 模式保持单人登录守卫；桌面模式遵循 DESKTOP-001BC 契约 §5.3 提案 A 不强制跳 /login
-  useEffect(() => {
-    if (checked && !username && location.pathname !== '/login' && !isDesktopRuntime()) {
-      navigate('/login', { replace: true });
-    }
-  }, [checked, username, location.pathname, navigate]);
-
-  if (!checked) {
+  if (access === 'unavailable') {
+    return <div className="app-loading">暂时无法连接工作区。<button onClick={() => window.location.reload()}>重试</button></div>;
+  }
+  if (access === 'login') {
+    return location.pathname !== '/login' ? <Navigate to="/login" replace /> : (
+      <Suspense fallback={<RouteFallback />}><LoginPage onLogin={() => setAccess('ready')} /></Suspense>
+    );
+  }
+  if (access === 'checking') {
     return (
       <div className="app-loading">
         <span className="spinner" aria-hidden="true" />
@@ -130,6 +144,7 @@ function Shell() {
     '/diary',
     '/settings',
     '/settings/ai',
+    '/quick-capture',
   ];
   const v2Mode =
     location.pathname === '/kit' ||
@@ -146,7 +161,9 @@ function Shell() {
     location.pathname.startsWith('/capture/') ||
     location.pathname.startsWith('/attempt/');
   const isLogin = location.pathname === '/login';
-  const showLegacyRail = !v2Mode && !isLogin;
+  const isQuickCapture = location.pathname === '/quick-capture';
+  const isStandalone = isLogin || isQuickCapture;
+  const showLegacyRail = !v2Mode && !isStandalone;
   const isWideLegacy =
     (location.pathname.startsWith('/research/') && !location.pathname.startsWith('/research/explore/')) ||
     location.pathname === '/review' ||
@@ -154,20 +171,20 @@ function Shell() {
 
   return (
     <div
-      className={`app${v2Mode ? ' v2-mode' : ''}${showLegacyRail ? ' legacy-with-rail' : ''}${isWideLegacy ? ' wide' : ''}${isLogin ? ' no-shell' : ''}`}
+      className={`app${v2Mode ? ' v2-mode' : ''}${showLegacyRail ? ' legacy-with-rail' : ''}${isWideLegacy ? ' wide' : ''}${isStandalone ? ' no-shell' : ''}`}
       data-v2-theme={showLegacyRail ? v2Theme : undefined}
     >
       {showLegacyRail && (
         <>
           <CosmosBackdrop active={v2Theme === 'dark'} />
           <div className="v2-chrome" data-v2-theme={v2Theme}>
-            <DesktopTopbar hasRightPanel={false} />
+            <DesktopTopbar hasRightPanel={false} toastOnly />
             <Rail />
           </div>
         </>
       )}
 
-      {!isLogin && <CommandPalette />}
+      {!isStandalone && <CommandPalette />}
 
       <main className="app-main">
         <Suspense fallback={<RouteFallback />}>
@@ -190,6 +207,7 @@ function Shell() {
             <Route path="/attempt/:attemptId" element={<AttemptV2Page />} />
             <Route path="/workspace" element={<WorkspaceV2Page />} />
             <Route path="/diary" element={<GrowthDiaryV2Page />} />
+            <Route path="/quick-capture" element={<QuickCapturePage />} />
             <Route path="/settings" element={<SettingsV2Page />} />
             <Route path="/settings/ai" element={<SettingsV2Page defaultSection="ai" />} />
             <Route path="/settings/legacy" element={<SettingsAiPage />} />
@@ -209,7 +227,7 @@ function Shell() {
             <Route path="/ask" element={<AskV2Page />} />
             <Route path="/ask/:queryId" element={<AskV2DetailPage />} />
             <Route path="/graph" element={<GraphV2Page />} />
-            <Route path="/login" element={<LoginPage onLogin={setUsername} />} />
+            <Route path="/login" element={<Navigate to="/" replace />} />
 
             {/* ---------- 未匹配与老书签兼容 ---------- */}
             <Route path="*" element={<Navigate to="/" replace />} />

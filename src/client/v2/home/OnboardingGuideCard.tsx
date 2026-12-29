@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import api from '../../api';
+import api, { resolveApiTransportMode } from '../../api';
 import Button from '../ui/Button';
 import Pill from '../ui/Pill';
 import styles from './OnboardingGuideCard.module.css';
@@ -38,6 +38,7 @@ export default function OnboardingGuideCard({
   onMutated,
   onStartCapture,
 }: OnboardingGuideCardProps) {
+  const supportsSamples = resolveApiTransportMode() !== 'standalone';
   const [status, setStatus] = useState<SampleStatus | null>(null);
   const [dismissed, setDismissed] = useState<boolean>(readDismissed);
   const [busy, setBusy] = useState<'install' | 'clear' | null>(null);
@@ -48,13 +49,13 @@ export default function OnboardingGuideCard({
       const next = await api.getSampleSeedStatus();
       setStatus(next);
     } catch {
-      // 未登录或独立演示版时静默跳过
+      // 状态不可用时不展示加载按钮
     }
   }, []);
 
   useEffect(() => {
-    void loadStatus();
-  }, [loadStatus]);
+    if (supportsSamples) void loadStatus();
+  }, [loadStatus, supportsSamples]);
 
   const handleDismiss = () => {
     setDismissed(true);
@@ -154,15 +155,17 @@ export default function OnboardingGuideCard({
       </div>
 
       <div className={styles.footer}>
-        <p className={styles.hint}>
-          想先直观看看完整联结效果？可加载一套本地体验样本（随时一键彻底清空，不调用任何模型）。
-        </p>
+        {status && (
+          <p className={styles.hint}>可加载一套本地体验样本，随时清除。加载过程不调用模型。</p>
+        )}
         <div className={styles.actions}>
-          <Button variant="primary" disabled={busy !== null} onClick={() => void handleInstall()}>
-            {busy === 'install' ? '正在装载体验样本…' : '加载可清除的成长体验样本'}
-          </Button>
+          {status && (
+            <Button variant="primary" disabled={busy !== null} onClick={() => void handleInstall()}>
+              {busy === 'install' ? '正在装载体验样本…' : '加载可清除的成长体验样本'}
+            </Button>
+          )}
           {onStartCapture && (
-            <Button variant="ghost" disabled={busy !== null} onClick={onStartCapture}>
+            <Button variant={status ? 'ghost' : 'primary'} disabled={busy !== null} onClick={onStartCapture}>
               直接写我的第一条念头
             </Button>
           )}

@@ -261,7 +261,7 @@
   max-width: none !important;
   width: 100% !important;
   margin: 0 !important;
-  padding: var(--topbar, 40px) 28px 48px calc(var(--sidebar-w, 224px) + 28px) !important;
+  padding: var(--topbar, 40px) 28px 48px calc(var(--rail-expanded, 228px) + 28px) !important;
   transition: padding-left 180ms cubic-bezier(0.2, 0, 0, 1);
   box-sizing: border-box;
 }
@@ -511,6 +511,11 @@
 .app.legacy-with-rail[data-v2-theme='paper'] {
   min-height: 100dvh;
   background: #f6f4ef;
+  color: #18181b;
+  color-scheme: light;
+  --accent-ink: #1e4f8a;
+  --accent-soft: rgba(30, 79, 138, 0.08);
+  --accent-border: rgba(30, 79, 138, 0.28);
 }
 .app.legacy-with-rail[data-v2-theme='paper'] .section,
 .app.legacy-with-rail[data-v2-theme='paper'] .card,

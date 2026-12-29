@@ -18,6 +18,9 @@ import * as conversations from './conversationService';
 import * as conversationTurn from './conversationTurn';
 import * as diaries from './diaryService';
 import * as sampleSeed from './sampleSeedService';
+import * as dailyPlanner from './dailyPlannerService';
+import * as dailyBrief from './dailyBriefService';
+import * as webAccess from './webAccessService';
 
 const id = (req: FastifyRequest) => idParams.parse(req.params).id;
 
@@ -112,7 +115,7 @@ const reference = z.object({
 const attempt = z.object({
   id: resourceId, captureId: resourceId.nullable(), topicId: resourceId.nullable(), planId: resourceId.nullable(),
   planStepId: resourceId.nullable(), planRevision: revision.nullable(), step: z.string(),
-  state: z.enum(['todo', 'in_progress', 'done', 'cancelled']), revision, ...dates,
+  state: practice.practiceCreate.shape.state.unwrap(), revision, ...dates,
   resultText: z.string().nullable(), outcome: z.string().nullable(), observedAt: timeMs.nullable(),
   actionDescription: z.string().nullable(), problems: z.string().nullable(),
   openQuestions: z.string().nullable(), followUp: z.string().nullable(),
@@ -462,6 +465,105 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     return workspaceSettings.workspaceSettingsView();
   });
 
+  // ---- 联网搜索与外网策略设置（WEB-ACCESS-001）----
+  const networkSettingsSchema = z.object({
+    webAccessEnabled: z.boolean(),
+    effectiveAllowed: z.boolean(),
+    offlineOnly: z.boolean(),
+    runtimeMode: z.enum(['web', 'desktop']),
+    maxLevel: z.number().int(),
+    customSearchUrl: z.string().nullable(),
+    hasCustomSearchKey: z.boolean(),
+    defaultEngine: z.enum(['custom', 'builtin_public']),
+    reason: z.string(),
+  });
+  const networkPatchBody = z.strictObject({
+    webAccessEnabled: z.boolean().optional(),
+    customSearchUrl: z.string().trim().max(500).nullable().optional(),
+    customSearchKey: z.string().trim().max(500).nullable().optional(),
+    clearCustomSearchKey: z.boolean().optional(),
+  });
+
+  bind('GET', '/api/settings/network', 'Read L3 web access policy and search provider settings', {
+    result: networkSettingsSchema,
+  }, () => workspaceSettings.networkSettingsView());
+
+  bind('PATCH', '/api/settings/network', 'Update L3 web access toggle or custom web search endpoint', {
+    body: networkPatchBody,
+    result: networkSettingsSchema,
+  }, (req) => {
+    const body = networkPatchBody.parse(req.body ?? {});
+    if (body.webAccessEnabled !== undefined) {
+      workspaceSettings.setWebAccessEnabled(body.webAccessEnabled);
+    }
+    if (
+      body.customSearchUrl !== undefined
+      || body.customSearchKey !== undefined
+      || body.clearCustomSearchKey === true
+    ) {
+      try {
+        workspaceSettings.setWebSearchCustomConfig({
+          url: body.customSearchUrl,
+          apiKey: body.customSearchKey,
+          clearApiKey: body.clearCustomSearchKey,
+        });
+      } catch (err) {
+        throw new WorkspaceError(400, err instanceof Error ? err.message : 'invalid_search_url');
+      }
+    }
+    return workspaceSettings.networkSettingsView();
+  });
+
+  bind('POST', '/api/settings/network/test', 'Run a live public web search probe to verify connectivity', {
+    body: z.strictObject({
+      query: z.string().trim().min(1).max(160).optional(),
+      limit: z.number().int().min(1).max(6).optional(),
+    }).optional(),
+    result: z.object({
+      ok: z.boolean(),
+      engine: z.string().optional(),
+      elapsedMs: z.number().optional(),
+      items: z.array(z.object({
+        title: z.string(),
+        url: z.string(),
+        snippet: z.string(),
+        engine: z.string(),
+      })).optional(),
+      note: z.string().optional(),
+      error: z.string().optional(),
+    }),
+  }, async (req, reply) => {
+    const body = req.body && typeof req.body === 'object' && Object.keys(req.body as Record<string, unknown>).length > 0
+      ? z.strictObject({
+        query: z.string().trim().min(1).max(160).optional(),
+        limit: z.number().int().min(1).max(6).optional(),
+      }).parse(req.body)
+      : {};
+    try {
+      const result = await webAccess.searchWebNow(body.query ?? 'Model Context Protocol', {
+        limit: body.limit ?? 3,
+        signal: responseSignal(reply),
+      });
+      return {
+        ok: true,
+        engine: result.engine,
+        elapsedMs: result.elapsedMs,
+        items: result.items.map((item) => ({
+          title: item.title,
+          url: item.url,
+          snippet: item.snippet,
+          engine: item.engine,
+        })),
+        note: result.note,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
   // ---- 持久化连续对话（DESKTOP-003A §03）------------------------------------
   // 会话与消息都存在租户库里：一个 Vault = 一个租户库，天然隔离，不存在跨 Vault 混用。
   const conversationBody = z.object({
@@ -784,10 +886,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
 
   bind('POST', '/api/conversations/:id/cancel', 'Interrupt the running turn of a conversation', {
     result: z.object({ cancelled: z.boolean(), messageId: resourceId.nullable() }),
-    errors: conversationErrors,
+    query: conversations.cancelQuery, errors: conversationErrors,
   }, (req) => {
     conversations.getConversation(id(req));
-    return conversationTurn.cancelConversationTurn(id(req));
+    return conversationTurn.cancelConversationTurn(id(req), conversations.cancelQuery.parse(req.query).operationId);
   });
 
   bind('POST', '/api/conversations/:id/context', 'Preview the context and budget this conversation would send', {
@@ -862,6 +964,71 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
     errors: providerErrors,
   }, (req, reply) => companion.respond(
     req.session.accountId!, companion.chatInput.parse(req.body), responseSignal(reply),
+  ));
+
+  // DAILY-PLANNER-001：今日实况快照 + 需求拆解与时段优先级规划闭环
+  bind('GET', '/api/today/overview', 'Get today schedules, bucketed priority todos and recent diaries', {
+    query: z.strictObject({
+      timezone: z.string().trim().max(100).optional(),
+    }),
+    result: z.unknown(),
+  }, (req) => {
+    const query = z.strictObject({ timezone: z.string().trim().max(100).optional() }).parse(req.query);
+    return dailyPlanner.getTodayOverview({ timezone: query.timezone });
+  });
+
+  // BRIEFING-001：每日早报（确定性本地秒出）& 晚间自动汇总日记草稿（只生成草稿，用户确认才入库）
+  bind('GET', '/api/briefing/morning', 'Get deterministic daily morning briefing (schedules, priorities, recent captures)', {
+    query: z.strictObject({
+      timezone: z.string().trim().max(100).optional(),
+    }),
+    result: z.unknown(),
+  }, (req) => {
+    const query = z.strictObject({ timezone: z.string().trim().max(100).optional() }).parse(req.query);
+    return dailyBrief.buildMorningBrief({ timezone: query.timezone });
+  });
+
+  bind('POST', '/api/briefing/evening-draft', 'Generate an editable evening growth diary summary draft without overwriting confirmed diary', {
+    body: z.strictObject({
+      dateKey: diaries.dateKeySchema.optional(),
+      timezone: z.string().trim().max(100).optional(),
+      useAi: z.boolean().optional(),
+      useMemory: z.boolean().optional(),
+    }),
+    result: z.unknown(),
+  }, async (req, reply) => {
+    const body = z.strictObject({
+      dateKey: diaries.dateKeySchema.optional(),
+      timezone: z.string().trim().max(100).optional(),
+      useAi: z.boolean().optional(),
+      useMemory: z.boolean().optional(),
+    }).parse(req.body ?? {});
+    return dailyBrief.buildEveningDiaryDraft({
+      accountId: req.session.accountId!,
+      dateKey: body.dateKey,
+      timezone: body.timezone,
+      useAi: body.useAi,
+      useMemory: body.useMemory,
+      signal: responseSignal(reply),
+    });
+  });
+
+  bind('POST', '/api/ai/daily-plan/propose', 'Analyze conversation/requirements into a time-bucket priority plan proposal', {
+    body: dailyPlanner.proposeDailyPlanInput,
+    result: z.unknown(),
+    errors: providerErrors,
+  }, (req, reply) => dailyPlanner.proposeDailyPlan(
+    dailyPlanner.proposeDailyPlanInput.parse(req.body),
+    responseSignal(reply),
+  ));
+
+  bind('POST', '/api/daily-plan/commit', 'User-confirmed transactional commit of daily requirements and priority time-bucket items', {
+    body: dailyPlanner.commitDailyPlanInput,
+    result: z.unknown(),
+    creates: true,
+    errors: { 409: 'operation_key_conflict' as const },
+  }, (req) => dailyPlanner.commitDailyPlan(
+    dailyPlanner.commitDailyPlanInput.parse(req.body),
   ));
   bind('GET', '/api/ai/recall', 'Find local evidence before choosing what to send', {
     query: ai.recallSearch,

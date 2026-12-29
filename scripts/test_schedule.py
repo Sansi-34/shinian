@@ -51,7 +51,7 @@ PORT = PARSED.port or (443 if PARSED.scheme == "https" else 80)
 if PORT == 3000 and os.environ.get("SHINIAN_ALLOW_MAIN_DB") != "1":
     print("拒绝在默认主服务端口 3000 上运行日程验收（会写入主库）。")
     print("请先启动独立测试服务，例如：")
-    print('  $env:PORT="3100"; $env:DATABASE_URL="D:\\联动日程表\\db\\test.sqlite"; npm run serve')
+    print('  $env:PORT="3100"; $env:DATABASE_URL="$PWD/db/test.sqlite"; npm run serve')
     print("或直接 python scripts/run_tests.py。")
     sys.exit(2)
 

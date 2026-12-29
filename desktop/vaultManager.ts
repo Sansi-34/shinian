@@ -73,6 +73,8 @@ import {
   loadVaultMasterKey,
   saveVaultMasterKey,
 } from './keyStore.js';
+import { assertRestoreSettled } from './recovery/restoreGuard.js';
+import { isInsidePath, normalizeForCompare, realpathNativeStrict, stripWinLongPrefix } from './vaultPathComparison.js';
 
 /* ==========================================================================
  * 常量
@@ -452,6 +454,7 @@ export async function ensureVaultLayout(info: VaultInfo): Promise<VaultPaths> {
   }
   const paths = vaultPathsFor(info.vaultPath);
 
+  assertRestoreSettled(paths.shinianDir);
   mkdirChainSafe('Vault .shinian 目录', paths.shinianDir);
   mkdirChainSafe('attachments 目录', paths.attachmentsDir);
   mkdirChainSafe('cache 目录', paths.cacheDir);
@@ -502,7 +505,7 @@ export async function migrateVaultJson(document: VaultJsonDocument, fromVersion:
  *
  * 只读、不迁移、不写回；任何结构问题都抛 `vault_corrupt`（不做「尽力猜测」的修补）。
  */
-function readVaultJsonDocument(vaultJsonPath: string): VaultJsonDocument {
+export function readVaultJsonDocument(vaultJsonPath: string): VaultJsonDocument {
   let raw: string;
   try {
     raw = fs.readFileSync(vaultJsonPath, 'utf8');
@@ -600,6 +603,7 @@ export async function createVault(
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'createVault 需要显式的 keyStoreDir（主密钥绝不能存进 Vault 目录）');
   }
   const paths = vaultPathsFor(vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   const keyStoreDir = assertNoLinkChain('密钥托管目录', opts.keyStoreDir);
 
   // 主密钥必须留在 OS userData 的 keystore 里：不允许落在（可能被同步的）Vault 目录内
@@ -688,21 +692,16 @@ export async function createVault(
   return toVaultInfo(document, paths.vaultRoot, sync);
 }
 
-/**
- * 打开既有 Vault（契约 §5.2）：`formatVersion` 版本语义 + 主密钥指纹一致性校验。
- *
- * 不做锁检查（锁由 SHELL 在 §5.4 序列里用 `acquireVaultLock` 处理），也不迁移数据库。
- */
-export async function openVault(vaultPath: string, opts: { keyStoreDir: string }): Promise<VaultInfo> {
+/** 打开与启动前恢复共用的只读检查。此时未校验本机密钥，不能凭该结果启动 Core。 */
+export async function inspectVaultForOpen(vaultPath: string, opts: { keyStoreDir: string }) {
   if (!isPlainObject(opts) || typeof opts.keyStoreDir !== 'string') {
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'openVault 需要显式的 keyStoreDir');
   }
   const paths = vaultPathsFor(vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   const keyStoreDir = assertNoLinkChain('密钥托管目录', opts.keyStoreDir);
 
-  // vault-audit MAJOR-2：openVault 原本缺这条守卫（只有 createVault 有）。
-  // 若 keystore 落在 Vault 内部，密钥信封会随 Vault 一起被同步/打包/拷贝，
-  // 违反第 [7] 层「密钥必须独立于 Vault」。打开与创建必须同一套拒绝语义。
+  // 密钥信封不可随 Vault 一起同步或打包。
   if (isInsidePath(paths.vaultRoot, keyStoreDir)) {
     throw new VaultError(
       VAULT_ERROR_CODES.vault_path_unsafe,
@@ -742,6 +741,12 @@ export async function openVault(vaultPath: string, opts: { keyStoreDir: string }
     );
   }
 
+  return { paths, keyStoreDir, document };
+}
+
+/** 打开既有 Vault 并验证主密钥指纹。由调用方另行加锁。 */
+export async function openVault(vaultPath: string, opts: { keyStoreDir: string }): Promise<VaultInfo> {
+  const { paths, keyStoreDir, document } = await inspectVaultForOpen(vaultPath, opts);
   const key = await loadVaultMasterKey(document.vaultId, keyStoreDir);
   try {
     const fingerprint = computeFingerprint(key);
@@ -930,13 +935,31 @@ function decideStaleLockReclaim(
     };
   }
 
+  /**
+   * ARCH-001C：**删除了「心跳静默即可回收」这条分支**。
+   *
+   * 旧实现在这里判断 `mainPid !== 自己 && !coreAlive && 心跳超 45s` → 回收。
+   * 但「心跳静默」根本不能证明写入者已停止：
+   *  `desktop/main.ts` 的停机维护会先停 Core（coreAlive=false），
+   *  然后在主进程里执行**完全同步**的备份/恢复（readSync/writeSync 循环），
+   *  事件循环被占满 → 10s 心跳定时器根本不执行 → 45s 后另一个实例判定「可回收」，
+   *  于是两个 Core 同时写同一个 SQLite。
+   *
+   * 现在：只要 `mainPid` 仍然存活，就一律不回收（fail-closed）。
+   * PID 复用导致「看起来还活着」时，代价是**阻断并提示用户**，
+   * 而不是冒双写入者的风险 —— 前者可恢复，后者会静默损坏数据。
+   * 「进程确实已退出」的情形仍由上面 `!mainAlive && !coreAlive` 分支自动回收。
+   */
   const hbMs = Date.parse(holder.heartbeatAt);
   const hbExpired = Number.isFinite(hbMs) && (nowMs - hbMs) >= LOCK_STALE_HEARTBEAT_MS;
   if (holder.mainPid !== process.pid && !coreAlive && hbExpired) {
     return {
-      reclaimable: true,
-      reason: `检测到本机失效锁（心跳已停止超过 ${Math.round((nowMs - hbMs) / 1000)} 秒），自动安全清理并重新加锁`,
-      expectedRaw: existing.raw,
+      reclaimable: false,
+      reason:
+        `该锁的主进程（PID ${String(holder.mainPid)}）在本机仍然存活，只是心跳已静默 `
+        + `${Math.round((nowMs - hbMs) / 1000)} 秒。心跳静默不能证明写入者已停止`
+        + '（例如对方正在执行同步 I/O 密集的停机维护），因此拒绝自动回收。'
+        + '请先退出那个拾念实例；若确认它是残留进程，可手动结束后再打开。',
     };
   }
 
@@ -1107,6 +1130,7 @@ export async function acquireVaultLock(
     throw new VaultError(VAULT_ERROR_CODES.vault_path_unsafe, 'acquireVaultLock 需要合法的 VaultInfo');
   }
   const paths = vaultPathsFor(info.vaultPath);
+  assertRestoreSettled(paths.shinianDir);
   mkdirChainSafe('Vault 锁目录', paths.locksDir);
 
   const registryKey = normalizeForCompare(paths.lockFile);
@@ -1219,6 +1243,28 @@ export async function acquireVaultLock(
     return { ok: false, detail: `锁文件当前状态不可判定（${current.state}）` };
   };
 
+  /**
+   * ARCH-001C：运行期失锁必须**向上通报**，不能只写一条诊断字符串。
+   *
+   * 触发时机：初始化完成之后（`ownershipConfirmed` 为 true）复核失败。
+   * 取锁阶段的失败不走这里——那时应该直接抛错给调用方。
+   */
+  let ownershipConfirmed = false;
+  let ownershipLostNotified = false;
+  const ownershipLostListeners: Array<(detail: string) => void> = [];
+
+  const notifyOwnershipLost = (detail: string): void => {
+    if (ownershipLostNotified) return;
+    ownershipLostNotified = true;
+    for (const listener of ownershipLostListeners) {
+      try {
+        listener(detail);
+      } catch {
+        // 监听者自身的异常不得影响锁状态机
+      }
+    }
+  };
+
   const stopHeartbeat = (detail: string): void => {
     if (!heartbeatActive) return;
     heartbeatActive = false;
@@ -1227,6 +1273,7 @@ export async function acquireVaultLock(
       timer = null;
     }
     lastVaultDiagnostic = `vault.lock 心跳已停止：${detail}`;
+    if (ownershipConfirmed) notifyOwnershipLost(detail);
   };
 
   /** 心跳：**先复核所有权再写**（FIX-C02：心跳必须关联同一个锁所有者）。 */
@@ -1253,6 +1300,18 @@ export async function acquireVaultLock(
   const handle: VaultLockHandle = {
     lockOwnerId,
     lockFile: paths.lockFile,
+    onOwnershipLost(listener: (detail: string) => void): void {
+      if (typeof listener !== 'function') return;
+      ownershipLostListeners.push(listener);
+      // 已经发生过的丢失：立刻补发一次，避免监听者注册太晚而永远收不到。
+      if (ownershipLostNotified) {
+        try {
+          listener(lastVaultDiagnostic ?? 'ownership-lost');
+        } catch {
+          /* ignore */
+        }
+      }
+    },
     updateCoreBinding(binding: {
       readonly coreInstanceId: string | null;
       readonly corePid: number | null;
@@ -1342,6 +1401,9 @@ export async function acquireVaultLock(
   activeLockVaultIds.set(info.vaultId.toLowerCase(), registryKey);
   lastVaultDiagnostic = `已取得排他锁（lockOwnerId=${lockOwnerId.slice(0, 8)}…，generation=${String(generation)}，`
     + `心跳间隔 ${HEARTBEAT_INTERVAL_MS}ms）`;
+  // 取锁成功（含心跳已启动）之后才算「所有权已确认」——
+  // 此后任何复核失败都属于**运行期失锁**，必须向上通报。
+  ownershipConfirmed = true;
   return handle;
 }
 
@@ -1979,33 +2041,6 @@ function writeJsonAtomicSync(filePath: string, value: unknown, mode: number): vo
 /* ==========================================================================
  * 内部工具
  * ========================================================================== */
-
-function stripWinLongPrefix(target: string): string {
-  if (process.platform === 'win32' && target.startsWith('\\\\?\\') && !target.startsWith('\\\\?\\UNC\\')) {
-    return target.slice(4);
-  }
-  return target;
-}
-
-function normalizeForCompare(target: string): string {
-  const resolved = stripWinLongPrefix(path.resolve(target));
-  const root = path.parse(resolved).root;
-  const trimmed = resolved === root ? resolved : resolved.replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
-}
-
-function realpathNativeStrict(target: string): string {
-  const fn = fs.realpathSync.native ?? fs.realpathSync;
-  return stripWinLongPrefix(fn(target));
-}
-
-function isInsidePath(parent: string, child: string): boolean {
-  const p = normalizeForCompare(parent);
-  const c = normalizeForCompare(child);
-  if (c === p) return true;
-  const rel = path.relative(p, c);
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

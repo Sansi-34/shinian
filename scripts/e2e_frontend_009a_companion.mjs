@@ -28,8 +28,6 @@ const KEY_PATH = path.join(TMP_DIR, 'fe009a.key');
 const RES_DIR = path.join(TMP_DIR, 'resources');
 
 const OUT_DIR = path.join(ROOT, 'output', 'playwright', 'frontend-009a');
-const ARTIFACT_DIR =
-  'C:/Users/22917/.gemini/antigravity/brain/a19ccf29-0688-4229-9517-26e8c6f0aa46';
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 let passed = 0;
@@ -56,13 +54,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function saveShot(page, filename, fullPage = false) {
   const outFile = path.join(OUT_DIR, filename);
   await page.screenshot({ path: outFile, fullPage });
-  try {
-    if (fs.existsSync(ARTIFACT_DIR)) {
-      fs.copyFileSync(outFile, path.join(ARTIFACT_DIR, filename));
-    }
-  } catch {
-    /* ignore copy error */
-  }
   console.log(`SHOT  ${filename}`);
 }
 

@@ -87,6 +87,7 @@ export default function ScheduleV2Page() {
   }>({ open: false });
   const [adjustTarget, setAdjustTarget] = useState<EnrichedSchedule | null>(null);
   const [courseModalOpen, setCourseModalOpen] = useState(false);
+  const [sidePanelOpen, setSidePanelOpen] = useState(false);
 
   // AI 日程协调面板状态
   const [aiOpen, setAiOpen] = useState(Boolean(searchParams.get('ask')));
@@ -368,183 +369,12 @@ export default function ScheduleV2Page() {
 
   const selectedProposalCount = proposals.filter((p) => p.accepted).length;
   const planRelatedCount = enriched.filter((s) => s.category === 'plan').length;
-
-  const leftPanel = (
-    <>
-      <Module title="今日安排" count={enrichedToday.length}>
-        {enrichedToday.length === 0 ? (
-          <p className="v2-groupNote" style={{ margin: 0 }}>
-            今天还没有安排，可以自由留白，或随时新增一条。
-          </p>
-        ) : (
-          enrichedToday.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className="v2-leftItem v2-leftBtn"
-              onClick={() => setAdjustTarget(s)}
-            >
-              <span className="v2-leftTitle">{s.attempt?.step ?? s.note ?? '日程安排'}</span>
-              <span className="v2-leftMeta">
-                {timeInTimezone(s.startsAt, timezone)}–{timeInTimezone(s.endsAt, timezone)} ·{' '}
-                {s.category === 'plan' ? '计划安排' : '个人日程'}
-              </span>
-            </button>
-          ))
-        )}
-      </Module>
-
-      <Module title="进行中的计划" count={plans.length}>
-        {plans.length === 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <p className="v2-groupNote" style={{ margin: 0 }}>
-              暂无进行中的正式计划。
-            </p>
-            <Link to="/plans" className="v2-miniBtn">
-              前往规划工作台 →
-            </Link>
-          </div>
-        ) : (
-          plans.map((p) => (
-            <div
-              key={p.id}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-                padding: '6px 0',
-                borderBottom: '1px solid var(--line)',
-              }}
-            >
-              <Link to={`/plans/${p.id}`} className="v2-leftItem" style={{ padding: '2px 0' }}>
-                <span className="v2-leftTitle">{p.content.title}</span>
-                <span className="v2-leftMeta">{p.content.steps.length} 步 · 进行中</span>
-              </Link>
-              <button
-                type="button"
-                className="v2-miniBtn"
-                onClick={() => setCreateModal({ open: true, date: anchorDate, planId: p.id })}
-              >
-                + 为此计划安排时间
-              </button>
-            </div>
-          ))
-        )}
-      </Module>
-
-      {deferredProposals.length > 0 && (
-        <Module title="暂存的待定建议" count={deferredProposals.length}>
-          <p className="v2-groupNote" style={{ margin: '0 0 8px' }}>
-            暂存在本页，尚未写入服务端日程。
-          </p>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setProposals(deferredProposals);
-              setDeferredProposals([]);
-              setAiOpen(true);
-            }}
-          >
-            恢复到日历预览（{deferredProposals.length}）
-          </Button>
-        </Module>
-      )}
-    </>
-  );
-
-  const rightPanel = (
-    <>
-      <Module title="本期日程概览">
-        <div className="v2-groupItem">
-          今日安排
-          <span>{enrichedToday.length}</span>
-        </div>
-        <div className="v2-groupItem">
-          当前视图合计
-          <span>{enriched.length}</span>
-        </div>
-        <div className="v2-groupItem">
-          计划关联安排
-          <span>{planRelatedCount}</span>
-        </div>
-      </Module>
-
-      <Module title="低饱和类型区分">
-        <div className={styles.legendList}>
-          <div className={styles.legendItem}>
-            <span className={`${styles.legendBar} ${styles.legendBarPlan}`} />
-            <span>计划安排（关联正式计划）</span>
-          </div>
-          <div className={styles.legendItem}>
-            <span className={`${styles.legendBar} ${styles.legendBarPersonal}`} />
-            <span>个人日程（独立行动 / 事项）</span>
-          </div>
-          <div className={styles.legendItem}>
-            <span className={`${styles.legendBar} ${styles.legendBarPreview}`} />
-            <span>虚线预览（待确认建议，未落库）</span>
-          </div>
-          <div className={styles.legendItem}>
-            <span className={`${styles.legendBar} ${styles.legendBarCourse}`} />
-            <span>课程表（待后端 TASK-004 接口）</span>
-          </div>
-        </div>
-      </Module>
-
-      <Module title="课程表与时区">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Button
-            variant="ghost"
-            onClick={() => setCourseModalOpen(true)}
-            data-testid="schedule-course-import-btn"
-          >
-            课程表导入…
-          </Button>
-          <div className="v2-field">
-            <label className="v2-fieldLabel" htmlFor="schedule-tz-select">
-              显示时区
-            </label>
-            <select
-              id="schedule-tz-select"
-              className="v2-input"
-              style={{ width: '100%', maxWidth: 'none' }}
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-            >
-              {DISPLAY_TIMEZONES.map((tz) => (
-                <option key={tz.value} value={tz.value}>
-                  {tz.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <p className="v2-groupNote" style={{ margin: 0 }}>
-            日程是温和的时间占位，不自动修改实践状态，也不计算虚假效率评分。
-          </p>
-        </div>
-      </Module>
-    </>
-  );
+  const panelBadgeCount = enrichedToday.length + deferredProposals.length;
 
   return (
-    <V2Shell
-      left={leftPanel}
-      right={rightPanel}
-      leftTitle="今日与计划"
-      leftCount={enrichedToday.length}
-      rightTitle="日程工具"
-      statusLeft={`日程空间 · ${rangeMeta.label} · 共 ${enriched.length} 项安排`}
-      statusRight={<span>{timezone}</span>}
-      mobileTopRight={
-        <Button
-          variant="primary"
-          onClick={() => setCreateModal({ open: true, date: anchorDate })}
-        >
-          + 新增
-        </Button>
-      }
-    >
+    <V2Shell statusLeft={`日程空间 · ${rangeMeta.label} · 共 ${enriched.length} 项安排`} statusRight={<span>{timezone}</span>}>
       <div className={styles.pageWrap} data-testid="schedule-workspace">
-        {/* 顶部工具条 */}
+        {/* 顶部统一控制栏 */}
         <div className={styles.topBar}>
           <div className={styles.topLeft}>
             <Segment<CalendarView>
@@ -560,51 +390,123 @@ export default function ScheduleV2Page() {
           </div>
 
           <div className={styles.topCenter}>
-            <button
-              type="button"
-              className={styles.navBtn}
-              aria-label="上一周期"
-              onClick={() => shiftAnchor(-1)}
-            >
-              ‹
-            </button>
-            <button
-              type="button"
-              className={styles.navBtn}
-              onClick={() => setAnchorDate(today)}
-            >
-              今天
-            </button>
-            <button
-              type="button"
-              className={styles.navBtn}
-              aria-label="下一周期"
-              onClick={() => shiftAnchor(1)}
-            >
-              ›
-            </button>
-            <span className={styles.rangeTitle} data-testid="schedule-range-title">
-              {rangeMeta.label}
-            </span>
+            <button type="button" className={styles.navBtn} aria-label="上一周期" onClick={() => shiftAnchor(-1)}>‹</button>
+            <button type="button" className={styles.navBtn} onClick={() => setAnchorDate(today)}>今天</button>
+            <button type="button" className={styles.navBtn} aria-label="下一周期" onClick={() => shiftAnchor(1)}>›</button>
+            <span className={styles.rangeTitle} data-testid="schedule-range-title">{rangeMeta.label}</span>
           </div>
 
           <div className={styles.topRight}>
             <Button
               variant="ghost"
-              onClick={() => setAiOpen((v) => !v)}
-              data-testid="schedule-ai-toggle"
+              aria-expanded={sidePanelOpen}
+              onClick={() => setSidePanelOpen((v) => !v)}
+              data-testid="schedule-panel-toggle"
             >
+              {sidePanelOpen ? '收起日程面板' : `今日与工具${panelBadgeCount > 0 ? ` (${panelBadgeCount})` : ''}`}
+            </Button>
+            <Button variant="ghost" onClick={() => setAiOpen((v) => !v)} data-testid="schedule-ai-toggle">
               {aiOpen ? '收起协调助手' : 'AI 协调时间'}
             </Button>
-            <Button
-              variant="primary"
-              onClick={() => setCreateModal({ open: true, date: anchorDate })}
-              data-testid="schedule-create-open"
-            >
+            <Button variant="primary" onClick={() => setCreateModal({ open: true, date: anchorDate })} data-testid="schedule-create-open">
               + 新增日程
             </Button>
           </div>
         </div>
+
+        {/* 紧凑信息条：低饱和图例 + 概览统计 + 课程表导入入口（默认不占侧栏宽度） */}
+        <div className={styles.metaStrip}>
+          <div className={styles.legendRow}>
+            <span className={styles.legendItem}><span className={`${styles.legendBar} ${styles.legendBarPlan}`} />计划安排</span>
+            <span className={styles.legendItem}><span className={`${styles.legendBar} ${styles.legendBarPersonal}`} />个人日程</span>
+            <span className={styles.legendItem}><span className={`${styles.legendBar} ${styles.legendBarPreview}`} />虚线预览</span>
+            <span className={styles.legendItem}><span className={`${styles.legendBar} ${styles.legendBarCourse}`} />课程表(待接入)</span>
+            <span className={styles.metaCounts}>
+              今日 {enrichedToday.length} · 本期 {enriched.length} · 计划关联 {planRelatedCount}
+            </span>
+          </div>
+          <div className={styles.metaActions}>
+            {deferredProposals.length > 0 && (
+              <button
+                type="button"
+                className="v2-miniBtn"
+                onClick={() => { setProposals(deferredProposals); setDeferredProposals([]); setAiOpen(true); }}
+              >
+                恢复暂存建议（{deferredProposals.length}）
+              </button>
+            )}
+            <button
+              type="button"
+              className="v2-miniBtn"
+              onClick={() => setCourseModalOpen(true)}
+              data-testid="schedule-course-import-btn"
+            >
+              课程表导入…
+            </button>
+          </div>
+        </div>
+
+        {/* 可折叠「今日与工具」横铺抽屉面板（展开也不挤窄下方 7 天周视图列宽） */}
+        {sidePanelOpen && (
+          <section className={styles.sideDrawerPanel} aria-label="今日与工具" data-testid="schedule-side-drawer">
+            <Module title="今日安排" count={enrichedToday.length}>
+              {enrichedToday.length === 0 ? (
+                <p className="v2-groupNote" style={{ margin: 0 }}>今天还没有安排，可以自由留白，或随时新增一条。</p>
+              ) : (
+                enrichedToday.map((s) => (
+                  <button key={s.id} type="button" className="v2-leftItem v2-leftBtn" onClick={() => setAdjustTarget(s)}>
+                    <span className="v2-leftTitle">{s.attempt?.step ?? s.note ?? '日程安排'}</span>
+                    <span className="v2-leftMeta">
+                      {timeInTimezone(s.startsAt, timezone)}–{timeInTimezone(s.endsAt, timezone)} · {s.category === 'plan' ? '计划安排' : '个人日程'}
+                    </span>
+                  </button>
+                ))
+              )}
+            </Module>
+
+            <Module title="进行中的计划" count={plans.length}>
+              {plans.length === 0 ? (
+                <div className={styles.drawerStack}>
+                  <p className="v2-groupNote" style={{ margin: 0 }}>暂无进行中的正式计划。</p>
+                  <Link to="/plans" className="v2-miniBtn">前往规划工作台 →</Link>
+                </div>
+              ) : (
+                plans.map((p) => (
+                  <div key={p.id} className={styles.planCard}>
+                    <Link to={`/plans/${p.id}`} className="v2-leftItem" style={{ padding: '2px 0' }}>
+                      <span className="v2-leftTitle">{p.content.title}</span>
+                      <span className="v2-leftMeta">{p.content.steps.length} 步 · 进行中</span>
+                    </Link>
+                    <button type="button" className="v2-miniBtn" onClick={() => setCreateModal({ open: true, date: anchorDate, planId: p.id })}>
+                      + 为此计划安排时间
+                    </button>
+                  </div>
+                ))
+              )}
+            </Module>
+
+            <Module title="显示时区与说明">
+              <div className={styles.drawerStack}>
+                <div className="v2-field">
+                  <label className="v2-fieldLabel" htmlFor="schedule-tz-select">显示时区</label>
+                  <select id="schedule-tz-select" className="v2-input" style={{ width: '100%', maxWidth: 'none' }} value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+                    {DISPLAY_TIMEZONES.map((tz) => (
+                      <option key={tz.value} value={tz.value}>{tz.label}</option>
+                    ))}
+                  </select>
+                </div>
+                {deferredProposals.length > 0 && (
+                  <Button variant="ghost" onClick={() => { setProposals(deferredProposals); setDeferredProposals([]); setAiOpen(true); }}>
+                    恢复暂存建议（{deferredProposals.length}）
+                  </Button>
+                )}
+                <p className="v2-groupNote" style={{ margin: 0 }}>
+                  日程是温和的时间占位，不自动修改行动状态，也不计算虚假效率评分。
+                </p>
+              </div>
+            </Module>
+          </section>
+        )}
 
         {notice && (
           <div className={styles.noticeStrip} role="status" data-testid="schedule-notice">
@@ -863,6 +765,20 @@ export default function ScheduleV2Page() {
         {/* 主日历区：周视图（默认）/ 日视图 / 月视图 */}
         {!loading && !error && view === 'week' && (
           <>
+            {enriched.length === 0 && proposals.length === 0 && (
+              <div className={styles.noticeStrip} data-testid="schedule-empty-hint">
+                <span>这一周还没有安排。可以保持轻松留白，或按需新增日程 / 查看本周空档。</span>
+                <div className={styles.metaActions}>
+                  <Button variant="primary" onClick={() => setCreateModal({ open: true, date: today })}>
+                    + 新增一条日程
+                  </Button>
+                  <Button variant="ghost" onClick={() => setAiOpen(true)}>
+                    请 AI 看看本周空档
+                  </Button>
+                </div>
+              </div>
+            )}
+
             <div className={styles.weekGrid} data-testid="schedule-week-grid">
               {rangeMeta.weekKeys.map((dayKey) => {
                 const isToday = dayKey === today;
@@ -884,10 +800,7 @@ export default function ScheduleV2Page() {
                         type="button"
                         className={`${styles.dayNumBtn}${isToday ? ' ' + styles.dayNumToday : ''}`}
                         title={`切换到 ${dayKey} 日视图`}
-                        onClick={() => {
-                          setAnchorDate(dayKey);
-                          setView('day');
-                        }}
+                        onClick={() => { setAnchorDate(dayKey); setView('day'); }}
                       >
                         {parsed ? `${parsed.month}/${parsed.day}` : dayKey}
                       </button>
@@ -901,24 +814,16 @@ export default function ScheduleV2Page() {
                       {dayEvents.map((ev) => (
                         <div
                           key={ev.id}
-                          className={`${styles.eventItem} ${
-                            ev.category === 'plan' ? styles.eventPlan : styles.eventPersonal
-                          }`}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).closest('a')) return;
-                            setAdjustTarget(ev);
-                          }}
+                          className={`${styles.eventItem} ${ev.category === 'plan' ? styles.eventPlan : styles.eventPersonal}`}
+                          onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) setAdjustTarget(ev); }}
                           data-testid="schedule-event-item"
                         >
                           <span className={styles.eventTime}>
-                            <span>{formatScheduleTimeRange(ev, timezone)}</span>
+                            <span className={styles.eventTimeRange}>{formatScheduleTimeRange(ev, timezone)}</span>
                             <button
                               type="button"
                               className={styles.eventAdjustBtn}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setAdjustTarget(ev);
-                              }}
+                              onClick={(e) => { e.stopPropagation(); setAdjustTarget(ev); }}
                               data-testid="schedule-event-adjust"
                             >
                               {isCrossDaySchedule(ev, timezone) ? '跨日 · 调整' : '调整'}
@@ -940,16 +845,10 @@ export default function ScheduleV2Page() {
                       ))}
 
                       {dayPreviews.map((pv) => (
-                        <div
-                          key={pv.id}
-                          className={`${styles.eventItem} ${styles.eventPreview}`}
-                          data-testid="schedule-preview-block"
-                        >
+                        <div key={pv.id} className={`${styles.eventItem} ${styles.eventPreview}`} data-testid="schedule-preview-block">
                           <span className={styles.eventTime}>
-                            <span>
-                              {pv.startTime}–{pv.endTime}
-                            </span>
-                            <span>建议预览</span>
+                            <span className={styles.eventTimeRange}>{pv.startTime}–{pv.endTime}</span>
+                            <span className={styles.previewTag}>建议预览</span>
                           </span>
                           <span className={styles.eventTitle}>{pv.title}</span>
                           <span className={styles.eventMeta}>未确认 · 点击上方确认写入</span>
@@ -960,25 +859,6 @@ export default function ScheduleV2Page() {
                 );
               })}
             </div>
-
-            {enriched.length === 0 && proposals.length === 0 && (
-              <div className="v2-empty" style={{ padding: '24px 16px' }} data-testid="schedule-empty-hint">
-                <p style={{ margin: '0 0 10px' }}>
-                  这一周还没有安排。可以保持轻松留白，或点击「+ 新增日程」/「AI 协调时间」按需安排。
-                </p>
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <Button
-                    variant="primary"
-                    onClick={() => setCreateModal({ open: true, date: today })}
-                  >
-                    + 新增一条日程
-                  </Button>
-                  <Button variant="ghost" onClick={() => setAiOpen(true)}>
-                    请 AI 看看本周空档
-                  </Button>
-                </div>
-              </div>
-            )}
           </>
         )}
 

@@ -155,7 +155,11 @@ export default function ExploreV2DetailPage() {
         promptSource: 'user',
         history: separatedHistory,
       });
-      setCreatedDraft(res.draft);
+      if (!res.draft) {
+        setDraftError('AI 暂未产出完整规划草案，请重试或前往规划页手动新建。');
+      } else {
+        setCreatedDraft(res.draft);
+      }
     } catch (e) {
       const code = e instanceof ApiError ? String(e.body?.error ?? '') : '';
       setDraftErrorCode(code || null);

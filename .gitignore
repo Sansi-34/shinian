@@ -57,3 +57,15 @@ render_tarot_holographic.py
 # Qoder 站点发布描述与比赛静态提交产物（本地资产，不入源码主干）
 .拾念 SHINIAN.qoder.site
 output/qoder-submission/
+
+# 架构治理过程中产生的临时分析产物（ARCH-001A～001F），绝不入库
+.home-states.json
+.menu-body.txt
+.menu-transformed.txt
+.tmp_*
+
+# ARCH-001H / ARCH-001H.1 / ARCH-001I.1.1 / ARCH-001I.2 本地交付与验收证据包（保留现有磁盘证据，绝不纳入源码主干）
+output/arch-001h/
+output/arch-001h1/
+output/arch-001i11/
+output/arch-001i2/

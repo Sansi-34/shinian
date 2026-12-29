@@ -321,7 +321,7 @@ flowchart LR
 
 当前文档设计已完成，尚未修改任何源码、未启动动态测试。恳请产品负责人确认以下 4 项后，即可按 Phase 0 / `DESKTOP-001` 清单有序推进：
 
-1. **三份设计文档签收**：确认 [SHINIAN-PRODUCT-VISION.md](file:///d:/联动日程表/docs/SHINIAN-PRODUCT-VISION.md)、[SHINIAN-GROWTH-SYSTEM-DESIGN.md](file:///d:/联动日程表/docs/SHINIAN-GROWTH-SYSTEM-DESIGN.md) 与本文档的架构边界、工程修正与 `DESKTOP-001` 清单是否满足预期。
+1. **三份设计文档签收**：确认 [SHINIAN-PRODUCT-VISION.md](./SHINIAN-PRODUCT-VISION.md)、[SHINIAN-GROWTH-SYSTEM-DESIGN.md](./SHINIAN-GROWTH-SYSTEM-DESIGN.md) 与本文档的架构边界、工程修正与 `DESKTOP-001` 清单是否满足预期。
 2. **远程测试环境选型拍板**：优先采用 **云端 CI（GitHub Actions Linux + Windows Runner）** 承担 `INFRA-001` 外部隔离验收、后端回归与桌面构建，还是授权对现有 2核 2GB VPS 做隔离评估（如该 VPS 跑有正式服务，强烈建议采用云端 CI 实现物理隔离）。
 3. **首发平台与代码签名预算**：确认是否以 **Windows x64** 为首发目标，以及公开发行阶段 Windows 代码签名（如 Azure Trusted Signing）与后续 macOS Apple Developer ID 的采购节奏。
 4. **开工次序确认**：是否按 **“Phase 0（远程隔离环境建置 + P0-01 7 项缺口收口 + Core 解耦）→ Phase 1（`DESKTOP-001` 离线原型）”** 的顺序推进，还是授权在远程隔离搭建期间同步启动纯代码层的 Core 启动解耦与 `DESKTOP-001` 离线壳层开发。

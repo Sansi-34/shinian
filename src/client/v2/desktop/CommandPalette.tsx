@@ -10,11 +10,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../../api';
 import type {
-  ExternalResource,
-  PersonalMemory,
   SearchAttemptHit,
   SearchCaptureHit,
+  SearchConversationHit,
+  SearchDiaryHit,
   SearchExperienceHit,
+  SearchMemoryHit,
+  SearchResourceHit,
+  SearchTopicHit,
+  SearchUnifiedHit,
   Topic,
 } from '../../types';
 import { useMotionPref } from '../preferences';
@@ -27,13 +31,18 @@ interface LocalSearchHits {
   captures: SearchCaptureHit[];
   attempts: SearchAttemptHit[];
   experiences: SearchExperienceHit[];
-  resources: ExternalResource[];
-  memories: PersonalMemory[];
+  diaries: SearchDiaryHit[];
+  topics: SearchTopicHit[];
+  resources: SearchResourceHit[];
+  memories: SearchMemoryHit[];
+  conversations: SearchConversationHit[];
+  unified: SearchUnifiedHit[];
+  elapsedMs?: number;
 }
 
 interface PaletteItem {
   id: string;
-  group: '本地命中' | '核心空间' | '更多空间' | '最近主题' | '桌面操作';
+  group: '本地命中' | '核心空间' | '知识与工具' | '最近主题' | '桌面操作';
   label: string;
   hint: string;
   badge?: string;
@@ -121,19 +130,21 @@ export default function CommandPalette() {
     let alive = true;
     setSearching(true);
     const timer = window.setTimeout(() => {
-      void Promise.all([
-        api.search(trimmed).catch(() => ({ captures: [], attempts: [], experiences: [] })),
-        api.listResources({ q: trimmed, limit: 4 }).catch(() => ({ items: [] as ExternalResource[] })),
-        api.listMemories({ q: trimmed, status: 'active', limit: 4 }).catch(() => ({ items: [] as PersonalMemory[] })),
-      ])
-        .then(([res, resItems, memItems]) => {
+      void api
+        .search(trimmed, { limit: 12 })
+        .then((res) => {
           if (alive) {
             setSearchResult({
               captures: res.captures ?? [],
               attempts: res.attempts ?? [],
               experiences: res.experiences ?? [],
-              resources: resItems.items ?? [],
-              memories: memItems.items ?? [],
+              diaries: res.diaries ?? [],
+              topics: res.topics ?? [],
+              resources: res.resources ?? [],
+              memories: res.memories ?? [],
+              conversations: res.conversations ?? [],
+              unified: res.unified ?? [],
+              elapsedMs: res.elapsedMs,
             });
           }
         })
@@ -143,7 +154,7 @@ export default function CommandPalette() {
         .finally(() => {
           if (alive) setSearching(false);
         });
-    }, 180);
+    }, 150);
     return () => {
       alive = false;
       window.clearTimeout(timer);
@@ -159,63 +170,59 @@ export default function CommandPalette() {
 
     const hits: PaletteItem[] = [];
     if (q && searchResult) {
-      for (const c of searchResult.captures.slice(0, 4)) {
-        const line = c.rawText.split(/\r?\n/)[0]?.slice(0, 44) || '未命名念头';
-        hits.push({
-          id: `hit-c-${c.id}`,
-          group: '本地命中',
-          label: line,
-          hint: c.snippet || '念头记录',
-          badge: '念头',
-          run: () => go(`/capture/${c.id}`, true),
-        });
-      }
-      for (const e of searchResult.experiences.slice(0, 3)) {
-        hits.push({
-          id: `hit-e-${e.id}`,
-          group: '本地命中',
-          label: (e.title || '经验笔记').slice(0, 44),
-          hint: e.snippet || '已沉淀经验',
-          badge: '经验',
-          run: () => go(`/experience/${e.id}`, true),
-        });
-      }
-      for (const a of searchResult.attempts.slice(0, 3)) {
-        hits.push({
-          id: `hit-a-${a.id}`,
-          group: '本地命中',
-          label: a.step.slice(0, 44),
-          hint: a.resultText ? a.resultText.slice(0, 48) : '实践记录',
-          badge: '实践',
-          run: () => go(`/attempt/${a.id}`, true),
-        });
-      }
-      for (const r of searchResult.resources.slice(0, 3)) {
-        hits.push({
-          id: `hit-r-${r.id}`,
-          group: '本地命中',
-          label: r.title.slice(0, 44),
-          hint: r.description ? r.description.slice(0, 48) : `本地资料 · ${r.resourceType.toUpperCase()}`,
-          badge: '资料',
-          run: () => go(`/resource/${r.id}`, true),
-        });
-      }
-      for (const m of searchResult.memories.slice(0, 3)) {
-        hits.push({
-          id: `hit-m-${m.id}`,
-          group: '本地命中',
-          label: (m.title || m.content).slice(0, 44),
-          hint: m.content.slice(0, 48),
-          badge: '记忆',
-          run: () => go(`/memories?focus=${encodeURIComponent(m.id)}`, true),
-        });
+      if (searchResult.unified.length > 0) {
+        for (const u of searchResult.unified.slice(0, 10)) {
+          hits.push({
+            id: `hit-u-${u.docKey}`,
+            group: '本地命中',
+            label: u.title.slice(0, 46),
+            hint: u.snippet && u.snippet !== u.title ? u.snippet.slice(0, 56) : u.badge,
+            badge: u.badge,
+            run: () => go(u.href, true),
+          });
+        }
+      } else {
+        for (const c of searchResult.captures.slice(0, 4)) {
+          const line = c.rawText.split(/\r?\n/)[0]?.slice(0, 44) || '未命名念头';
+          hits.push({
+            id: `hit-c-${c.id}`,
+            group: '本地命中',
+            label: line,
+            hint: c.snippet || '念头记录',
+            badge: '念头',
+            run: () => go(`/capture/${c.id}`, true),
+          });
+        }
+        for (const e of searchResult.experiences.slice(0, 3)) {
+          hits.push({
+            id: `hit-e-${e.id}`,
+            group: '本地命中',
+            label: (e.title || '经验笔记').slice(0, 44),
+            hint: e.snippet || '已沉淀经验',
+            badge: '经验',
+            run: () => go(`/experience/${e.id}`, true),
+          });
+        }
+        for (const a of searchResult.attempts.slice(0, 3)) {
+          hits.push({
+            id: `hit-a-${a.id}`,
+            group: '本地命中',
+            label: a.step.slice(0, 44),
+            hint: a.resultText ? a.resultText.slice(0, 48) : '行动',
+            badge: '行动',
+            run: () => go(`/attempt/${a.id}`, true),
+          });
+        }
       }
       if (query.trim()) {
         hits.push({
           id: 'hit-full-search',
           group: '本地命中',
           label: `在全文检索中查看「${query.trim().slice(0, 24)}」`,
-          hint: '前往念头与检索页查看全部匹配',
+          hint:
+            typeof searchResult.elapsedMs === 'number'
+              ? `SQLite FTS5 · ${searchResult.elapsedMs} ms · 查看全部匹配`
+              : '前往念头与检索页查看全部匹配',
           shortcut: `${modKey}⇧F`,
           run: () => go(`/search?q=${encodeURIComponent(query.trim())}`),
         });
@@ -225,23 +232,23 @@ export default function CommandPalette() {
     const coreNav: PaletteItem[] = [
       { id: 'nav-today', group: '核心空间', label: '今天', hint: '自由记录念头与 AI 成长伙伴', shortcut: `${modKey}1`, run: () => go('/') },
       { id: 'nav-thoughts', group: '核心空间', label: '念头', hint: '记录工作台与本地全文检索', shortcut: `${modKey}2`, run: () => go(q ? `/search?q=${encodeURIComponent(query.trim())}` : '/search') },
-      { id: 'nav-topics', group: '核心空间', label: '主题', hint: '围绕长期问题的学习与实践空间', shortcut: `${modKey}3`, run: () => go('/topics') },
-      { id: 'nav-graph', group: '核心空间', label: '知识大脑', hint: '神经元式真实知识关联网络', shortcut: `${modKey}4`, run: () => go('/graph') },
-      { id: 'nav-diary', group: '核心空间', label: '成长', hint: '每日经历与反思、时间线、认知演变与阶段回顾', shortcut: `${modKey}5`, run: () => go('/diary') },
+      { id: 'nav-schedule', group: '核心空间', label: '日程', hint: '时间安排与空闲参考', shortcut: `${modKey}3`, run: () => go('/schedule') },
+      { id: 'nav-diary', group: '核心空间', label: '成长', hint: '每日经历与反思、时间线、认知演变与阶段回顾', shortcut: `${modKey}4`, run: () => go('/diary') },
       { id: 'nav-settings', group: '核心空间', label: '设置', hint: '工作空间、外观、模型、记忆与隐私边界', shortcut: `${modKey},`, run: () => go('/settings') },
     ];
 
     const extraNav: PaletteItem[] = [
-      { id: 'nav-plans', group: '更多空间', label: '规划', hint: '可选计划草案与版本演化', run: () => go('/plans') },
-      { id: 'nav-schedule', group: '更多空间', label: '日程', hint: '时间安排与空闲参考', run: () => go('/schedule') },
-      { id: 'nav-experiences', group: '更多空间', label: '经验库', hint: '用户确认的理解与边界条件', run: () => go('/experiences') },
-      { id: 'nav-resources', group: '更多空间', label: '个人资料', hint: 'PDF、网页与文本原文资料', run: () => go('/resources') },
-      { id: 'nav-memories', group: '更多空间', label: '个人记忆', hint: '候选确认、停用与授权边界', run: () => go('/memories') },
-      { id: 'nav-research', group: '更多空间', label: '深度研究', hint: '开源与外部资料受控探索', run: () => go('/research') },
-      { id: 'nav-ask', group: '更多空间', label: '问我的记录', hint: '基于勾选依据的问答记录', run: () => go('/ask') },
-      { id: 'nav-review', group: '更多空间', label: '阶段回顾', hint: '按时间区间汇总真实记录与日历热力图', run: () => go('/review') },
-      { id: 'nav-activity', group: '更多空间', label: '操作动态', hint: '全库记录与尝试时间轨迹', run: () => go('/activity') },
-      { id: 'nav-workspace', group: '更多空间', label: '工作空间管理 (Vault)', hint: '查看、创建、打开或切换本地目录', run: () => go('/workspace') },
+      { id: 'nav-topics', group: '知识与工具', label: '主题', hint: '围绕长期问题的学习与行动空间', run: () => go('/topics') },
+      { id: 'nav-graph', group: '知识与工具', label: '知识大脑', hint: '神经元式真实知识关联图谱', shortcut: `${modKey}5`, run: () => go('/graph') },
+      { id: 'nav-experiences', group: '知识与工具', label: '经验库', hint: '用户确认的理解与边界条件', run: () => go('/experiences') },
+      { id: 'nav-resources', group: '知识与工具', label: '个人资料', hint: 'PDF、网页与文本原文资料', run: () => go('/resources') },
+      { id: 'nav-plans', group: '知识与工具', label: '规划', hint: '可选计划草案与版本演化', run: () => go('/plans') },
+      { id: 'nav-activity', group: '知识与工具', label: '动态曲线', hint: '全库记录与行动时间轨迹', run: () => go('/activity') },
+      { id: 'nav-memories', group: '知识与工具', label: '个人记忆', hint: '候选确认、停用与授权边界', run: () => go('/memories') },
+      { id: 'nav-research', group: '知识与工具', label: '深度研究', hint: '开源与外部资料受控探索', run: () => go('/research') },
+      { id: 'nav-ask', group: '知识与工具', label: '问我的记录', hint: '基于勾选依据的问答记录', run: () => go('/ask') },
+      { id: 'nav-review', group: '知识与工具', label: '阶段回顾（经典）', hint: '按时间区间汇总真实记录与日历热力图', run: () => go('/review') },
+      { id: 'nav-workspace', group: '知识与工具', label: '工作空间管理 (Vault)', hint: '查看、创建、打开或切换本地目录', run: () => go('/workspace') },
     ];
 
     const topicItems: PaletteItem[] = topics.map((t) => ({
@@ -467,7 +474,7 @@ export default function CommandPalette() {
   }, [activeIdx, commandOpen]);
 
   const grouped = useMemo(() => {
-    const order: PaletteItem['group'][] = ['本地命中', '核心空间', '最近主题', '桌面操作', '更多空间'];
+    const order: PaletteItem['group'][] = ['本地命中', '核心空间', '最近主题', '桌面操作', '知识与工具'];
     return order
       .map((g) => ({ group: g, list: items.filter((i) => i.group === g) }))
       .filter((entry) => entry.list.length > 0);
@@ -485,9 +492,9 @@ export default function CommandPalette() {
       rows: [
         ['前往「今天」', `${modKey} + 1`],
         ['前往「念头」', `${modKey} + 2`],
-        ['前往「主题」', `${modKey} + 3`],
-        ['前往「知识大脑」', `${modKey} + 4`],
-        ['前往「成长」', `${modKey} + 5`],
+        ['前往「日程」', `${modKey} + 3`],
+        ['前往「成长」', `${modKey} + 4`],
+        ['前往「知识大脑」', `${modKey} + 5`],
         ['打开「设置」', `${modKey} + ,`],
         ['返回上一页 / 前进下一页', isMac ? '⌘ [ / ⌘ ]' : 'Alt + ← / →'],
       ],
@@ -543,7 +550,7 @@ export default function CommandPalette() {
                 className={styles.input}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索念头、主题、经验、资料、记忆，或输入操作命令…"
+                placeholder="全文搜索念头、行动、经验、日记、主题、资料、记忆、对话，或输入命令…"
                 aria-label="搜索或输入命令"
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;

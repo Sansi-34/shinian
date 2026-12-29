@@ -2,6 +2,7 @@
 // 在同一套克制的纸张质感对话容器内，根据后端真实结构化响应自然呈现：
 // 普通文本回答、歧义澄清与主题恢复、规划草案、日程协调建议、经验整理建议、
 // 知识关联建议、记忆候选、上下文来源（区分实际引用与检索候选）、能力调用状态与异常恢复。
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   AgentOutboundRound,
@@ -9,11 +10,14 @@ import type {
   AttemptAiExperienceDraftResponse,
   Capture,
   CitationState,
+  CommitDailyPlanResult,
   CompanionAmbiguityCandidate,
   CompanionIntent,
   CompanionSentItem,
   CompanionToolStep,
+  CompanionWebSource,
   ContextDisclosureCandidate,
+  DailyPlanProposal,
   MemoryCandidateConflict,
   OutboundWithheld,
   PersonalMemory,
@@ -39,6 +43,8 @@ import ContextSourcesPanel, {
 } from '../memory/ContextSourcesPanel';
 import MemorySuggestionBanner from '../memory/MemorySuggestionBanner';
 import CompanionToolStatus, { type RealStageKind } from './CompanionToolStatus';
+import DailyPlanCard from './DailyPlanCard';
+import WebSourcesCards from './WebSourcesCards';
 import {
   AmbiguityConfirmCard,
   InlineKnowledgeSuggestionCard,
@@ -110,6 +116,8 @@ export type CompanionTurn = {
   topicId: string | null;
   topicTitle: string | null;
   toolSteps: CompanionToolStep[];
+  /** 本轮实时联网检索/网页正文读取到的结构化公开来源（持久化于 disclosure.webSources） */
+  webSources?: CompanionWebSource[];
   degraded: string;
   modelId: string | null;
   elapsedMs: number | null;
@@ -146,9 +154,14 @@ export type CompanionTurn = {
   copied: boolean;
   error: string | null;
   errorCode: string | null;
+  // DAILY-PLANNER-001：聊完一键提炼需求与今日时段优先级规划卡
+  dailyPlanLoading?: boolean;
+  dailyPlanProposal?: DailyPlanProposal | null;
+  dailyPlanCommitted?: CommitDailyPlanResult | null;
+  dailyPlanError?: string | null;
 };
 
-export default function CompanionTurnView({
+function CompanionTurnViewInner({
   turn,
   submitting,
   allTopics,
@@ -177,6 +190,9 @@ export default function CompanionTurnView({
   onIgnoreExperienceDraft,
   onExperienceSaved,
   onRefreshSidebar,
+  onProposeDailyPlan,
+  onDismissDailyPlan,
+  onDailyPlanCommitted,
 }: {
   turn: CompanionTurn;
   submitting: boolean;
@@ -206,6 +222,9 @@ export default function CompanionTurnView({
   onIgnoreExperienceDraft: () => void;
   onExperienceSaved: (updatedPractice: PracticeAttempt | null) => void;
   onRefreshSidebar: () => void;
+  onProposeDailyPlan?: () => void;
+  onDismissDailyPlan?: () => void;
+  onDailyPlanCommitted?: (result: CommitDailyPlanResult) => void;
 }) {
   const sentSources = turn.sentSources;
   const droppedCandidates = turn.droppedCandidates ?? [];
@@ -330,6 +349,11 @@ export default function CompanionTurnView({
 
       {/* AI 主体自然回应 */}
       {turn.answer && <RichReplyText text={turn.answer} />}
+
+      {/* 联网参考来源结构化卡片：支持一键存为外部资料或记成念头 */}
+      {!turn.loading && turn.webSources && turn.webSources.length > 0 && (
+        <WebSourcesCards sources={turn.webSources} onSaved={onRefreshSidebar} />
+      )}
 
       {/* 上下文透明化：严格复用后端 OutboundLedger 与 ContextDisclosure 展示真实出站状态 */}
       {(turn.answer || isNonStandardDelivery) && (
@@ -510,9 +534,46 @@ export default function CompanionTurnView({
         />
       )}
 
-      {/* 低打扰操作栏：仅在普通回答完成后轻量呈现，不制造视觉压迫，普通闲聊不强推任务 */}
+      {/* 6) 今日需求拆解与时段优先级规划卡（DAILY-PLANNER-001） */}
+      {turn.dailyPlanLoading && (
+        <p className={homeStyles.botLead}>
+          <Spinner label="正在梳理需求并按时段排优先级…" />
+        </p>
+      )}
+
+      {!turn.dailyPlanLoading && turn.dailyPlanError && (
+        <p className={homeStyles.botLead} style={{ color: 'var(--st-fail)', margin: 0 }} role="alert">
+          {turn.dailyPlanError}
+        </p>
+      )}
+
+      {!turn.dailyPlanLoading && turn.dailyPlanProposal && onDailyPlanCommitted && (
+        <DailyPlanCard
+          proposal={turn.dailyPlanProposal}
+          topicId={turn.topicId}
+          committed={turn.dailyPlanCommitted ?? null}
+          regenerating={Boolean(turn.dailyPlanLoading)}
+          onRegenerate={onProposeDailyPlan}
+          onDismiss={onDismissDailyPlan}
+          onCommitted={onDailyPlanCommitted}
+        />
+      )}
+
+      {/* 低打扰操作栏：聊完后可一键提炼需求与今日时段规划，或存为念头/经验 */}
       {!turn.loading && !turn.draftLoading && turn.answer && !turn.planDraft && !turn.confirmedPlan && (
         <div className={homeStyles.replyActionRow}>
+          {onProposeDailyPlan && !turn.dailyPlanProposal && (
+            <button
+              type="button"
+              className={homeStyles.primaryTinyBtn}
+              disabled={submitting || Boolean(turn.dailyPlanLoading)}
+              onClick={onProposeDailyPlan}
+              data-testid="companion-propose-daily-plan-btn"
+            >
+              {turn.dailyPlanLoading ? '提炼中…' : '提炼今日时段规划'}
+            </button>
+          )}
+
           <button
             type="button"
             className={homeStyles.ghostActionBtn}
@@ -641,3 +702,17 @@ export default function CompanionTurnView({
     </div>
   );
 }
+
+/**
+ * 60fps 渲染隔离：用户在输入框高速打字或最新一轮流式增量刷新时，
+ * 所有状态未发生变化的已完成历史轮次 0 次重渲染。
+ */
+const CompanionTurnView = memo(CompanionTurnViewInner, (prev, next) => (
+  prev.turn === next.turn &&
+  prev.submitting === next.submitting &&
+  prev.allTopics === next.allTopics &&
+  prev.recentPlans === next.recentPlans &&
+  prev.fallbackSourceRef === next.fallbackSourceRef
+));
+
+export default CompanionTurnView;

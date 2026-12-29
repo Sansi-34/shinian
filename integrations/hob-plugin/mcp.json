@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "shinian": {
+      "command": "node",
+      "args": ["${hob.plugin_root}/bridge.mjs"],
+      "env": {
+        "SHINIAN_MCP_URL": "${user_config.SHINIAN_MCP_URL}",
+        "SHINIAN_AGENT_TOKEN": "${user_config.SHINIAN_AGENT_TOKEN}"
+      },
+      "exposure": "direct",
+      "description": "拾念 SHINIAN 个人知识与成长外脑：支持念头/文章/经验/主题/今日待办/成长日记的全文检索与增删改查。"
+    }
+  }
+}

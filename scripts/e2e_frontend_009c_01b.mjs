@@ -37,8 +37,6 @@ const MCP_ENDPOINT = `http://127.0.0.1:${MCP_PORT}/mcp`;
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'shinian-fe009c01b-'));
 const OUT_DIR = path.join(ROOT, 'output', 'playwright', 'frontend-009c-01b');
-const ARTIFACT_DIR =
-  'C:/Users/22917/.gemini/antigravity/brain/1f58057f-d2e0-4bc7-9d0b-90900840b881';
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 // 本轮专属合成隐私标记（严禁出现在关闭记忆后的任何模型真实接收载荷中）
@@ -73,13 +71,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function saveShot(page, filename, fullPage = false) {
   const outFile = path.join(OUT_DIR, filename);
   await page.screenshot({ path: outFile, fullPage });
-  try {
-    if (fs.existsSync(ARTIFACT_DIR)) {
-      fs.copyFileSync(outFile, path.join(ARTIFACT_DIR, filename));
-    }
-  } catch {
-    /* ignore */
-  }
   console.log(`SHOT  ${filename}`);
 }
 

@@ -1,3 +1,4 @@
+import { insertAttempt } from '../db/attemptWrites';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { eq, and } from 'drizzle-orm';
@@ -44,37 +45,57 @@ function getPractice(id: string) {
   return required(db.select().from(attempts).where(eq(attempts.id, id)).get(), 'attempt_not_found');
 }
 
+// 调用方持有事务，行动创建与各自业务的操作回执一起提交。
+function insertPracticeRow(input: Omit<z.infer<typeof practiceCreate>, 'operationId'>) {
+  checkTopic(input.topicId ?? null);
+  if (input.captureId) {
+    required(sqlite.prepare('SELECT 1 FROM captures WHERE id = ?').get(input.captureId), 'capture_not_found');
+  }
+  if (input.planStep) {
+    const plan = getPlan(input.planStep.planId);
+    assertRevision(plan.revision, input.planStep.revision);
+    if (!plan.content.steps.some(({ id }) => id === input.planStep?.stepId)) {
+      throw new WorkspaceError(404, 'plan_step_not_found');
+    }
+  }
+  const id = randomUUID();
+  const now = Date.now();
+  if (input.scheduleId) {
+    required(sqlite.prepare('SELECT 1 FROM schedule_blocks WHERE id = ?').get(input.scheduleId), 'schedule_not_found');
+  }
+  const row = insertAttempt({
+    id, captureId: input.captureId, topicId: input.topicId,
+    scheduleId: input.scheduleId,
+    planId: input.planStep?.planId, planRevision: input.planStep?.revision, planStepId: input.planStep?.stepId,
+    step: input.step, resultText: input.resultText, state: input.state, outcome: input.outcome,
+    observedAt: input.resultText ? (input.observedAt ?? now) : null,
+    actionDescription: input.actionDescription, problems: input.problems,
+    openQuestions: input.openQuestions, followUp: input.followUp,
+    evidenceJson: input.evidence ? JSON.stringify(input.evidence) : null, createdAt: now, updatedAt: now,
+  });
+  return row;
+}
+
+const scheduledPractice = z.strictObject({
+  step: practiceCreate.shape.step,
+  topicId: practiceCreate.shape.topicId,
+  planStep: practiceCreate.shape.planStep,
+  actionDescription: practiceCreate.shape.actionDescription,
+});
+
+/** 先校验表单。时间冲突解决后，在日程事务内校验计划版本并写入行动。 */
+export function prepareScheduledPractice(raw: unknown) {
+  const input = scheduledPractice.parse(raw);
+  return { practiceFingerprint: fingerprint(input), insert: () => insertPracticeRow({ ...input, state: 'todo' }).id };
+}
+
 export function createPractice(input: z.infer<typeof practiceCreate>) {
   const hash = fingerprint(input);
   return sqlite.transaction(() => {
     const previous = readReceipt<{ id: string }>(input.operationId, 'practice', hash);
     if (previous) return { attempt: practiceView(getPractice(previous.id)), replayed: true };
-    checkTopic(input.topicId ?? null);
-    if (input.captureId) {
-      required(sqlite.prepare('SELECT 1 FROM captures WHERE id = ?').get(input.captureId), 'capture_not_found');
-    }
-    if (input.planStep) {
-      const plan = getPlan(input.planStep.planId);
-      assertRevision(plan.revision, input.planStep.revision);
-      if (!plan.content.steps.some(({ id }) => id === input.planStep?.stepId)) {
-        throw new WorkspaceError(404, 'plan_step_not_found');
-      }
-    }
-    const id = randomUUID();
-    const now = Date.now();
-    if (input.scheduleId) {
-      required(sqlite.prepare('SELECT 1 FROM schedule_blocks WHERE id = ?').get(input.scheduleId), 'schedule_not_found');
-    }
-    const row = db.insert(attempts).values({
-      id, captureId: input.captureId, topicId: input.topicId,
-      scheduleId: input.scheduleId,
-      planId: input.planStep?.planId, planRevision: input.planStep?.revision, planStepId: input.planStep?.stepId,
-      step: input.step, resultText: input.resultText, state: input.state, outcome: input.outcome,
-      observedAt: input.resultText ? (input.observedAt ?? now) : null,
-      actionDescription: input.actionDescription, problems: input.problems,
-      openQuestions: input.openQuestions, followUp: input.followUp,
-      evidenceJson: input.evidence ? JSON.stringify(input.evidence) : null, createdAt: now, updatedAt: now,
-    }).returning().get();
+    const row = insertPracticeRow(input);
+    const id = row.id;
     writeReceipt(input.operationId, 'practice', hash, { id });
     return { attempt: practiceView(row), replayed: false };
   }).immediate();
@@ -95,7 +116,8 @@ export function editPractice(id: string, { revision: expected, evidence, ...fiel
     const current = getPractice(id);
     assertRevision(current.revision, expected);
     return practiceView(db.update(attempts).set({
-      ...fields, evidenceJson: evidence === undefined ? undefined : JSON.stringify(evidence),
+      actionDescription: fields.actionDescription, problems: fields.problems,
+      openQuestions: fields.openQuestions, followUp: fields.followUp, evidenceJson: evidence === undefined ? undefined : JSON.stringify(evidence),
       revision: expected + 1, updatedAt: Date.now(),
     }).where(and(eq(attempts.id, id), eq(attempts.revision, expected))).returning().get());
   }).immediate();

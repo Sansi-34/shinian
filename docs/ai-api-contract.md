@@ -145,7 +145,7 @@
       "stale": false
     }
   },
-  "masterKey": { "path": "D:\\联动日程表\\db\\master.key", "exists": true },
+  "masterKey": { "path": "<repo>/db/master.key", "exists": true },
   "limits": { "maxCaptureChars": 4000, "maxConstraintChars": 200, "timeoutMs": 60000 }
 }
 ```
