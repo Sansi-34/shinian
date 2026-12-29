@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 拾念支持用户在局域网或本机自部署 HTTP 服务（如 192.168.x.x:3000 / 127.0.0.1:3000），公网仍强烈推荐 HTTPS -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
