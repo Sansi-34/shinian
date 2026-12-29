@@ -1,7 +1,7 @@
 {
-  "name": "拾念 SHINIAN · AI 个人成长与知识外脑",
+  "name": "拾念 SHINIAN · 多端 AI 个人成长工作台",
   "short_name": "拾念",
-  "description": "Local-first AI 个人成长系统：念头、实践、经验、成长日记与 Personal Agent 同步外脑",
+  "description": "拾念连接手机、电脑与自托管云端。随手记下想法，排进日程，随时补上结果，再和 AI 伙伴一起回顾。支持离线记录与按需同步，后续计划接入 Personal Agent。",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

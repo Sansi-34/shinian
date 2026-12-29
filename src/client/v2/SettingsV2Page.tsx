@@ -9,7 +9,7 @@
  *  - 明确区分本地存储、模型数据出站与应用隐私锁（绝不宣称数据库已加密）；
  *  - 主密钥保护降级/不可用时强制如实披露（修订 R2）；
  *  - 停机备份绑定真实 runOfflineBackup()，区分 dev-cli 与 packaged-unavailable，绝不伪装成功；
- *  - Personal Agent 与云同步明确标注暂不实现。
+ *  - 区分自托管同步、工具接口与计划中的 Personal Agent 协作。
  */
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -620,8 +620,8 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
       )}
 
       <div className={styles.inspectorBlock}>
-        <h3>规划边界说明</h3>
-        <p>Personal Agent 受控接入与可选云同步暂不实现，当前聚焦纯本地优先桌面体验。</p>
+        <h3>换个设备继续</h3>
+        <p>手机和电脑可以登录同一个拾念服务。要同步本机工作空间，请在「多端同步」中配置自托管服务和设备令牌。</p>
       </div>
     </div>
   );
@@ -1260,10 +1260,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
             <p className={styles.lead}>清晰界定本地静态存储、外部模型出站授权、密钥保护与受控工具边界。</p>
 
             <div className={styles.card}>
-              <h2>三层安全边界说明</h2>
+              <h2>记录存在哪里，谁能使用</h2>
               <ul className={styles.bulletList}>
                 <li>
-                  <strong>本地存储（明文 SQLite）</strong>：你的工作空间数据保存在本机 <code>.shinian/control.sqlite</code> 与 <code>tenant.sqlite</code>。
+                  <strong>存储位置</strong>　桌面版记录在本机，网页版记录在所连接的服务端，静态体验版仅保存在当前浏览器。桌面版与服务端使用明文 SQLite。
                   <strong>应用隐私锁不等于数据库静态加密</strong>，全盘静态加密请依赖操作系统磁盘加密（如 Windows BitLocker / macOS FileVault）。
                 </li>
                 <li>
@@ -1278,7 +1278,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                     : '仅用于加密保存 AI / GitHub / MCP 凭据，不加密业务数据库表。'}
                 </li>
                 <li>
-                  <strong>Personal Agent 与云同步</strong>：暂不实现，拾念不会在后台监控屏幕、记录键盘或静默同步你的 Vault。
+                  <strong>多端同步与外部工具</strong>　设备配对和工具访问分别授权。附件原件、模型密钥和登录会话不随记录同步。
                 </li>
               </ul>
 
@@ -1420,7 +1420,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
         {/* 3.5 联网搜索与 Personal Agent / MCP 接入 */}
         {activeSection === 'agent' && <AgentMcpSection />}
 
-        {/* 3.6 多端联网双向同步（桌面 ↔ 云端 / 移动端 PWA / 小程序） */}
+        {/* 3.6 设备与自托管服务之间的同步 */}
         {activeSection === 'sync' && <SyncSettingsSection />}
 
         {/* 8. 备份与恢复 */}
@@ -1431,10 +1431,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           <section className={styles.section}>
             <h1>关于拾念 SHINIAN</h1>
             <div className={styles.card}>
-              <p className={styles.philosophy}>「拾念不是管理人生的软件，而是帮助用户理解自己人生的软件。」</p>
-              <p className={styles.lead}>让想法自由生长，让行动自然发生，让成长有迹可循。</p>
-              <p className={styles.aboutDesc}>拾念是一款 <strong>Local-first 开源 AI 个人成长软件</strong>：数据优先存于本机，围绕「念头 → 实践 → 经验 → 成长日记 → 伙伴复盘」建立闭环，支持全文检索、知识星图、受控 Personal Agent（MCP）与自托管多端同步。</p>
-              <div className={styles.aboutFlow}>{['念头捕捉', '小步实践', '经验沉淀', '成长日记', '伙伴复盘'].map((s, i) => <span key={s} className={styles.aboutFlowItem}>{i > 0 && <span className={styles.aboutFlowArrow}>→</span>}<span className={styles.aboutFlowChip}>{s}</span></span>)}</div>
+              <p className={styles.philosophy}>手机上记下的念头，回到电脑接着做。</p>
+              <p className={styles.lead}>拾念是一款连接手机、电脑与自托管云端的开源 AI 个人成长工作台。</p>
+              <p className={styles.aboutDesc}>把想法排进日程，试过后随手记下结果，再和 AI 伙伴一起回顾。桌面版支持离线记录与按需同步。已授权的工具可通过 MCP 或 OpenAPI 访问记录。后续计划接入 Personal Agent，帮你跨应用跟进同一件事。</p>
+              <div className={styles.aboutFlow}>{['记下想法', '安排时间', '动手尝试', '记录结果', '回顾经验'].map((s, i) => <span key={s} className={styles.aboutFlowItem}>{i > 0 && <span className={styles.aboutFlowArrow}>→</span>}<span className={styles.aboutFlowChip}>{s}</span></span>)}</div>
             </div>
             <div className={styles.card}>
               <div className={styles.rowBetween}><h2>开源仓库与作品</h2><Pill kind="done">MIT 开源</Pill></div>
@@ -1454,7 +1454,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
             <div className={styles.card}>
               <h2>运行环境</h2>
               <dl className={styles.kv}>
-                <dt>运行模式</dt><dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 本地免密模式'}</dd>
+                <dt>运行模式</dt><dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 版'}</dd>
                 {appMeta && (<><dt>应用版本</dt><dd className={styles.mono}>{appMeta.appVersion}</dd><dt>Electron</dt><dd className={styles.mono}>{appMeta.electronVersion}</dd><dt>系统平台</dt><dd className={styles.mono}>{appMeta.platform}</dd><dt>离线门禁</dt><dd>{appMeta.offlineOnly ? '已强制离线（offlineOnly）' : '未强制离线'}</dd></>)}
               </dl>
               <div className={styles.actions}><Link to="/settings/legacy" className={styles.linkBtn}>打开经典全量 AI 设置视图（兼容保留） →</Link></div>

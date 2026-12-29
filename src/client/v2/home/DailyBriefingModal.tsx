@@ -284,7 +284,7 @@ export default function DailyBriefingModal({
           )}
         </div>
 
-        {/* Personal Agent 活水双向联动舱 */}
+        {/* 外部工具授权与使用记录 */}
         <div className={styles.agentLinkCard} data-testid="briefing-agent-sync-bar">
           <div className={styles.agentLinkTop}>
             <div className={styles.agentStatusLeft}>
@@ -294,8 +294,8 @@ export default function DailyBriefingModal({
               />
               <span className={styles.agentTitle}>
                 {activeAgents.length > 0
-                  ? `Personal Agent 已联通（${activeAgents.map((a) => a.name).join(' / ')}）`
-                  : 'Personal Agent 联动就绪（支持 Hob / Muse / MCP）'}
+                  ? `已启用的访问令牌（${activeAgents.map((a) => a.name).join(' / ')}）`
+                  : '可通过 MCP 或 OpenAPI 接入外部工具'}
               </span>
             </div>
             <div className={styles.agentActions}>
@@ -316,11 +316,11 @@ export default function DailyBriefingModal({
           </div>
           {recentAgentLogs.length > 0 ? (
             <div className={styles.agentLastLog}>
-              最近协同：{recentAgentLogs[0]!.tokenName} · {recentAgentLogs[0]!.summary}
+              最近调用　{recentAgentLogs[0]!.tokenName} · {recentAgentLogs[0]!.summary}
             </div>
           ) : (
             <div className={styles.agentLastLog}>
-              外部 Personal Agent 可随时调用 <code>shinian_get_daily_brief</code>、<code>shinian_toggle_today_todo</code> 与 <code>shinian_generate_evening_diary</code> 与此处实时双向同步。
+              授权后，外部工具可按权限读取早报、更新待办或生成日记草稿。最近的调用记录会显示在这里。
             </div>
           )}
         </div>

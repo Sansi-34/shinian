@@ -38,7 +38,7 @@ export default function OnboardingGuideCard({
   onMutated,
   onStartCapture,
 }: OnboardingGuideCardProps) {
-  const supportsSamples = resolveApiTransportMode() !== 'standalone';
+  const isStandalone = resolveApiTransportMode() === 'standalone';
   const [status, setStatus] = useState<SampleStatus | null>(null);
   const [dismissed, setDismissed] = useState<boolean>(readDismissed);
   const [busy, setBusy] = useState<'install' | 'clear' | null>(null);
@@ -54,8 +54,8 @@ export default function OnboardingGuideCard({
   }, []);
 
   useEffect(() => {
-    if (supportsSamples) void loadStatus();
-  }, [loadStatus, supportsSamples]);
+    if (!isStandalone) void loadStatus();
+  }, [loadStatus, isStandalone]);
 
   const handleDismiss = () => {
     setDismissed(true);
@@ -130,7 +130,7 @@ export default function OnboardingGuideCard({
   return (
     <section className={styles.card} data-testid="home-onboarding-guide" aria-label="拾念三步上手引导">
       <div className={styles.header}>
-        <h2 className={styles.title}>初次见面：3 步体验拾念的 Local-first 成长闭环</h2>
+        <h2 className={styles.title}>从一个想试的念头开始</h2>
         <button type="button" className={styles.dismissBtn} onClick={handleDismiss}>
           不再显示
         </button>
@@ -139,18 +139,23 @@ export default function OnboardingGuideCard({
       <div className={styles.steps}>
         <div className={styles.stepItem}>
           <span className={styles.stepNum}>STEP 01</span>
-          <span className={styles.stepTitle}>随手记下真实念头</span>
-          <span className={styles.stepDesc}>不必套模板、无需分类，上方切到「直记念头」或直接输入即可纯离线落库。</span>
+          <span className={styles.stepTitle}>先记一句话</span>
+          <span className={styles.stepDesc}>
+            用「直记念头」写下一个问题。
+            {isStandalone
+              ? '静态体验版只在当前浏览器保存记录。'
+              : '手机和电脑登录同一服务后，都能找到这条记录。'}
+          </span>
         </div>
         <div className={styles.stepItem}>
           <span className={styles.stepNum}>STEP 02</span>
-          <span className={styles.stepTitle}>试一步，留下观察</span>
-          <span className={styles.stepDesc}>把想法拆成 10–25 分钟小实验，手动记下真实结果——未完成绝不误判为失败。</span>
+          <span className={styles.stepTitle}>安排一次尝试</span>
+          <span className={styles.stepDesc}>挑一个能动手的小步骤，排进日程。试完再写下实际发生了什么。</span>
         </div>
         <div className={styles.stepItem}>
           <span className={styles.stepNum}>STEP 03</span>
-          <span className={styles.stepTitle}>沉淀经验与成长日记</span>
-          <span className={styles.stepDesc}>按主题串联脉络、写下可追溯修订日记；随时导出全库 Markdown，数据完全归你。</span>
+          <span className={styles.stepTitle}>把发现留给下次</span>
+          <span className={styles.stepDesc}>回看原来的问题，把有用的做法写成经验，也可以在成长日记里记下新发现。</span>
         </div>
       </div>
 

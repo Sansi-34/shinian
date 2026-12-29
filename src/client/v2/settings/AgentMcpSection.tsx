@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import api, { ApiError } from '../../api';
+import api, { ApiError, resolveApiTransportMode } from '../../api';
 import type {
   AgentAuditLogItem,
   AgentScope,
@@ -296,10 +296,12 @@ export default function AgentMcpSection() {
   return (
     <section className={styles.section}>
       <div>
-        <h1>联网搜索与 Personal Agent / MCP 接入</h1>
+        <h1>联网搜索与外部工具接入</h1>
         <p className={styles.lead}>
-          在此控制拾念的实时联网能力（L3：首页联网对话、网页正文读取、外部探索与重新检索），
-          并管理内置 MCP Server 与 Bearer Token，让 Grok Bot / Hob / Muse 等 Personal Agent 安全读写你的个人外脑。
+          {resolveApiTransportMode() === 'standalone'
+            ? '静态体验版不提供联网搜索或工具授权。请在桌面版或自托管服务中配置 MCP 或 OpenAPI 接入。'
+            : '在这里管理联网搜索、网页读取和外部工具的权限。兼容工具可通过 MCP 或 OpenAPI 按授权访问记录。'}
+          后续计划接入 Personal Agent，协助你跨应用跟进任务。
         </p>
       </div>
 
@@ -420,12 +422,12 @@ export default function AgentMcpSection() {
       {/* 卡片 2：Agent Token 权限管理 */}
       <div className={styles.card}>
         <div className={styles.cardHead}>
-          <h2>2. Personal Agent 访问令牌（Bearer Token）</h2>
+          <h2>2. 外部工具访问令牌（Bearer Token）</h2>
           <Pill kind="active">{overview?.tokens.filter((t) => t.enabled).length ?? 0} 个生效中</Pill>
         </div>
 
         <p className={styles.note}>
-          每个外部 Agent 建议使用独立 Token 并按需授权。数据库仅存 SHA-256 哈希；外部 Agent 永远无法读取模型 API Key、主密钥或账号会话。
+          为每个工具单独创建令牌，只勾选需要的权限。写入或删除会改变记录。此处的内容权限与设备同步授权分开管理。
         </p>
 
         <div className={styles.fieldGrid}>
@@ -520,7 +522,7 @@ export default function AgentMcpSection() {
 
         <div className={styles.tokenList}>
           {(overview?.tokens ?? []).length === 0 ? (
-            <p className={styles.note}>尚未创建任何 Agent Token。点击上方按钮生成一个即可立即接入外部 Personal Agent。</p>
+            <p className={styles.note}>尚未创建访问令牌。需要连接外部工具时，可在上方选择权限并生成令牌。</p>
           ) : (
             (overview?.tokens ?? []).map((tok) => (
               <div key={tok.id} className={styles.tokenRow}>
@@ -569,7 +571,7 @@ export default function AgentMcpSection() {
       <div className={styles.card}>
         <div className={styles.cardHead}>
           <h2>3. 接入端点与一键配置模板（支持 MCP HTTP / Stdio / OpenAPI）</h2>
-          <Pill kind="active">{overview?.availableTools.length ?? 14} 个外脑工具</Pill>
+          <Pill kind="active">{overview ? overview.availableTools.length + ' 个可用工具' : '工具列表'}</Pill>
         </div>
 
         <div className={styles.endpointGrid}>

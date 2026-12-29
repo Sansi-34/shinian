@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>拾念 SHINIAN — 把试过的结果留住，下次遇到不用重试</title>
-  <meta name="description" content="拾念提供电脑网页版与手机网页版：手机浏览器随手捕捉念头与现场观察，电脑浏览器深度梳理、AI 辅助、知识网络与阶段回顾，把「试过什么、结果如何、条件是什么」留下来。" />
+  <title>拾念 SHINIAN · 手机上记下，电脑上接着做</title>
+  <meta name="description" content="拾念连接手机、电脑与自托管云端。随手记下想法，排进日程，随时补上结果，再和 AI 伙伴一起回顾。支持离线记录与按需同步，后续计划接入 Personal Agent。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@200;300;400&family=Noto+Sans+SC:wght@300;400;500&display=swap" rel="stylesheet" />
@@ -131,7 +131,7 @@
       inset: 0;
       z-index: 2;
       background:
-        radial-gradient(ellipse 86% 74% at 50% 42%, transparent 38%, rgba(5, 6, 12, 0.34) 78%, rgba(4, 5, 10, 0.74) 100%),
+        radial-gradient(ellipse 74% 72% at 50% 48%, rgba(4, 8, 22, 0.66) 0%, rgba(4, 8, 22, 0.50) 48%, rgba(5, 6, 12, 0.28) 78%, rgba(4, 5, 10, 0.74) 100%),
         linear-gradient(180deg, rgba(4, 5, 10, 0.24) 0%, transparent 20%, transparent 80%, rgba(4, 5, 10, 0.68) 100%);
     }
 
@@ -370,7 +370,8 @@
       font-size: clamp(15px, 1.3vw, 18px);
       font-weight: 300;
       line-height: 1.75;
-      color: var(--ink-2);
+      color: rgba(245, 247, 255, 0.92);
+      text-wrap: balance;
       animation: heroFadeUp 780ms var(--ease) 320ms backwards;
     }
 
@@ -1101,6 +1102,7 @@
     }
 
     .sync-title {
+      text-wrap: balance;
       margin: 8px 0 10px;
       font-family: var(--serif);
       font-weight: 300;
@@ -1546,14 +1548,14 @@
       <div class="hero-inner">
         <div class="hero-pill">
           <span class="hero-pill-dot" aria-hidden="true"></span>
-          <span>DESKTOP &amp; MOBILE WEB · 电脑网页版与手机网页版 · 真实观察与版本可追溯</span>
+          <span>手机 · 电脑 · 自托管云端</span>
         </div>
         <h1 class="hero-title">
-          <span class="line">把试过的结果留住，</span>
-          <span class="line">下次遇到不用重试</span>
+          <span class="line">手机上记下的念头，</span>
+          <span class="line">回到电脑接着做。</span>
         </h1>
         <p class="hero-lead">
-          同时适配电脑网页版与手机网页版的个人经验记录工具：手机浏览器随手记下念头与现场结果，电脑网页端深度梳理、AI 辅助、知识网络与阶段回顾，下次遇到同类问题随时找回并核对。
+          拾念是一款开源 AI 个人成长工作台。手机随手记，电脑上排进日程，通过自托管云端同步。试过以后，再和 AI 伙伴一起回顾。
         </p>
         <div class="hero-actions">
           <a href="/" id="hero-open-app" class="cta-btn">
@@ -1624,7 +1626,7 @@
             </div>
             <div class="demo-flow-hint">
               <span>点击左侧列表或移动鼠标可暂停轮播，核对「念头 → 尝试 → 结果 → 经验」闭环</span>
-              <span>电脑网页版 &amp; 手机网页版 · 版本可追溯</span>
+              <span>同一条记录 · 来源可回看</span>
             </div>
           </div>
 
@@ -1792,38 +1794,38 @@
       </article>
     </section>
 
-    <!-- 网页端双视图：手机网页版随手捕捉 ↔ 电脑网页版深度工作台 -->
-    <section class="sync-section reveal" aria-label="网页端手机版与电脑版">
+    <!-- 手机、云端和电脑共同完成一次尝试 -->
+    <section class="sync-section reveal" aria-label="手机与电脑通过自托管云端共享记录">
       <div class="sync-card" data-spotlight>
         <div class="sync-head">
           <div class="sync-head-copy">
-            <span class="scenario-step">网页端双形态 · MOBILE WEB &amp; DESKTOP WEB</span>
-            <h2 class="sync-title">手机网页版随手记下那十秒，电脑网页版接力深度探索</h2>
+            <span class="scenario-step">跨设备使用 · 手机与电脑</span>
+            <h2 class="sync-title">换个设备，接着试</h2>
             <p class="sync-sub">
-              拾念网页端同时提供手机版与电脑版视图：在手机浏览器打开即为自适应底栏与防遮挡触控表单，10 秒随手记下一句话或实测结果；在电脑浏览器打开即为三栏深度工作台，完整支持多轮 AI 辅助、GitHub 外部研究、2D 知识网络与阶段回顾。
+              手机记下「室内拍猫总是糊」，电脑上安排试拍。拍完随手补上结果，再回到电脑对照两次尝试。两个浏览器登录同一工作空间即可共享记录，桌面版可配对同步。纯静态体验页只在当前浏览器保存记录。
             </p>
           </div>
-          <span class="demo-badge">手机网页版 + 电脑网页版</span>
+          <span class="demo-badge">跨端使用示例</span>
         </div>
 
         <div class="sync-stage">
           <!-- 左侧：手机网页版 -->
-          <div class="phone-frame" aria-label="网页端手机版示意">
+          <div class="phone-frame" aria-label="手机记录问题和结果">
             <div class="phone-notch" aria-hidden="true"></div>
             <div class="phone-top">
-              <span>网页端 · 手机版</span>
-              <span style="color: var(--cyan);" id="sync-mobile-tag">● 390px 触控视图</span>
+              <span>手机</span>
+              <span style="color: var(--cyan);" id="sync-mobile-tag">● 第一次试拍</span>
             </div>
             <div class="phone-capture" id="sync-mobile-capture">
-              <div style="font-size: 10.5px; color: var(--cyan); margin-bottom: 3px;">10 秒快记 · 手机浏览器</div>
+              <div style="font-size: 10.5px; color: var(--cyan); margin-bottom: 3px;">记下问题</div>
               <div id="sync-mobile-text">为什么我在室内拍猫总是糊？</div>
             </div>
             <div class="phone-step">
               <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
                 <strong style="color: var(--ink); font-weight: 500;">现场填结果</strong>
-                <span style="color: var(--done);">达成</span>
+                <span style="color: var(--done);">已记录</span>
               </div>
-              <div id="sync-mobile-res">快门调到 1/250 后猫走动清楚了，但画面偏暗。</div>
+              <div id="sync-mobile-res">1/250 秒，猫走动时清楚了，画面却暗了。</div>
             </div>
             <div class="phone-tabbar" aria-hidden="true">
               <span class="on">对话</span>
@@ -1833,11 +1835,11 @@
             </div>
           </div>
 
-          <!-- 中间：网页端跨屏切换桥 -->
+          <!-- 中间：自托管云端 -->
           <div class="cloud-bridge" aria-hidden="true">
             <div class="cloud-node">
               <span class="hero-pill-dot"></span>
-              <span>同一套网页端 · 双屏无缝切换</span>
+              <span>自托管云端</span>
             </div>
             <div class="sync-rail">
               <div class="sync-rail-line">
@@ -1846,31 +1848,31 @@
               </div>
             </div>
             <div class="cloud-meta" id="sync-bridge-meta">
-              手机网页版随时快记<br />
-              电脑网页版大屏深读
+              同一工作空间<br />
+              记录与日程
             </div>
           </div>
 
           <!-- 右侧：电脑网页版深度工作台 -->
-          <div class="web-frame" aria-label="网页端电脑版示意">
+          <div class="web-frame" aria-label="电脑整理经验与安排下一次尝试">
             <div class="web-top">
-              <span>网页端 · 电脑版（桌面三栏工作台）</span>
-              <span class="status-pill pill-active" id="sync-web-pill">大屏深度工作台</span>
+              <span>电脑 · 室内拍猫</span>
+              <span class="status-pill pill-active" id="sync-web-pill">安排下一步</span>
             </div>
             <div class="web-grid">
               <div class="web-pane">
-                <strong id="sync-web-title">电脑网页版：整理为经验（第 1 版）</strong>
+                <strong id="sync-web-title">周末再试一次</strong>
                 <span id="sync-web-desc">
-                  在大屏工作台补充「适用条件：单灯室内」「限制：样本五张」，挂载到《室内拍猫清晰度专题》并追溯采用版本。
+                  这次只开了一盏灯。周六上午移到窗边，保持同样的快门速度，看看画面会不会亮一些。
                 </span>
               </div>
               <div class="web-pane">
-                <strong>电脑网页版三栏全景视图</strong>
+                <strong>回看这件事</strong>
                 <div class="vis-chain" style="margin-top: 6px;">
-                  <span class="vis-chip lit">2D 知识网络聚焦</span>
-                  <span class="vis-chip">问 AI · 辅助草案</span>
-                  <span class="vis-chip">GitHub 开源研究</span>
-                  <span class="vis-chip">53 周念头日程表</span>
+                  <span class="vis-chip lit">最初的问题</span>
+                  <span class="vis-chip">两次尝试</span>
+                  <span class="vis-chip">成长日记</span>
+                  <span class="vis-chip">AI 伙伴复盘</span>
                 </div>
               </div>
             </div>
@@ -1879,9 +1881,9 @@
 
         <div class="roadmap-bar">
           <div class="roadmap-chips">
-            <span class="rm-chip done">✓ 电脑网页版（桌面三栏深度工作台）</span>
-            <span class="rm-chip done">✓ 手机网页版（390px 移动触控自适应视图）</span>
-            <span class="rm-chip done">✓ 乐观锁版本控制与幂等防重保护</span>
+            <span class="rm-chip done">手机随手记录</span>
+            <span class="rm-chip done">电脑整理与复盘</span>
+            <span class="rm-chip done">云端按需同步</span>
           </div>
         </div>
       </div>
@@ -1890,11 +1892,11 @@
     <!-- 页面结尾：简短邀请 + 同一个主行动按钮 -->
     <section class="closing reveal">
       <h2 class="closing-title">
-        <span class="line">把这一次试错，</span>
-        <span class="line">留给未来的自己。</span>
+        <span class="line">下次再试，</span>
+        <span class="line">从这次的发现开始。</span>
       </h2>
       <p class="closing-sub">
-        手机网页版随手捕捉灵感与现场观察，电脑网页版深度推敲、沉淀经验与知识图谱。现在就开始试用完整闭环。
+        现在，你可以和 AI 伙伴一起回看记录。后续计划接入 Personal Agent，在你授权后，从上次的结果里找线索，为下一次尝试准备清单。
       </p>
       <div class="hero-actions">
         <a href="/" id="closing-open-app" class="cta-btn">
@@ -1905,7 +1907,7 @@
   </main>
 
   <footer class="footer">
-    拾念 SHINIAN · 电脑网页版 &amp; 手机网页版经验记录工具 · 记下念头 → 试一步 → 记录真实结果 → 沉淀经验
+    拾念 SHINIAN · 连接手机、电脑与自托管云端的开源 AI 个人成长工作台
   </footer>
 
   <script>
@@ -2016,7 +2018,7 @@
           '</div>' +
           '<div class="demo-flow-hint">' +
             '<span>点击左侧列表或移动鼠标可暂停轮播，核对「念头 → 尝试 → 结果 → 经验」闭环</span>' +
-            '<span>电脑网页版 &amp; 手机网页版 · 版本可追溯</span>' +
+            '<span>同一条记录 · 来源可回看</span>' +
           '</div>';
 
         detail.querySelector('.demo-capture-text').textContent = c.capture;
@@ -2221,23 +2223,23 @@
       }
       streamInference();
 
-      // 芯片与迷你热力图波浪呼吸 + 网页端手机版/电脑版状态流转
+      // 热力图动画与两次跨设备试拍示例
       var SYNC_FLOWS = [
         {
-          mTag: '● 390px 触控视图',
+          mTag: '● 第一次试拍',
           mText: '为什么我在室内拍猫总是糊？',
-          mRes: '快门调到 1/250 后猫走动清楚了，但画面偏暗。',
-          wPill: '电脑网页版 · 接力整理',
-          wTitle: '电脑网页版：整理为经验（第 1 版）',
-          wDesc: '在大屏工作台补充「适用条件：单灯室内」「限制：样本五张」，挂载到《室内拍猫清晰度专题》并追溯采用版本。'
+          mRes: '1/250 秒，猫走动时清楚了，画面却暗了。',
+          wPill: '安排下一步',
+          wTitle: '周末再试一次',
+          wDesc: '这次只开了一盏灯。周六上午移到窗边，保持同样的快门速度，看看画面会不会亮一些。'
         },
         {
-          mTag: '● 手机浏览器快记',
-          mText: 'PWM 低占空比调光时台灯闪烁',
-          mRes: '夜间暗室实测：提到 2 kHz 后 20% 亮度无肉眼频闪。',
-          wPill: '电脑网页版 · 图谱连线',
-          wTitle: '电脑网页版：关联旧尝试与知识图谱',
-          wDesc: '在电脑浏览器打开 2D 知识网络一键连线 500 Hz 对照尝试，并生成阶段回顾下一步日程。'
+          mTag: '● 第二次试拍',
+          mText: '保持 1/250 秒，换到窗边会怎样？',
+          mRes: '周六上午在窗边试了五张，比上次亮，走动时也清楚。',
+          wPill: '整理经验',
+          wTitle: '把两次结果放在一起看',
+          wDesc: '这次在窗边效果更好。把两次记录附在经验里，下次夜间拍摄时，再试试补光。'
         }
       ];
       var syncIdx = 0;

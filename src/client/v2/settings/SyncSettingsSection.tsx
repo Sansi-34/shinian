@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import api, { ApiError } from '../../api';
+import api, { ApiError, resolveApiTransportMode } from '../../api';
 import type {
   SyncQuarantineAction,
   SyncQuarantineItem,
@@ -248,10 +248,11 @@ export default function SyncSettingsSection() {
   return (
     <section className={styles.section}>
       <div>
-        <h1>多端联网同步（Sync Engine v1）</h1>
+        <h1>多端同步</h1>
         <p className={styles.lead}>
-          通过自托管拾念云端服务器（Docker），让你的 Windows/macOS 桌面端、iPhone/安卓 PWA、微信小程序与 Personal Agent（Hob / Grok Bot / Muse）共享同一套个人成长外脑。
-          仅同步 8 类核心个人知识（文章、经验、主题、实践待办、日程、日记、长期记忆），绝不同步 API Key 与账号会话；双端并发编辑自动另存冲突副本，零字丢失。
+          {resolveApiTransportMode() === 'standalone'
+            ? '静态体验版只在当前浏览器保存记录，无法连接云端。请勿在此填写令牌。要在手机和电脑之间共享记录，请用两个浏览器登录同一台自托管拾念服务。'
+            : '手机和电脑用浏览器登录同一工作空间即可共享记录。独立工作空间可以在这里配置同步。可同步念头、主题、主题关联、经验笔记、实践、日程、成长日记和个人记忆。附件原件、模型密钥和登录会话不随记录同步。'}
         </p>
       </div>
 
@@ -278,7 +279,7 @@ export default function SyncSettingsSection() {
             />
           </div>
           <div className={styles.field}>
-            <label htmlFor="sync-token">Agent Token{view?.hasToken ? '（已配置）' : ''}</label>
+            <label htmlFor="sync-token">设备同步令牌{view?.hasToken ? '（已配置）' : ''}</label>
             <input
               id="sync-token"
               className={styles.input}
@@ -312,7 +313,7 @@ export default function SyncSettingsSection() {
         </div>
 
         <p className={styles.fieldHint}>
-          Agent Token 需含 read + write 权限，本地以 AES-256-GCM 加密存库。
+          请由工作空间主人在服务端配对设备。双向同步需要 sync、read 和 write 三项权限。普通读写令牌无法直接用于同步。
         </p>
 
         <label className={styles.scopeCheck}>
@@ -491,7 +492,7 @@ export default function SyncSettingsSection() {
           </Pill>
         </div>
         {(view?.unresolvedConflicts.length ?? 0) === 0 ? (
-          <p className={styles.note}>当前无未处理的同步冲突。若多设备离线同时修改同一篇文章，系统会自动保留云端版并把本机改动另存为独立「[同步冲突副本]」笔记。</p>
+          <p className={styles.note}>当前没有待处理的同步冲突。如果两端分别改了同一条记录，请核对冲突提示和保留的版本。</p>
         ) : (
           <div className={styles.tokenList}>
             {view!.unresolvedConflicts.map((c) => (
@@ -521,17 +522,17 @@ export default function SyncSettingsSection() {
         )}
       </div>
 
-      {/* 卡片 5：手机 PWA 与小程序多端接入指引 */}
+      {/* 卡片 5：手机和电脑互联 */}
       <div className={styles.card}>
         <div className={styles.cardHead}>
-          <h2>5. iPhone / Android / 微信小程序全端接入说明</h2>
-          <Pill kind="active">PWA 就绪</Pill>
+          <h2>5. 怎样在手机上接着用</h2>
+          <Pill kind="idle">手机浏览器</Pill>
         </div>
         <p className={styles.note}>
-          <strong>① iPhone / Android 移动端（零上架即刻用）：</strong>部署云端 Docker 并配好 HTTPS 域名后，用手机 Safari / Chrome 打开你的拾念网址 → 选择「添加到主屏幕」，即可作为全屏独立 App 使用，与桌面端和 Personal Agent 秒级同步。
+          <strong>打开同一工作空间</strong>　用手机浏览器访问自托管服务的 HTTPS 地址，登录电脑端使用的工作空间。你也可以把网页添加到主屏幕。
         </p>
         <p className={styles.note}>
-          <strong>② 微信小程序 / 未来原生 App：</strong>使用同一台云端拾念服务器的 <code>/api/agent/v1/*</code> 与 <code>/api/agent/v1/sync/*</code> 接口（配好备案 HTTPS 域名即可直接请求），小程序每记一条灵感或待办，都会通过 <code>sync_changelog</code> 自动同步回你的桌面端！
+          <strong>核对同步结果</strong>　在手机上记一条念头，再在已配对的电脑上点「立即双向同步」。打开这条记录，确认文字与时间无误后，再按需开启自动同步。
         </p>
       </div>
     </section>

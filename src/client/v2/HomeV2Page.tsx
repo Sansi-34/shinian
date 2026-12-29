@@ -4485,7 +4485,7 @@ export default function HomeV2Page() {
         }}
         placeholder={
           mode === 'capture'
-            ? '直记念头：不经过模型，写完回车直接保存到本地记录库…'
+            ? '直记念头，回车保存到当前工作空间，无需调用模型…'
             : mode === 'companion'
               ? explicitIntent
                 ? `已指定「${COMPANION_INTENT_LABEL[explicitIntent]}」：自然写下你的想法、目标或问题（输入 @ 可引用本地笔记）…`
@@ -6001,7 +6001,7 @@ export default function HomeV2Page() {
                   tab: todayOverview?.currentBucket === 'evening' ? 'evening' : 'morning',
                 })
               }
-              title="查看今日早报或晚间成长日记草稿（与 Personal Agent 实时联动）"
+              title="查看今日早报、晚间日记草稿和外部工具调用记录"
               data-testid="home-topbar-briefing-btn"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -7629,7 +7629,7 @@ export default function HomeV2Page() {
                         <div className={styles.botCard}>
                           {turn.searching && (
                             <p className={styles.botLead}>
-                              <Spinner label="正在检索本机相关念头与行动记录…" />
+                              <Spinner label="正在查找当前工作空间里的念头与行动…" />
                             </p>
                           )}
 
@@ -7643,7 +7643,7 @@ export default function HomeV2Page() {
                             <>
                               <div className={styles.botCardHead}>
                                 <span className={styles.botLead}>
-                                  匹配到 {turn.search.candidates.length} 条本机记录；请确认作为回答依据的记录（已选{' '}
+                                  匹配到 {turn.search.candidates.length} 条记录。请选择回答时可以参考的记录（已选{' '}
                                   {turn.selectedKeys.length}/{MAX_PICK} 条）：
                                 </span>
                                 <Link to={'/ask?q=' + encodeURIComponent(turn.userText)} className={styles.botLink}>
@@ -7703,7 +7703,7 @@ export default function HomeV2Page() {
                                     disabled={submitting}
                                     onClick={() => switchToAssistAndAsk(turn.userText)}
                                   >
-                                    不限本机记录，直接问 AI →
+                                    直接问 AI，不限于已有记录 →
                                   </Button>
                                 </div>
                               ) : (
