@@ -1,5 +1,7 @@
 # 拾念（SHINIAN）成长系统与 Personal Agent 扩展设计
 
+> 本文记录成长日记与 Personal Agent 的早期扩展设计。当前可用的接口见[外部工具接入指南](deploy-docker-mcp.md)，后续的跨应用协作见[产品愿景](SHINIAN-PRODUCT-VISION.md)。
+
 - **文档编号**：`SHINIAN-GROWTH-SYSTEM-DESIGN`（对应任务 `SHINIAN ARCH-010B`）
 - **关联文档**：
   - 产品愿景与边界：`docs/SHINIAN-PRODUCT-VISION.md`

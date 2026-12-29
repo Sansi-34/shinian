@@ -2,10 +2,10 @@
  * 拾念 SHINIAN · 多端增量同步协议路由与管理端设置路由（SYNC-ENGINE-001）
  *
  * 1. 云端同步协议端点（走独立 Agent Bearer 鉴权 `/api/agent/v1/sync/*`）：
- *    - `GET  /api/agent/v1/sync/status`（需 read）
- *    - `GET  /api/agent/v1/sync/pull`（需 read）
- *    - `POST /api/agent/v1/sync/push`（需 write）
- *    - `GET  /api/agent/v1/sync/events`（需 read，SSE 实时变更通知）
+ *    - `GET  /api/agent/v1/sync/status`（需 sync 和 read）
+ *    - `GET  /api/agent/v1/sync/pull`（需 sync 和 read）
+ *    - `POST /api/agent/v1/sync/push`（需 sync 和 write）
+ *    - `GET  /api/agent/v1/sync/events`（需 sync 和 read，SSE 实时变更通知）
  * 2. 人类主人同步配置管理端（需主会话登录态 / 桌面令牌 `/api/settings/sync*`）：
  *    - `GET  /api/settings/sync`
  *    - `PATCH /api/settings/sync`
