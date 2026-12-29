@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">拾念</string>
+    <string name="widget_today_label">拾念 · 今日聚焦 (4×2)</string>
+    <string name="widget_today_desc">在桌面查看下一项日程、今日重点行动，一键速记或语音记录。</string>
+    <string name="widget_quick_label">拾念 · 3 秒速记 (2×2)</string>
+    <string name="widget_quick_desc">在桌面一键文字速记或语音速记念头，3 秒留住灵感。</string>
+    <string name="tile_quick_capture_label">拾念速记</string>
+    <string name="shortcut_quick_capture">快速记念头</string>
+    <string name="shortcut_voice_capture">语音速记</string>
+    <string name="shortcut_ai_companion">问 AI 伙伴</string>
+</resources>

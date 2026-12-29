@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 延续拾念 SHINIAN 品牌图标：白色极简笔记轮廓 + 蓝白知识关联三节点 -->
+    <path
+        android:pathData="M37,29 L62,29 L71,38 L71,71 C71,73.8 68.8,76 66,76 L37,76 C34.2,76 32,73.8 32,71 L32,34 C32,31.2 34.2,29 37,29 Z"
+        android:strokeWidth="2.6"
+        android:strokeColor="#F2F2F5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M62,29 L62,38 L71,38"
+        android:strokeWidth="2.4"
+        android:strokeColor="#F2F2F5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M40,44 L55,44 M40,51 L60,51 M40,58 L54,58 M40,65 L51,65"
+        android:strokeWidth="2.4"
+        android:strokeColor="#E2E4EC"
+        android:strokeLineCap="round" />
+    <!-- 知识关联连线 -->
+    <path
+        android:pathData="M62,64 L76,55 L72,74 Z"
+        android:strokeWidth="2.2"
+        android:strokeColor="#F2F2F5"
+        android:strokeLineJoin="round" />
+    <!-- 主节点（拾念蓝） -->
+    <path
+        android:fillColor="#6FA8FF"
+        android:pathData="M62,60.2 A3.8,3.8 0 1,1 61.99,60.2 Z" />
+    <!-- 关联节点（柔白） -->
+    <path
+        android:fillColor="#F2F2F5"
+        android:pathData="M76,52.2 A2.8,2.8 0 1,1 75.99,52.2 Z" />
+    <path
+        android:fillColor="#F2F2F5"
+        android:pathData="M72,71.2 A2.8,2.8 0 1,1 71.99,71.2 Z" />
+</vector>
