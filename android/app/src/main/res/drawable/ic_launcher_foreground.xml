@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <!--
+        1:1 精确复刻拾念 SHINIAN 电脑端原版品牌图标（build-resources/icon.png & public/favicon.svg）：
+        原 512×512 坐标通过 translate(128, 128) 精准对齐 Android Adaptive Icon 72×72 安全区正中。
+    -->
+    <group
+        android:translateX="128"
+        android:translateY="128">
+        <!-- 暖白文档外框（底边为知识节点留出优雅断口） -->
+        <path
+            android:pathData="M 328,376 H 172 A 15,15 0 0,1 157,361 V 141 A 15,15 0 0,1 172,126 H 301 L 355,180 V 288"
+            android:strokeWidth="9.5"
+            android:strokeColor="#F0EFED"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 右上平滑折角 -->
+        <path
+            android:pathData="M 301,126 V 168 A 12,12 0 0,0 313,180 H 355"
+            android:strokeWidth="9.5"
+            android:strokeColor="#F0EFED"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 5 条笔记文字横线 -->
+        <path
+            android:pathData="M 193,193 H 274 M 193,223 H 319 M 193,253 H 319 M 193,283 H 274 M 193,313 H 253"
+            android:strokeWidth="9.5"
+            android:strokeColor="#F0EFED"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 知识关联三角连线 -->
+        <path
+            android:pathData="M 308,316 L 388,264 L 365,373 Z"
+            android:strokeWidth="9.5"
+            android:strokeColor="#F0EFED"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 暖白关联节点（右上） -->
+        <path
+            android:fillColor="#F0EFED"
+            android:pathData="M 388,250.5 A 13.5,13.5 0 1,1 388,277.5 A 13.5,13.5 0 1,1 388,250.5 Z" />
+        <!-- 暖白关联节点（右下） -->
+        <path
+            android:fillColor="#F0EFED"
+            android:pathData="M 365,359.5 A 13.5,13.5 0 1,1 365,386.5 A 13.5,13.5 0 1,1 365,359.5 Z" />
+        <!-- 雾蓝主节点（拾念标志色 #7CAEF5） -->
+        <path
+            android:fillColor="#7CAEF5"
+            android:pathData="M 308,296.5 A 19.5,19.5 0 1,1 308,335.5 A 19.5,19.5 0 1,1 308,296.5 Z" />
+    </group>
+</vector>
