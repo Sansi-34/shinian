@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,17 +62,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shinian.app.core.preferences.AccentColorPreset
 import com.shinian.app.core.preferences.Chronotype
 import com.shinian.app.core.preferences.CompanionTone
+import com.shinian.app.core.preferences.LiquidGlassStyle
 import com.shinian.app.core.preferences.MbtiGroup
 import com.shinian.app.core.preferences.MbtiType
 import com.shinian.app.core.preferences.PersonaProfile
 import com.shinian.app.core.preferences.ReplyVerbosity
-import com.shinian.app.core.preferences.TodayModuleKey
 import com.shinian.app.ui.components.ShinianCard
 import com.shinian.app.ui.components.ShinianCardHeader
 import com.shinian.app.ui.components.ShinianDivider
 import com.shinian.app.ui.components.ShinianPill
+import com.shinian.app.ui.components.ShinianSectionHeader
 import com.shinian.app.ui.components.ShinianSegmentedControl
 import com.shinian.app.ui.theme.ShinianTheme
+import com.shinian.app.ui.theme.ThemeMode
 
 @Composable
 fun PersonaDiyScreen(
@@ -90,6 +94,7 @@ fun PersonaDiyScreen(
     var bioDraft by remember { mutableStateOf("") }
     var customRuleDraft by remember { mutableStateOf("") }
     var textInitialized by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(persona.nickname, persona.customMotto, persona.personalBio, persona.customAiRule) {
         if (!textInitialized) {
@@ -109,6 +114,41 @@ fun PersonaDiyScreen(
             customAiRule = customRuleDraft,
         )
         viewModel.updatePersona(transform(base), tip)
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("恢复默认个性化设定？", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "将重置主题强调色、液态玻璃质感、MBTI 习惯、首页模块排序及自定义称呼与指令，你的记录数据不会受影响。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirm = false
+                        viewModel.setThemeMode(ThemeMode.SYSTEM)
+                        viewModel.resetPersonaProfile()
+                        nicknameDraft = ""
+                        mottoDraft = ""
+                        bioDraft = ""
+                        customRuleDraft = ""
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                ) {
+                    Text("确认恢复", color = colors.onAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     Column(
@@ -145,8 +185,8 @@ fun PersonaDiyScreen(
                     )
                 }
                 Column {
-                    Text("个性与习惯 DIY", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                    Text("MBTI 人格 · 专属配色 · 首页积木 · AI 性格", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
+                    Text("个性化", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                    Text("外观主题 · 液态玻璃 · 个性与习惯", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
                 }
             }
             Box(
@@ -154,13 +194,7 @@ fun PersonaDiyScreen(
                     .size(38.dp)
                     .clip(CircleShape)
                     .background(colors.surface)
-                    .clickable {
-                        viewModel.resetPersonaProfile()
-                        nicknameDraft = ""
-                        mottoDraft = ""
-                        bioDraft = ""
-                        customRuleDraft = ""
-                    },
+                    .clickable { showResetConfirm = true },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Outlined.RestartAlt, contentDescription = "恢复默认", tint = colors.inkSecondary, modifier = Modifier.size(19.dp))
@@ -177,12 +211,16 @@ fun PersonaDiyScreen(
                 item {
                     ShinianCard(
                         shape = RoundedCornerShape(18.dp),
-                        containerColor = colors.accentSoft,
-                        borderColor = colors.accent.copy(alpha = 0.25f),
+                        containerColor = if (uiState.isErrorFeedback) colors.dangerSoft else colors.accentSoft,
+                        borderColor = if (uiState.isErrorFeedback) colors.danger.copy(alpha = 0.25f) else colors.accent.copy(alpha = 0.25f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         onClick = { viewModel.clearFeedback() },
                     ) {
-                        Text(uiState.feedbackMessage.orEmpty(), style = MaterialTheme.typography.bodySmall, color = colors.accent)
+                        Text(
+                            text = uiState.feedbackMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (uiState.isErrorFeedback) colors.danger else colors.accent,
+                        )
                     }
                 }
             }
@@ -252,17 +290,118 @@ fun PersonaDiyScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        ShinianPill(settings.themeMode.label, colors.inkSecondary, colors.surfaceSecondary)
+                        ShinianPill(persona.liquidGlassStyle.label, colors.inkSecondary, colors.surfaceSecondary)
+                        ShinianPill(persona.accentPreset.label, colors.accent, colors.accentSoft)
                         ShinianPill(persona.chronotype.label, colors.inkSecondary, colors.surfaceSecondary)
                         ShinianPill("${persona.focusDurationMinutes}m 专注块", colors.inkSecondary, colors.surfaceSecondary)
-                        ShinianPill(persona.companionTone.label, colors.accent, colors.accentSoft)
-                        ShinianPill(persona.accentPreset.label, colors.inkSecondary, colors.surfaceSecondary)
-                        ShinianPill(persona.liquidGlassStyle.label, colors.inkSecondary, colors.surfaceSecondary)
                     }
                 }
             }
 
-            // 1. MBTI 16 型人格速配矩阵
+            // 1. 外观与质感（外观主题 + 液态玻璃质感 + 专属主题强调色统一收口）
             item {
+                ShinianSectionHeader(
+                    title = "外观与主题",
+                    subtitle = "${settings.themeMode.label} · ${persona.liquidGlassStyle.label}",
+                )
+                Spacer(Modifier.height(8.dp))
+                ShinianCard(contentPadding = PaddingValues(18.dp)) {
+                    Text("外观主题", style = MaterialTheme.typography.labelLarge, color = colors.inkSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    ShinianSegmentedControl(
+                        options = ThemeMode.entries.map { it to it.label },
+                        selected = settings.themeMode,
+                        onSelect = { viewModel.setThemeMode(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    ShinianDivider()
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("液态玻璃质感", style = MaterialTheme.typography.labelLarge, color = colors.inkSecondary)
+                        Text(
+                            text = persona.liquidGlassStyle.shortDesc,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    ShinianSegmentedControl(
+                        options = LiquidGlassStyle.entries.map { it to it.label },
+                        selected = persona.liquidGlassStyle,
+                        onSelect = { viewModel.setLiquidGlassStyle(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+                    ShinianDivider()
+                    Spacer(Modifier.height(14.dp))
+
+                    ShinianCardHeader(
+                        icon = Icons.Outlined.Palette,
+                        title = "专属主题强调色",
+                        meta = persona.accentPreset.label,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        AccentColorPreset.entries.forEach { preset ->
+                            val selected = persona.accentPreset == preset
+                            val swatch = if (colors.isDark) preset.darkAccent else preset.lightAccent
+                            val checkTint = if (colors.isDark) preset.darkOnAccent else preset.lightOnAccent
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { saveWith({ it.copy(accentPreset = preset) }) }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(2.5.dp, colors.ink, CircleShape)
+                                            } else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        Icon(Icons.Outlined.Check, contentDescription = null, tint = checkTint, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = preset.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colors.ink else colors.inkTertiary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 个性与习惯（MBTI 人格速配矩阵）
+            item {
+                ShinianSectionHeader(
+                    title = "个性与习惯",
+                    subtitle = persona.mbti?.let { "${it.code} · ${it.title}" } ?: "自由定制",
+                )
+                Spacer(Modifier.height(8.dp))
                 ShinianCard(contentPadding = PaddingValues(18.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -400,59 +539,7 @@ fun PersonaDiyScreen(
                 }
             }
 
-            // 2. 专属强调色 DIY（实时全局换色）
-            item {
-                ShinianCard(contentPadding = PaddingValues(18.dp)) {
-                    ShinianCardHeader(
-                        icon = Icons.Outlined.Palette,
-                        title = "专属主题强调色",
-                        meta = persona.accentPreset.label,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        AccentColorPreset.entries.forEach { preset ->
-                            val selected = persona.accentPreset == preset
-                            val swatch = if (colors.isDark) preset.darkAccent else preset.lightAccent
-                            val checkTint = if (colors.isDark) preset.darkOnAccent else preset.lightOnAccent
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { saveWith({ it.copy(accentPreset = preset) }) }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(swatch)
-                                        .then(
-                                            if (selected) {
-                                                Modifier.border(2.5.dp, colors.ink, CircleShape)
-                                            } else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (selected) {
-                                        Icon(Icons.Outlined.Check, contentDescription = null, tint = checkTint, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    text = preset.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) colors.ink else colors.inkTertiary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. 作息节律与习惯专注时长 DIY（驱动日程智能排槽与问候语）
+            // 3. 作息节律与习惯专注时长（驱动日程智能排槽与问候语）
             item {
                 ShinianCard(contentPadding = PaddingValues(18.dp)) {
                     ShinianCardHeader(
@@ -526,7 +613,7 @@ fun PersonaDiyScreen(
                 }
             }
 
-            // 4. AI 伙伴性格与详略度 DIY
+            // 4. AI 伙伴性格与详略度
             item {
                 ShinianCard(contentPadding = PaddingValues(18.dp)) {
                     ShinianCardHeader(
@@ -581,7 +668,7 @@ fun PersonaDiyScreen(
                 }
             }
 
-            // 5. 首页卡片积木排序与开关 + 默认快记/探索入口 DIY
+            // 5. 首页卡片积木排序与开关 + 默认快记/探索入口
             item {
                 ShinianCard(contentPadding = PaddingValues(18.dp)) {
                     ShinianCardHeader(
@@ -751,7 +838,7 @@ fun PersonaDiyScreen(
                     Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = {
-                            saveWith({ it }, "个性设定已保存，首页、日程与 AI 伙伴已同步生效")
+                            saveWith({ it }, "个性化设定已保存，首页、日程与 AI 伙伴已同步生效")
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -759,7 +846,7 @@ fun PersonaDiyScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                     ) {
-                        Text("保存全部个性设定", color = colors.onAccent)
+                        Text("保存个性化设定", color = colors.onAccent)
                     }
                 }
             }

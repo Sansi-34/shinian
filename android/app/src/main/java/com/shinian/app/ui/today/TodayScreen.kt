@@ -297,7 +297,7 @@ fun TodayScreen(
                     Text("首页模块已全部隐藏", style = MaterialTheme.typography.titleMedium, color = colors.ink)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "你可以前往「我的 → 个性与习惯 DIY」重新开启或排序想看的卡片。",
+                        text = "你可以前往「我的 → 个性化」重新开启或排序想看的卡片。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkTertiary,
                     )

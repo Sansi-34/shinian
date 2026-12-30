@@ -193,8 +193,8 @@ fun ServerConfigScreen(
                 )
             }
             Column {
-                Text("电脑联动与多端同步", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Text("0.1.6 工作空间隔离 · 逐条同步回执 · 一次性配对", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
+                Text("账户", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Text("工作区登录 · 一次性配对 · 多端增量同步", style = MaterialTheme.typography.labelSmall, color = colors.inkTertiary)
             }
         }
 

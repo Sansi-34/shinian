@@ -483,7 +483,7 @@ fun AiModelConfigScreen(
                         Spacer(Modifier.height(10.dp))
                         if (!isLinkedServer) {
                             Text(
-                                text = "你尚未登录拾念服务端。可以先前往「电脑联动与多端同步」完成登录，或切换回上方「手机直连 API」直接填写自己的大模型接口网址。",
+                                text = "你尚未登录拾念服务端。可以先前往「账户」完成登录，或切换回上方「手机直连 API」直接填写自己的大模型接口网址。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                             )

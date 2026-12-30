@@ -41,6 +41,7 @@ import com.shinian.app.ui.explore.CaptureDetailScreen
 import com.shinian.app.ui.explore.ExploreScreen
 import com.shinian.app.ui.explore.ExploreViewModel
 import com.shinian.app.ui.mine.AiModelConfigScreen
+import com.shinian.app.ui.mine.GeneralPrivacyScreen
 import com.shinian.app.ui.mine.MineScreen
 import com.shinian.app.ui.mine.MineViewModel
 import com.shinian.app.ui.mine.PersonaDiyScreen
@@ -61,6 +62,7 @@ object Routes {
     const val SERVER_CONFIG = "server_config"
     const val AI_CONFIG = "ai_config"
     const val PERSONA_DIY = "persona_diy"
+    const val PRIVACY_GENERAL = "privacy_general"
     const val COMPANION = "companion"
 
     fun captureDetail(id: String) = "capture/$id"
@@ -197,6 +199,7 @@ fun ShinianRootScaffold(
                                     onOpenAiConfig = { navController.navigate(Routes.AI_CONFIG) },
                                     onOpenPersonaDiy = { navController.navigate(Routes.PERSONA_DIY) },
                                     onOpenCompanion = { navController.navigate(Routes.COMPANION) },
+                                    onOpenPrivacyGeneral = { navController.navigate(Routes.PRIVACY_GENERAL) },
                                 )
                             }
 
@@ -229,6 +232,13 @@ fun ShinianRootScaffold(
 
                             composable(Routes.PERSONA_DIY) {
                                 PersonaDiyScreen(
+                                    viewModel = mineVm,
+                                    onBack = { navController.popBackStack() },
+                                )
+                            }
+
+                            composable(Routes.PRIVACY_GENERAL) {
+                                GeneralPrivacyScreen(
                                     viewModel = mineVm,
                                     onBack = { navController.popBackStack() },
                                 )
