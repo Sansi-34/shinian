@@ -249,7 +249,7 @@ fun MineScreen(
                     icon = Icons.Outlined.AutoAwesome,
                     iconTint = colors.accent,
                     title = "AI 成长伙伴",
-                    subtitle = if (aiReady) settings.aiSummaryLabel else "配置大模型后随时对话与复盘",
+                    subtitle = if (aiReady) "${settings.aiSummaryLabel} · 多会话与规划" else "配置大模型后开启多会话、排程与记忆",
                     badge = if (aiReady) {
                         Triple("已就绪", colors.accent, colors.accentSoft)
                     } else {

@@ -31,6 +31,7 @@ import com.shinian.app.AppContainer
 import com.shinian.app.LaunchShortcutAction
 import com.shinian.app.ui.companion.CompanionScreen
 import com.shinian.app.ui.companion.CompanionViewModel
+import com.shinian.app.ui.companion.MemoriesScreen
 import com.shinian.app.ui.components.LocalLiquidBackdrop
 import com.shinian.app.ui.components.MainTab
 import com.shinian.app.ui.components.QuickCaptureSheet
@@ -64,6 +65,7 @@ object Routes {
     const val PERSONA_DIY = "persona_diy"
     const val PRIVACY_GENERAL = "privacy_general"
     const val COMPANION = "companion"
+    const val MEMORIES = "memories"
 
     fun captureDetail(id: String) = "capture/$id"
 }
@@ -249,6 +251,14 @@ fun ShinianRootScaffold(
                                     viewModel = companionVm,
                                     onBack = { navController.popBackStack() },
                                     onOpenAiConfig = { navController.navigate(Routes.AI_CONFIG) },
+                                    onOpenMemories = { navController.navigate(Routes.MEMORIES) },
+                                )
+                            }
+
+                            composable(Routes.MEMORIES) {
+                                MemoriesScreen(
+                                    viewModel = companionVm,
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                         }

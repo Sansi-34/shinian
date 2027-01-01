@@ -14,6 +14,7 @@ import com.shinian.app.data.remote.ShinianApiService
 import com.shinian.app.data.repository.AuthRepository
 import com.shinian.app.data.repository.CaptureRepository
 import com.shinian.app.data.repository.CompanionRepository
+import com.shinian.app.data.repository.MemoryRepository
 import com.shinian.app.data.repository.ScheduleRepository
 import com.shinian.app.data.repository.TodayRepository
 import com.shinian.app.data.sync.SyncEngine
@@ -81,6 +82,12 @@ class AppContainer(application: Application) {
         api = apiService,
         captureRepository = captureRepository,
         scheduleRepository = scheduleRepository,
+    )
+
+    val memoryRepository = MemoryRepository(
+        database = database,
+        preferences = preferences,
+        api = apiService,
     )
 
     val companionRepository = CompanionRepository(

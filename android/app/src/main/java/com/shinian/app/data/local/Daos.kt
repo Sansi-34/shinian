@@ -360,3 +360,78 @@ interface KnowledgeLinkDao {
     @Query("DELETE FROM knowledge_links WHERE sourceId = :nodeId OR targetId = :nodeId")
     suspend fun deleteByNodeId(nodeId: String)
 }
+
+@Dao
+interface CompanionDao {
+    @Query("SELECT * FROM companion_conversations ORDER BY updatedAt DESC")
+    fun observeConversations(): Flow<List<CompanionConversationEntity>>
+
+    @Query("SELECT * FROM companion_conversations ORDER BY updatedAt DESC")
+    suspend fun getAllConversationsOnce(): List<CompanionConversationEntity>
+
+    @Query("SELECT * FROM companion_conversations WHERE id = :id LIMIT 1")
+    suspend fun getConversationById(id: String): CompanionConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversation(entity: CompanionConversationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversations(entities: List<CompanionConversationEntity>)
+
+    @Query("DELETE FROM companion_conversations WHERE id = :id")
+    suspend fun deleteConversationById(id: String)
+
+    @Query("SELECT * FROM companion_messages WHERE conversationId = :conversationId ORDER BY seq ASC, createdAt ASC")
+    fun observeMessages(conversationId: String): Flow<List<CompanionMessageEntity>>
+
+    @Query("SELECT * FROM companion_messages WHERE conversationId = :conversationId ORDER BY seq ASC, createdAt ASC")
+    suspend fun getMessagesOnce(conversationId: String): List<CompanionMessageEntity>
+
+    @Query("SELECT COALESCE(MAX(seq), 0) FROM companion_messages WHERE conversationId = :conversationId")
+    suspend fun getMaxSeq(conversationId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(entity: CompanionMessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(entities: List<CompanionMessageEntity>)
+
+    @Query("DELETE FROM companion_messages WHERE conversationId = :conversationId")
+    suspend fun deleteMessagesByConversation(conversationId: String)
+
+    @Query("DELETE FROM companion_messages WHERE id = :id")
+    suspend fun deleteMessageById(id: String)
+}
+
+@Dao
+interface MemoryDao {
+    @Query("SELECT * FROM personal_memories ORDER BY CASE status WHEN 'candidate' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, updatedAt DESC")
+    fun observeAll(): Flow<List<PersonalMemoryEntity>>
+
+    @Query("SELECT * FROM personal_memories WHERE status = 'active' AND enabled = 1 ORDER BY updatedAt DESC")
+    suspend fun getActiveEnabledOnce(): List<PersonalMemoryEntity>
+
+    @Query("SELECT COUNT(*) FROM personal_memories WHERE status = 'candidate'")
+    fun observeCandidateCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM personal_memories WHERE status = 'active' AND enabled = 1")
+    fun observeActiveEnabledCount(): Flow<Int>
+
+    @Query("SELECT * FROM personal_memories WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PersonalMemoryEntity?
+
+    @Query("SELECT * FROM personal_memories ORDER BY updatedAt DESC")
+    suspend fun getAllOnce(): List<PersonalMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PersonalMemoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<PersonalMemoryEntity>)
+
+    @Query("DELETE FROM personal_memories WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM personal_memories WHERE source = 'server'")
+    suspend fun clearServerMemories()
+}

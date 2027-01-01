@@ -20,8 +20,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncRemoteExtraEntity::class,
         SyncPendingRemoteEntity::class,
         WorkspaceArchiveEntity::class,
+        CompanionConversationEntity::class,
+        CompanionMessageEntity::class,
+        PersonalMemoryEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class ShinianDatabase : RoomDatabase() {
@@ -31,6 +34,8 @@ abstract class ShinianDatabase : RoomDatabase() {
     abstract fun topicDao(): TopicDao
     abstract fun syncDao(): SyncDao
     abstract fun knowledgeLinkDao(): KnowledgeLinkDao
+    abstract fun companionDao(): CompanionDao
+    abstract fun memoryDao(): MemoryDao
 
     companion object {
         @Volatile
@@ -134,7 +139,81 @@ abstract class ShinianDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /**
+         * 无损增量迁移 3 -> 4（AI 成长伙伴进阶）：
+         * - 新增 companion_conversations 与 companion_messages 持久化多会话表；
+         * - 新增 personal_memories 个人长期记忆与待确认候选表。
+         * 严禁修改或清理既有业务表与同步表。
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `companion_conversations` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `serverRevision` INTEGER NOT NULL,
+                        `modelLabel` TEXT,
+                        `messageCount` INTEGER NOT NULL,
+                        `lastMessagePreview` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_companion_conversations_updatedAt` ON `companion_conversations` (`updatedAt`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `companion_messages` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `modelInfo` TEXT,
+                        `status` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_companion_messages_conversationId_seq` ON `companion_messages` (`conversationId`, `seq`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `personal_memories` (
+                        `id` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT,
+                        `content` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `sourceRef` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `revision` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_personal_memories_status_updatedAt` ON `personal_memories` (`status`, `updatedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_personal_memories_kind` ON `personal_memories` (`kind`)"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
         fun getInstance(context: Context): ShinianDatabase {
             return INSTANCE ?: synchronized(this) {

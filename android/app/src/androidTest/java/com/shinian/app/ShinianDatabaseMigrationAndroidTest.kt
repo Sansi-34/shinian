@@ -6,6 +6,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.shinian.app.data.local.CompanionConversationEntity
+import com.shinian.app.data.local.CompanionMessageEntity
+import com.shinian.app.data.local.PersonalMemoryEntity
 import com.shinian.app.data.local.ShinianDatabase
 import com.shinian.app.data.local.SyncRemoteExtraEntity
 import com.shinian.app.data.local.WorkspaceArchiveEntity
@@ -128,5 +131,39 @@ class ShinianDatabaseMigrationAndroidTest {
             )
         )
         assertEquals(1, db.syncDao().getAllWorkspaceArchivesOnce().size)
+
+        // 5. 验证 v4 新增多会话、消息与个人记忆表可正常读写
+        db.companionDao().upsertConversation(
+            CompanionConversationEntity(
+                id = "conv-v4-1",
+                title = "迁移测试对话",
+                source = "local",
+                createdAt = 4000,
+                updatedAt = 4000,
+            )
+        )
+        db.companionDao().upsertMessage(
+            CompanionMessageEntity(
+                id = "msg-v4-1",
+                conversationId = "conv-v4-1",
+                seq = 1,
+                role = "user",
+                content = "测试持久化消息",
+                createdAt = 4001,
+            )
+        )
+        assertEquals(1, db.companionDao().getMessagesOnce("conv-v4-1").size)
+
+        db.memoryDao().upsert(
+            PersonalMemoryEntity(
+                id = "mem-v4-1",
+                kind = "preference",
+                content = "偏好清晨深度思考",
+                status = "active",
+                createdAt = 4002,
+                updatedAt = 4002,
+            )
+        )
+        assertEquals(1, db.memoryDao().getActiveEnabledOnce().size)
     }
 }

@@ -81,6 +81,7 @@ data class UserSettings(
     val aiModelId: String = "",
     val hasAiApiKey: Boolean = false,
     val aiInjectLocalContext: Boolean = true,
+    val longTermMemoryEnabled: Boolean = true,
     // 用户 MBTI 人格与个人习惯 DIY 画像
     val persona: PersonaProfile = PersonaProfile(),
     // 语音速记与转写（STT）引擎配置
@@ -153,6 +154,7 @@ class AppPreferences(private val context: Context) {
         val AI_MODEL_ID = stringPreferencesKey("ai_model_id")
         val AI_API_KEY_ENC = stringPreferencesKey("ai_api_key_enc")
         val AI_INJECT_LOCAL_CONTEXT = booleanPreferencesKey("ai_inject_local_context")
+        val LONG_TERM_MEMORY_ENABLED = booleanPreferencesKey("long_term_memory_enabled")
         // 个性化 DIY 画像
         val PERSONA_NICKNAME = stringPreferencesKey("persona_nickname")
         val PERSONA_MBTI = stringPreferencesKey("persona_mbti")
@@ -222,6 +224,7 @@ class AppPreferences(private val context: Context) {
             aiModelId = prefs[Keys.AI_MODEL_ID].orEmpty(),
             hasAiApiKey = aiApiKeyEnc.isNotBlank(),
             aiInjectLocalContext = prefs[Keys.AI_INJECT_LOCAL_CONTEXT] ?: true,
+            longTermMemoryEnabled = prefs[Keys.LONG_TERM_MEMORY_ENABLED] ?: true,
             persona = PersonaProfile(
                 nickname = prefs[Keys.PERSONA_NICKNAME].orEmpty(),
                 mbtiCode = prefs[Keys.PERSONA_MBTI].orEmpty(),
@@ -505,6 +508,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setAiEngineMode(mode: AiEngineMode) {
         context.shinianDataStore.edit { it[Keys.AI_ENGINE_MODE] = mode.key }
+    }
+
+    suspend fun setLongTermMemoryEnabled(enabled: Boolean) {
+        context.shinianDataStore.edit { it[Keys.LONG_TERM_MEMORY_ENABLED] = enabled }
     }
 
     suspend fun getDecryptedAiApiKey(): String? {

@@ -199,6 +199,7 @@ class PairingAndMigration016Test {
 
         ShinianDatabase.MIGRATION_1_2.migrate(recordingDb)
         ShinianDatabase.MIGRATION_2_3.migrate(recordingDb)
+        ShinianDatabase.MIGRATION_3_4.migrate(recordingDb)
 
         assertTrue(executedSql.isNotEmpty())
         assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `knowledge_links`") })
@@ -208,6 +209,9 @@ class PairingAndMigration016Test {
         assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `sync_remote_extras`") })
         assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `sync_pending_remote`") })
         assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `workspace_archives`") })
+        assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `companion_conversations`") })
+        assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `companion_messages`") })
+        assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `personal_memories`") })
 
         val forbidden = listOf("DROP TABLE", "DELETE FROM", "TRUNCATE")
         for (sql in executedSql) {
@@ -215,10 +219,12 @@ class PairingAndMigration016Test {
                 assertFalse("迁移语句严禁破坏性操作（$keyword）：$sql", sql.uppercase().contains(keyword))
             }
         }
-        assertEquals(2, ShinianDatabase.ALL_MIGRATIONS.size)
+        assertEquals(3, ShinianDatabase.ALL_MIGRATIONS.size)
         assertEquals(1, ShinianDatabase.MIGRATION_1_2.startVersion)
         assertEquals(2, ShinianDatabase.MIGRATION_1_2.endVersion)
         assertEquals(2, ShinianDatabase.MIGRATION_2_3.startVersion)
         assertEquals(3, ShinianDatabase.MIGRATION_2_3.endVersion)
+        assertEquals(3, ShinianDatabase.MIGRATION_3_4.startVersion)
+        assertEquals(4, ShinianDatabase.MIGRATION_3_4.endVersion)
     }
 }

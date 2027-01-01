@@ -245,3 +245,67 @@ data class KnowledgeLinkEntity(
     val label: String = "关联",
     val createdAt: Long,
 )
+
+/**
+ * AI 成长伙伴持久化多会话表（本地专属持久化，不进入 0.1.6 sync_outbox 白名单）。
+ * - source = "local"：手机直连 API / 离线创建的会话；
+ * - source = "server"：已联动拾念服务端 `/api/conversations` 的会话镜像。
+ */
+@Entity(
+    tableName = "companion_conversations",
+    indices = [Index(value = ["updatedAt"])],
+)
+data class CompanionConversationEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val source: String = "local", // local | server
+    val serverRevision: Int = 1,
+    val modelLabel: String? = null,
+    val messageCount: Int = 0,
+    val lastMessagePreview: String = "",
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/**
+ * AI 成长伙伴会话消息表（按 conversationId + seq 严格有序持久化）。
+ */
+@Entity(
+    tableName = "companion_messages",
+    indices = [Index(value = ["conversationId", "seq"])],
+)
+data class CompanionMessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val seq: Int,
+    val role: String, // user | assistant
+    val content: String,
+    val modelInfo: String? = null,
+    val status: String = "complete", // streaming | complete | error | interrupted
+    val createdAt: Long,
+)
+
+/**
+ * 个人长期记忆本地表（支持离线独立维护与联动服务端 `/api/memories` 双向刷新，绝不静默写入）。
+ * - status: candidate（待确认）| active（已启用）| disabled（已停用）
+ */
+@Entity(
+    tableName = "personal_memories",
+    indices = [
+        Index(value = ["status", "updatedAt"]),
+        Index(value = ["kind"]),
+    ],
+)
+data class PersonalMemoryEntity(
+    @PrimaryKey val id: String,
+    val kind: String = "preference", // preference | interest | goal | decision | progress | experience | conclusion | knowledge
+    val title: String? = null,
+    val content: String,
+    val status: String = "active", // candidate | active | disabled
+    val source: String = "local", // local | server
+    val sourceRef: String = "",
+    val enabled: Boolean = true,
+    val revision: Int = 1,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
