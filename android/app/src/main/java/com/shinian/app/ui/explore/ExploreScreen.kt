@@ -111,7 +111,6 @@ fun ExploreScreen(
     var manualLinkingNode by remember { mutableStateOf<StarNode?>(null) }
     var showJournalDialog by remember { mutableStateOf(false) }
     var selectedStarId by remember { mutableStateOf<String?>(null) }
-    var dormantExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -230,36 +229,60 @@ fun ExploreScreen(
         when (uiState.segment) {
             // ==================== 视角 1：拾念演化脉络 ====================
             ExploreSegment.FLOW -> {
-                // 独创：念头 → 实践 → 经验 → 主题 四阶演化漏斗卡
-                item {
-                    GrowthFlowPipelineCard(
-                        thoughtCount = data.thoughts.size,
-                        attemptCount = data.attempts.size,
-                        experienceCount = data.experiences.size,
-                        topicCount = data.topics.size,
-                        onSelectStage = { seg -> viewModel.selectSegment(seg) },
-                    )
-                }
-
-                // 独创：「拾起一条沉睡念头」可折叠唤醒小组件（默认收起成一行精致胶囊，大幅缩短探索页长度）
+                // 精简单行沉睡念头轻推条（去除重复漏斗卡与重型折叠外框，让念头列表直达首屏）
                 if (data.dormantThoughts.isNotEmpty() && uiState.searchQuery.isBlank() && !uiState.showArchivedInFlow) {
-                    item {
+                    item(key = "dormant_spark_banner") {
                         val dormant = data.dormantThoughts[uiState.dormantIndex % data.dormantThoughts.size]
-                        ShinianCollapsibleWidget(
-                            icon = Icons.Outlined.Shuffle,
-                            title = "拾起一条沉睡念头",
-                            summary = cleanMarkdownFirstLine(dormant.rawText, maxChars = 24),
-                            trailingBadge = "${data.dormantThoughts.size} 条待唤醒",
-                            iconTint = colors.toneAmber,
-                            expanded = dormantExpanded,
-                            onToggle = { dormantExpanded = !dormantExpanded },
+                        ShinianCard(
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                            onClick = { onOpenCaptureDetail(dormant.id) },
                         ) {
-                            DormantThoughtSparkContent(
-                                thought = dormant,
-                                onShuffle = { viewModel.nextDormantThought() },
-                                onConvertAction = { quickConvertCapture = dormant },
-                                onOpenDetail = { onOpenCaptureDetail(dormant.id) },
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.toneAmber.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Shuffle,
+                                        contentDescription = "换一条沉睡念头",
+                                        tint = colors.toneAmber,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { viewModel.nextDormantThought() },
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "拾起沉睡念头 · ${data.dormantThoughts.size} 条",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.toneAmber,
+                                    )
+                                    Text(
+                                        text = cleanMarkdownFirstLine(dormant.rawText, maxChars = 26),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accentSoft)
+                                        .clickable { quickConvertCapture = dormant }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text("拆一步", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                                }
+                            }
                         }
                     }
                 }
