@@ -64,6 +64,15 @@ data class UserSettings(
     val lastSyncAt: Long = 0L,
     val lastSyncStatus: String = "idle",
     val lastSyncMessage: String = "",
+    // 0.1.6 设备绑定与工作空间强隔离状态
+    val boundServerUrl: String = "",
+    val boundWorkspaceId: String = "",
+    val boundAccountId: String = "",
+    val boundTokenId: String = "",
+    val boundTokenName: String = "",
+    val bindingEpoch: Long = 0L,
+    val syncFirstConfirmDone: Boolean = false,
+    val syncPausedReason: String = "",
     val scheduleReminderEnabled: Boolean = true,
     // 手机端直连自定义大模型 API 配置（BYOK，Key 经 Android Keystore 加密存储）
     val aiEngineMode: AiEngineMode = AiEngineMode.DIRECT_API,
@@ -72,6 +81,7 @@ data class UserSettings(
     val aiModelId: String = "",
     val hasAiApiKey: Boolean = false,
     val aiInjectLocalContext: Boolean = true,
+    val longTermMemoryEnabled: Boolean = true,
     // 用户 MBTI 人格与个人习惯 DIY 画像
     val persona: PersonaProfile = PersonaProfile(),
     // 语音速记与转写（STT）引擎配置
@@ -128,6 +138,14 @@ class AppPreferences(private val context: Context) {
         val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         val LAST_SYNC_STATUS = stringPreferencesKey("last_sync_status")
         val LAST_SYNC_MESSAGE = stringPreferencesKey("last_sync_message")
+        val BOUND_SERVER_URL = stringPreferencesKey("bound_server_url")
+        val BOUND_WORKSPACE_ID = stringPreferencesKey("bound_workspace_id")
+        val BOUND_ACCOUNT_ID = stringPreferencesKey("bound_account_id")
+        val BOUND_TOKEN_ID = stringPreferencesKey("bound_token_id")
+        val BOUND_TOKEN_NAME = stringPreferencesKey("bound_token_name")
+        val BINDING_EPOCH = longPreferencesKey("binding_epoch")
+        val SYNC_FIRST_CONFIRM_DONE = booleanPreferencesKey("sync_first_confirm_done")
+        val SYNC_PAUSED_REASON = stringPreferencesKey("sync_paused_reason")
         val SCHEDULE_REMINDER = booleanPreferencesKey("schedule_reminder_enabled")
         // 大模型配置
         val AI_ENGINE_MODE = stringPreferencesKey("ai_engine_mode")
@@ -136,6 +154,7 @@ class AppPreferences(private val context: Context) {
         val AI_MODEL_ID = stringPreferencesKey("ai_model_id")
         val AI_API_KEY_ENC = stringPreferencesKey("ai_api_key_enc")
         val AI_INJECT_LOCAL_CONTEXT = booleanPreferencesKey("ai_inject_local_context")
+        val LONG_TERM_MEMORY_ENABLED = booleanPreferencesKey("long_term_memory_enabled")
         // 个性化 DIY 画像
         val PERSONA_NICKNAME = stringPreferencesKey("persona_nickname")
         val PERSONA_MBTI = stringPreferencesKey("persona_mbti")
@@ -147,6 +166,7 @@ class AppPreferences(private val context: Context) {
         val PERSONA_VERBOSITY = stringPreferencesKey("persona_verbosity")
         val PERSONA_CUSTOM_AI_RULE = stringPreferencesKey("persona_custom_ai_rule")
         val PERSONA_ACCENT = stringPreferencesKey("persona_accent")
+        val PERSONA_LIQUID_GLASS = stringPreferencesKey("persona_liquid_glass")
         val PERSONA_TODAY_ORDER = stringPreferencesKey("persona_today_order")
         val PERSONA_TODAY_HIDDEN = stringPreferencesKey("persona_today_hidden")
         val PERSONA_DEFAULT_CAPTURE = stringPreferencesKey("persona_default_capture")
@@ -189,6 +209,14 @@ class AppPreferences(private val context: Context) {
             lastSyncAt = prefs[Keys.LAST_SYNC_AT] ?: 0L,
             lastSyncStatus = prefs[Keys.LAST_SYNC_STATUS] ?: "idle",
             lastSyncMessage = prefs[Keys.LAST_SYNC_MESSAGE].orEmpty(),
+            boundServerUrl = prefs[Keys.BOUND_SERVER_URL].orEmpty(),
+            boundWorkspaceId = prefs[Keys.BOUND_WORKSPACE_ID].orEmpty(),
+            boundAccountId = prefs[Keys.BOUND_ACCOUNT_ID].orEmpty(),
+            boundTokenId = prefs[Keys.BOUND_TOKEN_ID].orEmpty(),
+            boundTokenName = prefs[Keys.BOUND_TOKEN_NAME].orEmpty(),
+            bindingEpoch = prefs[Keys.BINDING_EPOCH] ?: 0L,
+            syncFirstConfirmDone = prefs[Keys.SYNC_FIRST_CONFIRM_DONE] ?: false,
+            syncPausedReason = prefs[Keys.SYNC_PAUSED_REASON].orEmpty(),
             scheduleReminderEnabled = prefs[Keys.SCHEDULE_REMINDER] ?: true,
             aiEngineMode = AiEngineMode.fromKey(prefs[Keys.AI_ENGINE_MODE]),
             aiConfigName = prefs[Keys.AI_CONFIG_NAME].orEmpty(),
@@ -196,6 +224,7 @@ class AppPreferences(private val context: Context) {
             aiModelId = prefs[Keys.AI_MODEL_ID].orEmpty(),
             hasAiApiKey = aiApiKeyEnc.isNotBlank(),
             aiInjectLocalContext = prefs[Keys.AI_INJECT_LOCAL_CONTEXT] ?: true,
+            longTermMemoryEnabled = prefs[Keys.LONG_TERM_MEMORY_ENABLED] ?: true,
             persona = PersonaProfile(
                 nickname = prefs[Keys.PERSONA_NICKNAME].orEmpty(),
                 mbtiCode = prefs[Keys.PERSONA_MBTI].orEmpty(),
@@ -207,6 +236,7 @@ class AppPreferences(private val context: Context) {
                 replyVerbosity = ReplyVerbosity.fromKey(prefs[Keys.PERSONA_VERBOSITY]),
                 customAiRule = prefs[Keys.PERSONA_CUSTOM_AI_RULE].orEmpty(),
                 accentPreset = AccentColorPreset.fromKey(prefs[Keys.PERSONA_ACCENT]),
+                liquidGlassStyle = LiquidGlassStyle.fromKey(prefs[Keys.PERSONA_LIQUID_GLASS]),
                 todayModulesOrder = TodayModuleKey.decodeOrder(prefs[Keys.PERSONA_TODAY_ORDER]),
                 hiddenTodayModules = TodayModuleKey.decodeHidden(prefs[Keys.PERSONA_TODAY_HIDDEN]),
                 defaultCaptureKey = prefs[Keys.PERSONA_DEFAULT_CAPTURE].orEmpty().ifBlank { "thought" },
@@ -250,6 +280,10 @@ class AppPreferences(private val context: Context) {
         context.shinianDataStore.edit { it[Keys.THEME_MODE] = mode.key }
     }
 
+    suspend fun setLiquidGlassStyle(style: LiquidGlassStyle) {
+        context.shinianDataStore.edit { it[Keys.PERSONA_LIQUID_GLASS] = style.key }
+    }
+
     suspend fun setAppMode(mode: AppMode) {
         context.shinianDataStore.edit {
             it[Keys.APP_MODE] = mode.key
@@ -261,6 +295,7 @@ class AppPreferences(private val context: Context) {
 
     /**
      * 更新服务器地址，同步刷新内存镜像，返回是否发生了地址变更。
+     * 注意：地址变化时递增 bindingEpoch 并清理旧会话与旧同步绑定元数据（调用方应先归档保全旧工作空间本地草稿）。
      */
     suspend fun setServerUrl(rawUrl: String): Pair<String, Boolean> {
         val normalized = normalizeServerUrl(rawUrl)
@@ -273,10 +308,101 @@ class AppPreferences(private val context: Context) {
             if (changed) {
                 prefs.remove(Keys.SESSION_COOKIE_ENC)
                 prefs.remove(Keys.ACCOUNT_ID)
+                prefs.remove(Keys.SYNC_TOKEN_ENC)
+                prefs.remove(Keys.BOUND_SERVER_URL)
+                prefs.remove(Keys.BOUND_WORKSPACE_ID)
+                prefs.remove(Keys.BOUND_ACCOUNT_ID)
+                prefs.remove(Keys.BOUND_TOKEN_ID)
+                prefs.remove(Keys.BOUND_TOKEN_NAME)
+                prefs[Keys.SYNC_ENABLED] = false
+                prefs[Keys.SYNC_FIRST_CONFIRM_DONE] = false
+                prefs[Keys.SYNC_PAUSED_REASON] = ""
                 prefs[Keys.LAST_PULLED_SEQ] = 0L
+                prefs[Keys.BINDING_EPOCH] = (prefs[Keys.BINDING_EPOCH] ?: 0L) + 1L
             }
         }
         return normalized to changed
+    }
+
+    /**
+     * 仅记录已验证绑定好的同步设备令牌与工作空间信息（配对码与旧令牌核验通过后统一调用）。
+     * 绝不自动打开 syncEnabled，首次同步开关与合并范围保持由用户显式确认。
+     */
+    suspend fun bindVerifiedSyncDevice(
+        serverUrl: String,
+        workspaceId: String,
+        accountId: String,
+        rawToken: String,
+        tokenId: String,
+        tokenName: String,
+        resetCursor: Boolean,
+    ) {
+        val normalized = normalizeServerUrl(serverUrl)
+        val encrypted = KeystoreCrypto.encrypt(rawToken.trim())
+        syncedServerUrl = normalized
+        context.shinianDataStore.edit { prefs ->
+            prefs[Keys.SERVER_URL] = normalized
+            prefs[Keys.APP_MODE] = AppMode.LINKED.key
+            prefs[Keys.SYNC_TOKEN_ENC] = encrypted
+            prefs[Keys.BOUND_SERVER_URL] = normalized
+            prefs[Keys.BOUND_WORKSPACE_ID] = workspaceId.trim()
+            prefs[Keys.BOUND_ACCOUNT_ID] = accountId.trim()
+            prefs[Keys.BOUND_TOKEN_ID] = tokenId.trim()
+            prefs[Keys.BOUND_TOKEN_NAME] = tokenName.trim()
+            prefs[Keys.SYNC_PAUSED_REASON] = ""
+            if (resetCursor) {
+                prefs[Keys.LAST_PULLED_SEQ] = 0L
+                prefs[Keys.SYNC_ENABLED] = false
+                prefs[Keys.SYNC_FIRST_CONFIRM_DONE] = false
+                prefs[Keys.BINDING_EPOCH] = (prefs[Keys.BINDING_EPOCH] ?: 0L) + 1L
+            }
+        }
+    }
+
+    suspend fun clearSyncBindingOnly() {
+        context.shinianDataStore.edit { prefs ->
+            prefs.remove(Keys.SYNC_TOKEN_ENC)
+            prefs.remove(Keys.BOUND_SERVER_URL)
+            prefs.remove(Keys.BOUND_WORKSPACE_ID)
+            prefs.remove(Keys.BOUND_ACCOUNT_ID)
+            prefs.remove(Keys.BOUND_TOKEN_ID)
+            prefs.remove(Keys.BOUND_TOKEN_NAME)
+            prefs[Keys.SYNC_ENABLED] = false
+            prefs[Keys.SYNC_FIRST_CONFIRM_DONE] = false
+            prefs[Keys.SYNC_PAUSED_REASON] = ""
+            prefs[Keys.LAST_PULLED_SEQ] = 0L
+            prefs[Keys.BINDING_EPOCH] = (prefs[Keys.BINDING_EPOCH] ?: 0L) + 1L
+        }
+    }
+
+    suspend fun bumpBindingEpoch(): Long {
+        var next = 1L
+        context.shinianDataStore.edit { prefs ->
+            next = (prefs[Keys.BINDING_EPOCH] ?: 0L) + 1L
+            prefs[Keys.BINDING_EPOCH] = next
+        }
+        return next
+    }
+
+    suspend fun markFirstSyncConfirmed() {
+        context.shinianDataStore.edit { it[Keys.SYNC_FIRST_CONFIRM_DONE] = true }
+    }
+
+    suspend fun pauseSyncWithReason(reason: String, lastPulledSeq: Long? = null) {
+        context.shinianDataStore.edit { prefs ->
+            prefs[Keys.SYNC_ENABLED] = false
+            prefs[Keys.SYNC_PAUSED_REASON] = reason
+            if (lastPulledSeq != null) {
+                prefs[Keys.LAST_PULLED_SEQ] = lastPulledSeq
+            }
+            prefs[Keys.LAST_SYNC_AT] = System.currentTimeMillis()
+            prefs[Keys.LAST_SYNC_STATUS] = "paused"
+            prefs[Keys.LAST_SYNC_MESSAGE] = reason
+        }
+    }
+
+    suspend fun clearSyncPausedReason() {
+        context.shinianDataStore.edit { it[Keys.SYNC_PAUSED_REASON] = "" }
     }
 
     suspend fun saveSession(accountId: String, username: String, rawSessionCookie: String?) {
@@ -384,6 +510,10 @@ class AppPreferences(private val context: Context) {
         context.shinianDataStore.edit { it[Keys.AI_ENGINE_MODE] = mode.key }
     }
 
+    suspend fun setLongTermMemoryEnabled(enabled: Boolean) {
+        context.shinianDataStore.edit { it[Keys.LONG_TERM_MEMORY_ENABLED] = enabled }
+    }
+
     suspend fun getDecryptedAiApiKey(): String? {
         val enc = context.shinianDataStore.data.first()[Keys.AI_API_KEY_ENC] ?: return null
         return KeystoreCrypto.decrypt(enc)
@@ -440,6 +570,7 @@ class AppPreferences(private val context: Context) {
             prefs[Keys.PERSONA_VERBOSITY] = profile.replyVerbosity.key
             prefs[Keys.PERSONA_CUSTOM_AI_RULE] = profile.customAiRule.trim()
             prefs[Keys.PERSONA_ACCENT] = profile.accentPreset.key
+            prefs[Keys.PERSONA_LIQUID_GLASS] = profile.liquidGlassStyle.key
             prefs[Keys.PERSONA_TODAY_ORDER] = TodayModuleKey.encodeOrder(profile.todayModulesOrder)
             prefs[Keys.PERSONA_TODAY_HIDDEN] = TodayModuleKey.encodeHidden(profile.hiddenTodayModules)
             prefs[Keys.PERSONA_DEFAULT_CAPTURE] = profile.defaultCaptureKey

@@ -363,7 +363,7 @@ time,
   padding: 0 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm, 6px);
-  background: #ffffff;
+  background: var(--surface-2, var(--paper-card, #ffffff));
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--fs-small, 13.5px);
@@ -667,7 +667,7 @@ code {
   padding: 1px 5px;
   word-break: break-all;
 }
-pre {
+pre:where(:not(.v2-root *):not(.v2-chrome *):not(.legacy-with-rail *)) {
   font-family: var(--font-mono);
   background: var(--ink);
   color: var(--paper);
@@ -678,6 +678,14 @@ pre {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  color: inherit;
+  word-break: normal;
 }
 mark { background: var(--accent-soft); color: var(--text-primary); padding: 0 1px; }
 

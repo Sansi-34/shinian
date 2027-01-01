@@ -4,6 +4,40 @@
   gap: 18px;
 }
 
+.briefBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.briefBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.briefBtn:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--ink);
+}
+
+.briefBtnPrimary {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.08));
+}
+
 .block {
   display: flex;
   flex-direction: column;
@@ -202,6 +236,125 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 今日时段清单抽屉样式 */
+.todayDateSub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.bucketSection {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bucketTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-top: 4px;
+}
+
+.todoRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--line);
+  background: var(--raise);
+  transition: background 120ms var(--ease-out);
+}
+
+.todoRow:hover {
+  background: var(--hover);
+}
+
+.todoCheck {
+  margin-top: 2px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.todoMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.todoTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.todoLink {
+  font-size: 12.5px;
+  color: var(--ink);
+  text-decoration: none;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.todoLink:hover {
+  color: var(--accent);
+}
+
+.prioTag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.prioP0 {
+  background: var(--st-fail-bg);
+  color: var(--st-fail);
+}
+
+.prioP1 {
+  background: var(--st-partial-bg);
+  color: var(--st-partial);
+}
+
+.prioP2 {
+  background: var(--st-idle-bg);
+  color: var(--st-idle);
+}
+
+.schedList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.schedItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-1);
+  background: var(--sunk);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.schedTime {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
 }
 
 .diaryLinks {

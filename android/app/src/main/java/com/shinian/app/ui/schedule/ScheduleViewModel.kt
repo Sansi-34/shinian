@@ -34,6 +34,28 @@ enum class ScheduleViewMode(val label: String) {
     MONTH("月视图"),
 }
 
+enum class ScheduleCurveRange(val days: Int, val label: String) {
+    DAYS_7(7, "7天"),
+    DAYS_14(14, "14天"),
+    DAYS_30(30, "30天"),
+}
+
+data class DailyUsagePoint(
+    val date: LocalDate,
+    val shortLabel: String,
+    val count: Int,
+    val minutes: Int,
+)
+
+data class ScheduleUsageCurveData(
+    val range: ScheduleCurveRange = ScheduleCurveRange.DAYS_14,
+    val points: List<DailyUsagePoint> = emptyList(),
+    val totalCount: Int = 0,
+    val activeDays: Int = 0,
+    val peakCount: Int = 0,
+    val selectedDateCount: Int = 0,
+)
+
 data class ScheduleEditorPreset(
     val title: String = "",
     val category: ScheduleCategory = ScheduleCategory.STUDY,
@@ -62,6 +84,7 @@ data class PendingScheduleConflict(
 
 data class ScheduleUiState(
     val viewMode: ScheduleViewMode = ScheduleViewMode.TIMELINE,
+    val curveRange: ScheduleCurveRange = ScheduleCurveRange.DAYS_14,
     val selectedDate: LocalDate = DateTimeUtils.todayDate(),
     val displayedMonth: LocalDate = DateTimeUtils.todayDate().withDayOfMonth(1),
     val selectedCategory: ScheduleCategory? = null,
@@ -82,6 +105,7 @@ data class ScheduleScreenData(
     val scheduledMinutes: Int = 0,
     val focusDurationMinutes: Int = 60,
     val chronotypeLabel: String = "均衡作息",
+    val usageCurve: ScheduleUsageCurveData = ScheduleUsageCurveData(),
 )
 
 class ScheduleViewModel(
@@ -136,6 +160,15 @@ class ScheduleViewModel(
             zone = zone,
         )
 
+        // 统计用户近期自主安排日程的真实动态使用曲线（绝不做强制每日打卡惩罚，直观记录用了多少次）
+        val usageCurve = buildUsageCurve(
+            allActive = allActive,
+            selectedDate = state.selectedDate,
+            range = state.curveRange,
+            categoryFilter = state.selectedCategory,
+            zone = zone,
+        )
+
         ScheduleScreenData(
             selectedDayOccurrences = dayOccurrences,
             datesWithEvents = datesWithEvents,
@@ -145,6 +178,7 @@ class ScheduleViewModel(
             scheduledMinutes = scheduledMinutes,
             focusDurationMinutes = persona.focusDurationMinutes,
             chronotypeLabel = persona.chronotype.label,
+            usageCurve = usageCurve,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ScheduleScreenData())
 
@@ -154,6 +188,10 @@ class ScheduleViewModel(
 
     fun setViewMode(mode: ScheduleViewMode) {
         _uiState.update { it.copy(viewMode = mode) }
+    }
+
+    fun setCurveRange(range: ScheduleCurveRange) {
+        _uiState.update { it.copy(curveRange = range) }
     }
 
     fun selectDate(date: LocalDate) {
@@ -378,6 +416,56 @@ class ScheduleViewModel(
     }
 
     companion object {
+        /**
+         * 构建「自主日程动态使用曲线」数据（基于真实日程与重复规则展开，直观统计用了多少次）。
+         * 以选中日期和今日中较晚者为右端点，覆盖近期 7 / 14 / 30 天。
+         */
+        fun buildUsageCurve(
+            allActive: List<ScheduleEntity>,
+            selectedDate: LocalDate,
+            range: ScheduleCurveRange,
+            categoryFilter: ScheduleCategory? = null,
+            today: LocalDate = DateTimeUtils.todayDate(),
+            zone: ZoneId = DateTimeUtils.systemZoneId(),
+        ): ScheduleUsageCurveData {
+            val endDate = if (selectedDate.isAfter(today)) selectedDate else today
+            val startDate = endDate.minusDays((range.days - 1).toLong())
+            val fromMs = DateTimeUtils.dayStartMs(startDate, zone)
+            val toMs = DateTimeUtils.dayEndMs(endDate, zone)
+
+            val expanded = ScheduleRepository.expandOccurrences(allActive, fromMs, toMs)
+                .filter { occ -> categoryFilter == null || occ.schedule.category == categoryFilter.key }
+
+            val byDate = expanded.groupBy { DateTimeUtils.epochToLocalDate(it.startsAt, zone) }
+            val points = (0 until range.days).map { offset ->
+                val d = startDate.plusDays(offset.toLong())
+                val list = byDate[d].orEmpty()
+                val mins = list.filter { !it.schedule.allDay }.sumOf { occ ->
+                    ((occ.endsAt - occ.startsAt) / 60_000L).coerceAtLeast(0L).toInt()
+                }
+                val label = if (d == today) "今" else "${d.monthValue}/${d.dayOfMonth}"
+                DailyUsagePoint(
+                    date = d,
+                    shortLabel = label,
+                    count = list.size,
+                    minutes = mins,
+                )
+            }
+            val totalCount = points.sumOf { it.count }
+            val activeDays = points.count { it.count > 0 }
+            val peakCount = points.maxOfOrNull { it.count } ?: 0
+            val selectedCount = points.firstOrNull { it.date == selectedDate }?.count ?: 0
+
+            return ScheduleUsageCurveData(
+                range = range,
+                points = points,
+                totalCount = totalCount,
+                activeDays = activeDays,
+                peakCount = peakCount,
+                selectedDateCount = selectedCount,
+            )
+        }
+
         /**
          * 依据用户作息节律（晨型/均衡/夜猫子/自由）与习惯专注块时长，智能扫描当日下一个无冲突空闲时间槽。
          */

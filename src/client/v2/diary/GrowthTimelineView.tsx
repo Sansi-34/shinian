@@ -10,6 +10,7 @@ import { Link } from 'react-router-dom';
 import { timeInTimezone } from '../../scheduleTime';
 import type { Topic } from '../../types';
 import { withReturnTo } from '../ui/ReturnBar';
+import MacSelect from '../ui/MacSelect';
 import type { GrowthDimension, GrowthEntityKind, GrowthTimelineEvent } from './contracts';
 import {
   DIMENSION_LABEL,
@@ -179,46 +180,41 @@ export default function GrowthTimelineView({
 
       {/* 轻量二级筛选行：时间 / 主题 / 类型 / 关键词 */}
       <div className={styles.filterStrip}>
-        <select
-          className={styles.stripSelect}
+        <MacSelect
+          compact
           value={rangePreset}
-          aria-label="按时间范围筛选"
-          onChange={(e) => setRangePreset(e.target.value as TimelineRangePreset)}
-        >
-          <option value="all">全部时间</option>
-          <option value="7d">近 7 天</option>
-          <option value="30d">近 30 天</option>
-          <option value="90d">近 90 天</option>
-          <option value="custom">自定义日期…</option>
-        </select>
+          ariaLabel="按时间范围筛选"
+          onChange={(v) => setRangePreset(v as TimelineRangePreset)}
+          options={[
+            { value: 'all', label: '全部时间' },
+            { value: '7d', label: '近 7 天' },
+            { value: '30d', label: '近 30 天' },
+            { value: '90d', label: '近 90 天' },
+            { value: 'custom', label: '自定义日期…' },
+          ]}
+        />
 
-        <select
-          className={styles.stripSelect}
+        <MacSelect
+          compact
           value={topicId}
-          aria-label="按主题筛选"
-          onChange={(e) => setTopicId(e.target.value)}
-        >
-          <option value="">全部主题</option>
-          {topics.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-              {t.archivedAt ? '（已归档）' : ''}
-            </option>
-          ))}
-        </select>
+          ariaLabel="按主题筛选"
+          onChange={(v) => setTopicId(v)}
+          options={[
+            { value: '', label: '全部主题' },
+            ...topics.map((t) => ({
+              value: t.id,
+              label: `${t.name}${t.archivedAt ? '（已归档）' : ''}`,
+            })),
+          ]}
+        />
 
-        <select
-          className={styles.stripSelect}
+        <MacSelect
+          compact
           value={entityKind}
-          aria-label="按事件类型筛选"
-          onChange={(e) => setEntityKind(e.target.value as 'all' | GrowthEntityKind)}
-        >
-          {ENTITY_KINDS.map((k) => (
-            <option key={k.key} value={k.key}>
-              {k.label}
-            </option>
-          ))}
-        </select>
+          ariaLabel="按事件类型筛选"
+          onChange={(v) => setEntityKind(v as 'all' | GrowthEntityKind)}
+          options={ENTITY_KINDS.map((k) => ({ value: k.key, label: k.label }))}
+        />
 
         <input
           type="search"

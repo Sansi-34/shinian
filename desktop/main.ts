@@ -38,12 +38,13 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createLocalMcpDiscovery } from './localMcpDiscovery.js';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron';
 import type {
-  MenuItemConstructorOptions,
   MessageBoxOptions,
   MessageBoxReturnValue,
   NativeImage,
@@ -56,7 +57,6 @@ import type {
 import { forkCore, isTrustedStopEvidence } from './coreRunner.js';
 import type {
   CoreHandle,
-  CoreReady,
   CoreStopResult,
   DesktopCoreRuntimeConfig,
 } from './coreRunner.js';
@@ -71,10 +71,31 @@ import {
   VAULT_SWITCH_REQUIRES_RESTART,
 } from './lifecycleGate.js';
 import { decideExitCode } from './stopReceipt.js';
+import {
+  actionsOnOwnershipLost,
+  isWritable,
+  nextState as nextSessionState,
+  shouldAcceptCoreMessage,
+  type SessionWriteState,
+} from './session/vaultSessionController.js';
+import {
+  runOfflineMaintenance,
+  type OfflineMaintenanceReceipt,
+  isSafeOutcome as isSafeMaintenanceOutcome,
+  mayEmitWorkspaceReady,
+  mayRestartAfterMaintenance,
+  type MaintenanceOutcome,
+} from './recovery/maintenanceOutcome.js';
+import { assertRestoreSettled } from './recovery/restoreGuard.js';
+import {
+  createMaintenanceReload, maintenanceDestination,
+  type MaintenanceReceipt, type OfflineBackupResult, type OfflineRestoreResult,
+} from './recovery/maintenanceNavigation.js';
+import { installApplicationMenu as installApplicationMenuImpl } from './window/applicationMenu.js';
 // DESKTOP-BOOT-003B FIX-02：Core 构建清单校验（产物 ↔ 源码候选一致性）。
 import { CORE_BUILD_MANIFEST_FILE, verifyCoreBuild } from './coreBuildManifest.js';
 import type { CoreLifecycleState } from './coreLifecycle.js';
-import { createIpcGuard, IPC_CHANNELS, IPC_EVENT_CHANNELS, IPC_INPUT_SCHEMAS, IpcRejection } from './ipcValidators.js';
+import { createIpcGuard, IPC_CHANNELS, IPC_EVENT_CHANNELS, IPC_INPUT_SCHEMAS, IPC_PROTOCOL_VERSION, IpcRejection } from './ipcValidators.js';
 import type {
   DesktopCoreExitStatus,
   DesktopCoreStopRecord,
@@ -108,7 +129,6 @@ import type {
 import {
   createRecoveryEnvelope,
   isRecoveryKeyError,
-  parseRecoveryEnvelopeJson,
   unlockWithRecoveryKey,
 } from './recoveryKey.js';
 import {
@@ -131,6 +151,11 @@ import {
   resolveDesktopRuntimePaths,
 } from './appPaths.js';
 import type { DesktopRuntimePaths } from './appPaths.js';
+import { confirmStartupVault, isKeyRecoveryErrorCode, planStartupVault, promptStartupFailure } from './startupVault.js';
+import { canRecoverStartupKey, readRecoveryFile, RecoveryInputError } from './startupRecovery.js';
+import { hasRecoveryPrompt, offerStartupRecovery } from './window/recoveryPrompt.js';
+import { offerSafetyCopy } from './window/safetyCopyPrompt.js';
+import { checkQuickCaptureBeforeReload, confirmQuickCaptureQuit } from './window/quickCaptureGuard.js';
 import { evaluateMigrationGate } from './migrationGate.js';
 import {
   DEFAULT_WINDOW_GEOMETRY,
@@ -221,7 +246,6 @@ let runtimePaths: DesktopRuntimePaths | null = null;
 let userDataDir = '';
 let keyStoreDir = '';
 let logFilePath = '';
-let defaultVaultDir = '';
 
 let appConfig: AppConfig | null = null;
 let vaultSession: ActiveVaultSession | null = null;
@@ -229,10 +253,22 @@ let vaultSession: ActiveVaultSession | null = null;
 let core: CoreHandle | null = null;
 let corePort: number | null = null;
 
+/**
+ * AGENT-MCP-001：向用户主目录写入非敏感本地回环端口发现文件（绝不含任何 Token 或密钥），
+ * 供 `scripts/shinian-mcp-stdio.mjs`（如 Hob / Muse 等本机 Personal Agent）在桌面版重启换端口后
+ * 自动无感重连。退出或停机时自动清理。
+ */
+const syncLocalMcpDiscovery = createLocalMcpDiscovery(os.homedir());
+
 /** 桌面令牌：只在内存，只注入主窗口会话的请求头。绝不打日志、绝不落盘。 */
 let desktopToken: string | null = null;
 
 let mainWindow: BrowserWindow | null = null;
+let quickCaptureWindow: BrowserWindow | null = null;
+let registeredQuickCaptureShortcuts: string[] = [];
+let systemTray: Tray | null = null;
+let explicitQuitRequested = false;
+let trayNotifiedOnce = false;
 let ipcGuard: IpcGuard | null = null;
 let sessionConfigured = false;
 /** 启动窗口尚未展示前收到第二次双击请求时置位，窗口就绪后立刻唤至前台。 */
@@ -321,6 +357,7 @@ let workspaceError: DesktopErrorState | null = null;
 
 /** Vault 生命周期代次（契约 §3.5）：每次切换/重开 Vault 递增；旧代次 IPC 一律拒绝。 */
 let vaultGeneration = 0;
+let lastMaintenance: MaintenanceReceipt | null = null;
 
 /** true = 正在切换/重开 Vault（契约 §3.6 `ipc_vault_busy`）。 */
 let vaultBusy = false;
@@ -549,9 +586,35 @@ function sanitizeUrlForLog(rawUrl: string): string {
  * 工作空间状态：代次 / 忙碌 / 错误 / 事件推送（契约 §3.4 / §3.5 / §3.6 / §3.7）
  * ========================================================================== */
 
+/**
+ * ARCH-001C：**唯一的会话写入资格**。
+ *
+ * 旧实现没有这个状态：运行期失去锁所有权时，`vaultManager` 只停心跳写诊断，
+ * 主进程仍然认为一切正常 —— Core 继续在别人的锁下写，IPC 继续放行写入。
+ *
+ * 现在所有「能不能写」的判定都必须问它（`isWritable`）。
+ */
+let sessionWriteState: SessionWriteState = 'suspended';
+
+/** 迁移会话状态；非法迁移只记日志、不静默修正（便于追溯「这条写入为什么被放行」）。 */
+function setSessionWriteState(
+  event: Parameters<typeof nextSessionState>[1],
+  reason: string,
+): void {
+  const next = nextSessionState(sessionWriteState, event);
+  if (next === null) {
+    logLine('warn', `会话状态迁移被拒绝：${sessionWriteState} --${event.type}--> (${reason})`);
+    return;
+  }
+  const previous = sessionWriteState;
+  sessionWriteState = next;
+  if (previous !== next) logLine('info', `会话写入资格：${previous} → ${next}（${reason}）`);
+}
+
 /** 递增 Vault 生命周期代次：这是切换/重开的**第一步**，此后旧代次请求全部 `ipc_generation_stale`。 */
 function bumpVaultGeneration(reason: string): number {
   vaultGeneration += 1;
+  lastMaintenance = null;
   logLine('info', `Vault 生命周期代次 → ${vaultGeneration}（${reason}）`);
   return vaultGeneration;
 }
@@ -669,6 +732,7 @@ function rejectionFromError(
   const code = nativeErrorCodeOf(error) ?? fallbackCode;
   const message = error instanceof Error && error.message.length > 0 ? error.message : '未知错误';
   const defaultRetryable = code !== 'vault_lock_owner_unknown'
+    && code !== 'vault_restore_interrupted'
     && code !== 'vault_fingerprint_mismatch'
     && code !== 'vault_database_not_supported';
   return {
@@ -692,6 +756,78 @@ function setWorkspaceError(error: DesktopErrorState): void {
 function clearWorkspaceError(): void {
   workspaceError = null;
   workspaceRejection = null;
+}
+
+/** 运行期失锁的故障错误状态（单一来源，供 handler 与 DesktopState 复用）。 */
+function ownershipLostError(detail: string): DesktopErrorState {
+  return {
+    code: 'vault_ownership_lost',
+    message:
+      '本机已失去对该工作空间的排他锁（锁被其他实例接管或被外部删除）。'
+      + '为防止两个进程同时写入造成数据损坏，已立即停止本地核心并**封禁一切写入**。',
+    recoveryPath: '请关闭其他拾念实例（或确认没有残留进程）后，在「工作空间」页重新打开该目录。',
+    detail: [
+      `触发原因：${detail}`,
+      '已执行：停止本地核心 → 封禁业务写入 → 记录故障态。',
+      '未执行（刻意）：**没有**删除任何 vault.lock —— 该锁现在属于其他所有者。',
+      '注意：本会话不会自动恢复；必须重新打开工作空间以获得新的写入授权。',
+    ],
+  };
+}
+
+/**
+ * ARCH-001C：运行期失锁的统一处理入口。
+ *
+ * 三件事必须**同时**发生（见 `actionsOnOwnershipLost()` 的契约）：
+ *   1. `stop-core`    —— 旧代次 Core 绝不允许继续写；
+ *   2. `seal-writes`  —— 封禁一切写 IPC 与新 Core 启动；
+ *   3. `mark-fault`   —— 记为故障态，**不自动恢复**。
+ *
+ * 刻意不做：不删除锁文件（它属于别人）、不重启 Core、不发 `workspace:ready`。
+ */
+async function handleOwnershipLost(detail: string, generation: number): Promise<void> {
+  // 迟到的旧代次通知直接丢弃：当前会话已经换了一代，与新会话无关。
+  const acceptance = shouldAcceptCoreMessage({
+    messageGeneration: generation,
+    currentGeneration: vaultGeneration,
+    state: sessionWriteState,
+  });
+  if (!acceptance.accept) {
+    logLine('warn', `忽略旧代次的失锁通知（gen=${generation}，当前=${vaultGeneration}，${acceptance.reason}）`);
+    return;
+  }
+  if (sessionWriteState === 'sealed-ownership-lost') return; // 幂等
+
+  logLine('error', `检测到运行期失去 Vault 锁所有权：${detail}（gen=${generation}）`);
+  for (const action of actionsOnOwnershipLost()) {
+    if (action === 'seal-writes') {
+      setSessionWriteState({ type: 'ownership-lost', detail }, 'ownership-lost');
+      vaultBusy = true; // 复用既有 busy 闸门：除 allowedWhileBusy 通道外全部拒绝
+    } else if (action === 'mark-fault') {
+      setCoreLastError('vault_ownership_lost', '已失去工作空间排他锁，本地核心已停止且写入已封禁。');
+      setWorkspaceError(ownershipLostError(detail));
+    } else if (action === 'stop-core') {
+      // 立即停 Core；即使停机本身失败也**不**回滚封禁（fail-closed）。
+      const handle = core;
+      if (handle !== null) {
+        try {
+          setCoreLifecycle('stopping');
+          const stopResult = await handle.stop(`ownership-lost:${generation}`);
+          recordCoreStop(stopResult, 'ownership-lost');
+          lastCoreLifecycle = stopOutcomeState(stopResult.confirmed);
+        } catch (error: unknown) {
+          logLine('error', `失锁后停止核心异常：${error instanceof Error ? error.message : String(error)}`);
+          lastCoreLifecycle = 'error';
+        } finally {
+          core = null;
+          corePort = null;
+          syncLocalMcpDiscovery(null);
+          desktopToken = null;
+        }
+      }
+    }
+  }
+  installApplicationMenu();
 }
 
 /**
@@ -757,6 +893,7 @@ function recentVaultEntries(): readonly RecentVaultEntry[] {
 /** 契约 §3.5：一次性组装完整桌面状态。 */
 function buildDesktopState(): DesktopState {
   return {
+    lastMaintenance,
     runtimeMode: 'desktop',
     offlineOnly: DESKTOP_OFFLINE_ONLY,
     appVersion: app.getVersion(),
@@ -950,6 +1087,19 @@ async function activateResolvedVault(info: VaultInfo, generation: number): Promi
     generation,
     heartbeatAt: new Date().toISOString(),
   };
+
+  /**
+   * ARCH-001C：把「运行期失锁」接到停机 + 封写流程。
+   *
+   * 绑定到**本次取到的锁句柄**与**本次代次**：句柄一旦被替换（切换工作空间），
+   * 旧句柄的事件会被 `shouldAcceptCoreMessage` 的代次检查判为陈旧并丢弃。
+   */
+  lock.onOwnershipLost((detail: string) => {
+    void handleOwnershipLost(detail, generation).catch((error: unknown) => {
+      logLine('error', `失锁处理链路异常：${error instanceof Error ? error.message : String(error)}`);
+    });
+  });
+  setSessionWriteState({ type: 'suspend', reason: 'activating' }, `激活工作空间 gen=${generation}`);
 
   let masterKey: Buffer;
   try {
@@ -1243,7 +1393,7 @@ function buildCoreRuntimeConfig(
   return {
     runtimeMode: 'desktop',
     host: '127.0.0.1',
-    port: 0, // 0 = 由 OS 动态分配，实际端口经 ready 握手回报
+    port: 0, // 0 = Core 动态绑定浏览器可用的本机端口，经 ready 握手回报
     // DS-BOOT-01：前端产物不完整时**拒绝启动 Core**（缺 dist/client/index.html 即 fail closed）。
     clientDir: requireClientDir(),
     offlineOnly: DESKTOP_OFFLINE_ONLY,
@@ -1364,12 +1514,25 @@ async function startCore(): Promise<number> {
 async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
   // DESKTOP-BOOT-003D FIX-01：退出过程中禁止再 fork 新的写入者。
   assertNotExiting('Core 启动');
+  /**
+   * ARCH-001C：失锁之后**永远**不允许再起 Core。
+   *
+   * 这里必须独立于 `recheckLockOwnership`：后者读的是磁盘锁文件，
+   * 而「我们已经知道自己丢了锁」是更强的、不可被文件名欺骗的事实。
+   */
+  if (!isWritable(sessionWriteState) && sessionWriteState === 'sealed-ownership-lost') {
+    throw new Error(
+      'vault_ownership_lost_sealed：本会话已失去工作空间排他锁，禁止启动新的 Core 写入者；'
+      + '请重新打开工作空间以获得新的写入授权。',
+    );
+  }
   assertNoInheritedProductionEnv();
   const active = vaultSession;
   if (active === null) {
     throw new Error('vault_session_missing: 未激活任何 Vault，拒绝启动 Core。');
   }
   // FIX-03：fork 之前必须复核「这份锁仍由本进程持有」。
+  assertRestoreSettled(active.paths.shinianDir);
   if (!recheckLockOwnership(active.lock)) {
     throw new Error('vault_lock_ownership_lost：本地锁所有权复核失败，拒绝启动 Core。');
   }
@@ -1397,21 +1560,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
       vaultGeneration: active.generation,
       // DESKTOP-BOOT-003C FIX-C04：握手要能对应「哪个 Vault」。
       vaultId: active.info.vaultId,
-      // DESKTOP-BOOT-003C FIX-C03：**已关闭自动重启**，因此这里不再承担「崩溃重启后端口变化」
-      // 的补救职责；保留回调只用于「用户显式重启后端口变化」这一正常路径。
-      onReady: (ready: CoreReady) => {
-        if (corePort === ready.port) return;
-        logLine('warn', `Core ready 端口变化：${String(corePort)} → ${ready.port}，重绑令牌并重载窗口`);
-        corePort = ready.port;
-        const window = mainWindow;
-        if (window !== null && !window.isDestroyed()) {
-          bindDesktopTokenToWebContents(window);
-          void window.loadURL(`http://127.0.0.1:${ready.port}/`).catch((error: unknown) => {
-            const detail = error instanceof Error ? error.message : String(error);
-            logLine('error', `重启后窗口重载失败：${detail}`);
-          });
-        }
-      },
+      // 自动重启已禁用。只在 waitForReady 成功后绑定端口，由各自的启动、切换或维护流程负责导航。
       // FIX-03：每次下发 init 前由 SHELL 复核锁所有权；失去所有权则不再发送 init。
       canSendInit: (): boolean => {
         const session = vaultSession;
@@ -1458,7 +1607,9 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
 
   try {
     const ready = await handle.waitForReady();
+    destroyQuickCaptureWindow();
     corePort = ready.port;
+    syncLocalMcpDiscovery(ready.port);
     coreExitStatus = { ...EMPTY_CORE_EXIT_STATUS };
     logLine('info', `Core 已就绪：port=${ready.port} instanceId=${ready.instanceId}`);
     return ready.port;
@@ -1488,6 +1639,7 @@ async function startCoreOnce(allowPendingMigrations: boolean): Promise<number> {
     if (result.confirmed) {
       core = null;
       corePort = null;
+      syncLocalMcpDiscovery(null);
     } else {
       logLine(
         'error',
@@ -1704,7 +1856,7 @@ function isBootProbeMode(): boolean {
  * 目的：在**不启动 Core、不打开任何数据库、不读取 app-config、不接触任何 Vault** 的前提下，
  * 验证「Electron 主进程 + 窗口 + 会话安全基线」这一层是真的能跑起来的。
  *
- * 为什么需要它：正常启动路径是 `resolveStartupVaultPath()` → `activateInitialVault()` →
+ * 为什么需要它：正常启动路径是 `planStartupVault()` → `activateInitialVault()` →
  * `startCore()` → `createMainWindow(port)`，**窗口依赖 Core 端口**；启动失败时也不建窗。
  * 因此"只开窗口、不起 Core"在现有实现里没有天然入口 —— 这个函数就是那个入口，且被三重封条限制：
  *   1. 仅在 `!app.isPackaged`（开发态）生效；
@@ -1825,6 +1977,290 @@ function bindDesktopTokenToWebContents(window: BrowserWindow): void {
   }
 }
 
+/** 销毁全局速记浮窗并清理其内存令牌绑定。 */
+function destroyQuickCaptureWindow(): void {
+  const win = quickCaptureWindow;
+  quickCaptureWindow = null;
+  if (!win || win.isDestroyed()) return;
+  const wcId = win.webContents.id;
+  trustedWebContents.delete(wcId);
+  sessionTokens.delete(wcId);
+  try {
+    win.destroy();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 将速记浮窗定位到当前鼠标所在显示器工作区水平居中偏上（Spotlight 黄金视觉位）。 */
+function positionQuickCaptureWindow(win: BrowserWindow): void {
+  try {
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const area = display.workArea;
+    const [w] = win.getSize();
+    const x = Math.round(area.x + (area.width - w) / 2);
+    const y = Math.round(area.y + Math.max(48, Math.min(180, area.height * 0.2)));
+    win.setPosition(x, y, false);
+  } catch {
+    win.center();
+  }
+}
+
+async function protectQuickCaptureBeforeReload(): Promise<void> {
+  const message = await checkQuickCaptureBeforeReload(quickCaptureWindow, mainWindow, corePort);
+  assertNotExiting('检查速记草稿');
+  if (message) throw new IpcRejection('ipc_unsupported_in_state', message);
+}
+
+let checkingQuit = false;
+async function requestUserQuit(): Promise<void> {
+  if (checkingQuit || exitLatch || shuttingDown) return;
+  checkingQuit = true;
+  try {
+    const accepted = await confirmQuickCaptureQuit(quickCaptureWindow, mainWindow, corePort,
+      (owner, options) => owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+    if (!accepted) return;
+    explicitQuitRequested = true;
+    app.quit();
+  } catch {
+    logLine('warn', '未能确认速记草稿状态，已取消本次退出。');
+  } finally {
+    checkingQuit = false;
+  }
+}
+
+/** 呼出或切换「系统级速记浮窗」（加载 /quick-capture，1 秒随手记念头/存链接）。 */
+function toggleQuickCaptureWindow(forceShow = false): void {
+  if (exitLatch || shuttingDown || insideWorkspaceOp || vaultBusy || checkingQuit) return;
+  const port = corePort;
+  if (port === null) {
+    focusMainWindow();
+    return;
+  }
+
+  if (quickCaptureWindow !== null && !quickCaptureWindow.isDestroyed()) {
+    if (quickCaptureWindow.isVisible() && !forceShow) {
+      quickCaptureWindow.hide();
+      return;
+    }
+    bindDesktopTokenToWebContents(quickCaptureWindow);
+    positionQuickCaptureWindow(quickCaptureWindow);
+    quickCaptureWindow.show();
+    quickCaptureWindow.focus();
+    return;
+  }
+
+  const windowIcon = resolveWindowIcon();
+  const win = new BrowserWindow({
+    width: 580,
+    height: 336,
+    minWidth: 460,
+    minHeight: 260,
+    show: false,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    backgroundColor: resolveInitialWindowBg(),
+    title: '拾念 · 速记',
+    ...(windowIcon ? { icon: windowIcon } : {}),
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      preload: preloadFilePath(),
+      partition: SESSION_PARTITION,
+      devTools: !app.isPackaged,
+      spellcheck: false,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: false,
+    },
+  });
+
+  quickCaptureWindow = win;
+  const wcId = win.webContents.id;
+  bindDesktopTokenToWebContents(win);
+  hardenWebContents(win);
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    positionQuickCaptureWindow(win);
+    win.show();
+    win.focus();
+  });
+
+  // 渲染页直接 window.close() 可能跳过 BrowserWindow 的 close 事件并销毁草稿。
+  // 浮窗仅允许收起或回到已有的主窗口，拦下这两个同源导航，保留输入框和进行中的保存。
+  const origin = `http://127.0.0.1:${port}`;
+  win.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    if (win !== quickCaptureWindow || exitLatch || shuttingDown || corePort !== port) return;
+    if (url === `${origin}/quick-capture?dismiss=1`) {
+      win.hide();
+    } else if (url === `${origin}/`) {
+      win.hide();
+      focusMainWindow();
+    }
+  });
+
+  // 系统关闭操作在正常使用时只隐藏浮窗，停机或主窗口已关时正常销毁。
+  win.on('close', (event) => {
+    if (!exitLatch && !shuttingDown && mainWindow !== null && !mainWindow.isDestroyed()) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  win.on('closed', () => {
+    trustedWebContents.delete(wcId);
+    sessionTokens.delete(wcId);
+    if (quickCaptureWindow === win) quickCaptureWindow = null;
+  });
+
+  void win.loadURL(`${origin}/quick-capture?floating=1`).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : 'unknown';
+    logLine('warn', `速记浮窗加载失败：${detail}`);
+  });
+}
+
+/** 幂等注册系统级全局速记快捷键（Alt+Shift+N 与备用 CommandOrControl+Shift+Space）。 */
+function registerQuickCaptureShortcuts(): void {
+  if (registeredQuickCaptureShortcuts.length > 0 || exitLatch || shuttingDown) return;
+  const candidates = ['Alt+Shift+N', 'CommandOrControl+Shift+Space'];
+  const bound: string[] = [];
+  for (const accelerator of candidates) {
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        toggleQuickCaptureWindow(false);
+      });
+      if (ok) bound.push(accelerator);
+    } catch {
+      /* 忽略被系统或其他应用占用的快捷键 */
+    }
+  }
+  registeredQuickCaptureShortcuts = bound;
+  if (bound.length > 0) {
+    logLine('info', `系统级全局速记快捷键已注册：${bound.join(' / ')}`);
+  } else {
+    logLine('warn', '未能注册系统级全局速记快捷键（可能与其他应用冲突），仍可通过菜单「应用 → 速记浮窗」打开。');
+  }
+}
+
+function unregisterQuickCaptureShortcuts(): void {
+  if (registeredQuickCaptureShortcuts.length === 0) return;
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* ignore */
+  }
+  registeredQuickCaptureShortcuts = [];
+}
+
+/** 根据当前系统明暗偏好决定窗口创建首帧底色，彻底消除浅色主题冷启动黑闪。 */
+function resolveInitialWindowBg(): string {
+  try {
+    return nativeTheme.shouldUseDarkColors ? '#191a1e' : '#faf9f5';
+  } catch {
+    return '#faf9f5';
+  }
+}
+
+/** 生成 32x32 圆角深海蓝矢量位图作为系统托盘兜底图标（零外部图片依赖，永不为空）。 */
+function buildFallbackTrayIcon() {
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const idx = (y * size + x) * 4;
+      const dx = Math.max(0, Math.abs(x - 15.5) - 9.5);
+      const dy = Math.max(0, Math.abs(y - 15.5) - 9.5);
+      const dist = Math.hypot(dx, dy);
+      if (dist > 4.5) {
+        buf[idx + 3] = 0;
+        continue;
+      }
+      // 中心亮白印章点缀（简约「拾」横竖骨架）
+      const isGlyph =
+        (x >= 14 && x <= 17 && y >= 8 && y <= 23) ||
+        (y >= 13 && y <= 16 && x >= 9 && x <= 22) ||
+        (x >= 11 && x <= 20 && y >= 20 && y <= 22);
+      if (isGlyph) {
+        buf[idx] = 250;     // B
+        buf[idx + 1] = 248; // G
+        buf[idx + 2] = 245; // R
+        buf[idx + 3] = 255; // A
+      } else {
+        buf[idx] = 132;     // B (#2B5B84)
+        buf[idx + 1] = 91;  // G
+        buf[idx + 2] = 43;  // R
+        buf[idx + 3] = dist > 3.5 ? Math.round((4.5 - dist) * 255) : 255;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+/** 幂等挂载系统托盘常驻图标与右键快捷菜单。 */
+function ensureSystemTray(): void {
+  if (systemTray !== null || exitLatch || shuttingDown) return;
+  try {
+    const baseIcon = resolveWindowIcon();
+    const trayIcon =
+      baseIcon && !baseIcon.isEmpty()
+        ? baseIcon.resize({ width: 16, height: 16 })
+        : buildFallbackTrayIcon();
+    const tray = new Tray(trayIcon);
+    tray.setToolTip('拾念 SHINIAN · 按 Alt+Shift+N 随时速记');
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: '打开拾念主窗口',
+        click: () => {
+          focusMainWindow();
+        },
+      },
+      {
+        label: '速记浮窗 (Alt+Shift+N)',
+        click: () => {
+          toggleQuickCaptureWindow(true);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出拾念',
+        click: () => void requestUserQuit(),
+      },
+    ]);
+    tray.setContextMenu(contextMenu);
+    tray.on('click', () => {
+      focusMainWindow();
+    });
+    tray.on('double-click', () => {
+      focusMainWindow();
+    });
+    systemTray = tray;
+    logLine('info', '系统托盘常驻已启用（点击主窗口关闭将退入托盘后台守护）。');
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : 'unknown';
+    logLine('warn', `系统托盘初始化失败（关闭窗口时走退出检查）：${detail}`);
+    systemTray = null;
+  }
+}
+
+function destroySystemTray(): void {
+  if (systemTray === null) return;
+  try {
+    systemTray.destroy();
+  } catch {
+    /* ignore */
+  }
+  systemTray = null;
+}
+
 function createMainWindow(port: number): BrowserWindow {
   const geometry = resolveWindowGeometry();
   const windowIcon = resolveWindowIcon();
@@ -1836,11 +2272,11 @@ function createMainWindow(port: number): BrowserWindow {
     minWidth: WINDOW_GEOMETRY_LIMITS.minWidth,
     minHeight: WINDOW_GEOMETRY_LIMITS.minHeight,
     show: false,
-    backgroundColor: '#05060a',
+    backgroundColor: resolveInitialWindowBg(),
     title: '拾念 SHINIAN',
     ...(windowIcon ? { icon: windowIcon } : {}),
-    // 原生菜单（任务要求 §9）需要可见：Windows 上不再自动隐藏菜单栏。
-    autoHideMenuBar: false,
+    // 现代原生沉浸式外观：默认隐藏传统白灰菜单栏（按 Alt 键仍可随时呼出完整菜单）。
+    autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
@@ -1857,6 +2293,7 @@ function createMainWindow(port: number): BrowserWindow {
   };
 
   const window = new BrowserWindow(options);
+  window.setMenuBarVisibility(false);
   mainWindow = window;
 
   // 只信任主窗口的 webContents，并把桌面令牌绑定到它的 id（仅内存）。
@@ -1887,15 +2324,35 @@ function createMainWindow(port: number): BrowserWindow {
   window.on('enter-full-screen', persistGeometry);
   window.on('leave-full-screen', persistGeometry);
   // `close` 阶段窗口仍可取几何；`closed` 之后不行，所以在这里同步 flush。
-  window.on('close', () => {
+  // 当系统托盘可用且非用户显式退出时，点击右上角 × 平滑退入托盘后台待命（随时 Alt+Shift+N 秒开速记）。
+  window.on('close', (event) => {
     flushWindowGeometry(window);
+    if (!explicitQuitRequested && !exitLatch && !shuttingDown) {
+      event.preventDefault();
+      if (systemTray === null) {
+        void requestUserQuit();
+        return;
+      }
+      window.hide();
+      if (!trayNotifiedOnce) {
+        trayNotifiedOnce = true;
+        logLine('info', '主窗口已最小化至系统托盘常驻（按 Alt+Shift+N 可随时呼出速记浮窗；右键托盘可彻底退出）。');
+      }
+    }
   });
 
   window.on('closed', () => {
     trustedWebContents.delete(windowWebContentsId);
     sessionTokens.delete(windowWebContentsId);
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      // 主窗口真正销毁时同步销毁隐藏的速记浮窗，确保 window-all-closed 正常触发并优雅释锁
+      destroyQuickCaptureWindow();
+    }
   });
+
+  ensureSystemTray();
+  registerQuickCaptureShortcuts();
 
   void window.loadURL(`http://127.0.0.1:${port}/`).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : 'unknown';
@@ -2085,116 +2542,25 @@ async function resolveChosenWorkspaceTarget(chosen: string): Promise<{ path: str
 
 /** 安装最小原生菜单：应用 / 工作空间 / 帮助（动作全部复用既有能力）。 */
 function installApplicationMenu(): void {
-  if (shuttingDown) return;
-  const recent = recentVaultEntries();
-  const recentItems: MenuItemConstructorOptions[] = recent.length === 0
-    ? [{ label: '（暂无最近工作空间）', enabled: false }]
-    : recent.map((entry) => ({
-        label: `${entry.label ?? path.basename(entry.vaultPath)}${entry.pathExists ? '' : '（路径已不可用）'}`,
-        enabled: entry.pathExists && !vaultBusy,
-        click: () => {
-          void menuOpenWorkspace(entry.vaultPath, 'open');
-        },
-      }));
-
-  const active = vaultSession;
-  const installRoot = runtimePaths?.installRoot ?? null;
-  const workspaceSubmenu: MenuItemConstructorOptions[] = [
-    {
-      label: '打开数据文件夹',
-      enabled: active !== null,
-      click: () => {
-        if (active !== null) void openLocalDirectory(active.info.vaultPath, '数据文件夹');
-      },
-    },
-    ...(installRoot === null
-      ? []
-      : [{
-          label: '打开程序安装文件夹',
-          click: () => {
-            void openLocalDirectory(installRoot, '程序安装文件夹');
-          },
-        }]),
-    { type: 'separator' },
-    {
-      label: '切换或新建数据目录…',
-      accelerator: 'CmdOrCtrl+O',
-      click: () => {
-        void (async (): Promise<void> => {
-          if (vaultBusy) {
-            logLine('warn', '菜单操作被忽略：工作空间正在切换。');
-            return;
-          }
-          const chosen = await promptVaultDirectory();
-          if (chosen === null) return;
-          const target = await resolveChosenWorkspaceTarget(chosen);
-          if (target !== null) await menuOpenWorkspace(target.path, target.mode);
-        })();
-      },
-    },
-    {
-      label: '重新加载当前数据目录',
-      enabled: active !== null && !vaultBusy,
-      click: () => {
-        if (active !== null) void menuOpenWorkspace(active.info.vaultPath, 'open');
-      },
-    },
-    { type: 'separator' },
-    { label: '最近数据目录', submenu: recentItems },
-    { type: 'separator' },
-    {
-      label: '运行停机离线备份…',
-      enabled: active !== null && !vaultBusy,
-      click: () => {
-        void runOfflineBackupFromMenu();
-      },
-    },
-  ];
-
-  const template: MenuItemConstructorOptions[] = [
-    {
-      label: '应用',
-      submenu: [
-        {
-          label: '关于拾念 SHINIAN',
-          click: () => {
-            void showAboutDialog();
-          },
-        },
-        { type: 'separator' },
-        { label: '退出', role: 'quit' },
-      ],
-    },
-    {
-      label: '工作空间',
-      submenu: workspaceSubmenu,
-    },
-    {
-      label: '帮助',
-      submenu: [
-        {
-          label: '离线与隐私说明',
-          click: () => {
-            void showOfflineNotice();
-          },
-        },
-        {
-          label: '日志位置',
-          click: () => {
-            void showLogLocation();
-          },
-        },
-      ],
-    },
-  ];
-
-  try {
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-  } catch (error: unknown) {
-    // 菜单安装失败不得影响主流程：按 Windows 默认行为降级为「无应用菜单」，并留下可诊断日志。
-    const detail = error instanceof Error ? error.message : 'unknown';
-    logLine('warn', `安装原生菜单失败（不影响启动）：${detail}`);
-  }
+  // ARCH-001C：菜单构建已抽到 desktop/window/applicationMenu.ts（纯模板 + deps 注入）。
+  installApplicationMenuImpl({
+    shuttingDown,
+    vaultBusy,
+    vaultSession,
+    runtimePaths,
+    recentVaultEntries,
+    menuOpenWorkspace,
+    openLocalDirectory,
+    showLogLocation,
+    promptVaultDirectory,
+    resolveChosenWorkspaceTarget,
+    runOfflineBackupFromMenu,
+    showOfflineNotice,
+    toggleQuickCaptureWindow,
+    showAboutDialog,
+    logLine,
+    requestQuit: () => void requestUserQuit(),
+  });
 }
 
 /* ==========================================================================
@@ -2244,29 +2610,6 @@ async function pickPdfFile(): Promise<{ path: string; name: string; size: number
   return { path: filePath, name: path.basename(filePath), size: stat.size, sha256 };
 }
 
-interface OfflineBackupResult {
-  readonly ok: boolean;
-  readonly bundlePath: string | null;
-  readonly manifestSha256: string | null;
-  readonly exitCode: number;
-  readonly stderrTail: string;
-  readonly mode?: 'builtin-offline' | 'dev-cli' | 'packaged-unavailable';
-  readonly fileCount?: number;
-  readonly attachmentCount?: number;
-  readonly totalBytes?: number;
-}
-
-interface OfflineRestoreResult {
-  readonly ok: boolean;
-  readonly restoredFrom: string | null;
-  readonly safetyBackupPath: string | null;
-  readonly restoredFiles: number;
-  readonly restoredAttachments: number;
-  readonly manifestSha256: string | null;
-  readonly code: string | null;
-  readonly message: string;
-}
-
 interface RecoveryKeyExportResult {
   readonly saved: boolean;
   readonly canceled: boolean;
@@ -2293,16 +2636,21 @@ interface RecoveryKeyImportResult {
  *  2. 复核 Vault 排他锁所有权（维护期间**绝不释放锁**，防止外部进程趁机写入）；
  *  3. 停止 Core 子进程并等待可信退出回执（未确认退出绝不继续执行）；
  *  4. 执行停机任务；
- *  5. 无论成功与否，均在 `finally` 中安全重启 Core 并重绑令牌；若端口变更或要求强制刷新，
+ *  5. 只有维护结果允许时才重启 Core 并重绑令牌。若端口变更或要求强制刷新，
  *     延迟 180ms（确保当前 IPC 响应已抵达渲染进程）后平滑重载窗口到新端口并保留当前路由。
  */
-async function withStoppedCoreForMaintenance<T>(
+async function withStoppedCoreForMaintenance<T extends OfflineMaintenanceReceipt>(
   reason: string,
-  options: { readonly forceReloadAfter?: boolean },
+  options: {
+    readonly forceReloadAfter?: boolean;
+    /** 任务是否可能替换业务数据库。恢复中途抛错时必须按可能已写入处理。 */
+    readonly mayReplaceData: boolean;
+  },
   task: (active: ActiveVaultSession, stopReceipt: OfflineBackupStopReceiptSummary | null) => Promise<T> | T,
 ): Promise<T> {
   return await runWorkspaceExclusive(reason, async () => {
     assertNotExiting(reason);
+    await protectQuickCaptureBeforeReload();
     const active = vaultSession;
     if (active === null) {
       throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机维护操作。');
@@ -2312,7 +2660,16 @@ async function withStoppedCoreForMaintenance<T>(
     }
 
     const previousPort = corePort;
+    const previousUrl = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() : '';
     let stopReceiptSummary: OfflineBackupStopReceiptSummary | null = null;
+    /**
+     * ARCH-001C：维护结果必须是**四态之一**，不能只有「成功 / 抛错」。
+     * 初值 `no-write` 表示「还没动手」——任何在动手前抛错的路径都天然安全。
+     */
+    let outcome: MaintenanceOutcome = {
+      kind: 'no-write',
+      detail: '维护任务尚未开始写入，进程状态未被改动。',
+    };
     vaultBusy = true;
     installApplicationMenu();
 
@@ -2338,55 +2695,102 @@ async function withStoppedCoreForMaintenance<T>(
         };
         core = null;
         corePort = null;
+        syncLocalMcpDiscovery(null);
         desktopToken = null;
         setCoreLifecycle('stopped');
       }
-
-      return await task(active, stopReceiptSummary);
+      const execution = await runOfflineMaintenance(
+        () => task(active, stopReceiptSummary),
+        options.mayReplaceData,
+      );
+      outcome = execution.outcome;
+      if (!execution.returned) throw execution.error;
+      return execution.result;
     } finally {
       let nextPort: number | null = null;
-      if (!exitLatch && vaultSession !== null && core === null) {
+      const announceReady = () => {
+        if (vaultSession === active && mayEmitWorkspaceReady({
+          outcome, sessionState: sessionWriteState, coreReady: currentCoreLifecycleState() === 'ready',
+        })) {
+          emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: active.info });
+        }
+      };
+      /**
+       * 旧实现：`!exitLatch && vaultSession !== null && core === null` → 重启 Core。
+       * 该条件**完全不看维护是否成功**，于是「恢复失败 → 重启 Core →
+       * 前端收到 workspace:ready → 用户在半个错误数据库上继续写」。
+       *
+       * 现在由纯函数 `mayRestartAfterMaintenance` 判定（单测 C04/C07 覆盖）。
+       */
+      const restart = mayRestartAfterMaintenance({
+        outcome,
+        sessionState: sessionWriteState,
+        exitLatch,
+        vaultSessionPresent: vaultSession !== null,
+        coreIsNull: core === null,
+      });
+      if (restart.allowed) {
         try {
           resetCoreErrorState();
           nextPort = await startCore();
           coreReadyAt = new Date().toISOString();
           clearCoreLastError();
           setCoreLifecycle('ready');
+          setSessionWriteState({ type: 'activate' }, '维护后重启 Core 成功');
           if (mainWindow !== null && !mainWindow.isDestroyed()) {
             bindDesktopTokenToWebContents(mainWindow);
           }
-          emitWorkspaceChanged({ type: 'workspace:ready', generation: vaultGeneration, vault: vaultSession.info });
+          if (mainWindow === null || mainWindow.isDestroyed() ||
+              (!options.forceReloadAfter && nextPort === previousPort)) announceReady();
         } catch (restartError: unknown) {
           const detail = restartError instanceof Error ? restartError.message : String(restartError);
           logLine('error', `停机维护（${reason}）后重启 Core 失败：${detail}`);
           setCoreLastError('core_ready_failed', `停机维护后未能重新启动本地核心：${detail}`);
+          lastCoreLifecycle = 'error';
         }
+      } else if (!isSafeMaintenanceOutcome(outcome)) {
+        /**
+         * 恢复未完成（incomplete）：逐条执行五项后果 ——
+         * 阻断写入 / 保存故障态 / 保留安全备份 / 抑制 ready / 提供受控恢复入口。
+         * **刻意不做**：不重启 Core、不发 workspace:ready。
+         */
+        const unsafe = outcome as Extract<MaintenanceOutcome, { kind: 'incomplete' }>;
+        setSessionWriteState({ type: 'suspend', reason: 'maintenance-incomplete' }, '维护未完成，封禁写入');
+        setCoreLastError('recovery_incomplete', unsafe.recoveryHint);
+        setWorkspaceError({
+          code: 'recovery_incomplete',
+          message: '上一次恢复未完成，已阻断业务写入。为避免在未完成恢复的数据库上继续写入，本地核心保持停止状态。',
+          recoveryPath: unsafe.recoveryHint,
+          detail: [
+            `结果：${unsafe.detail}`,
+            unsafe.safetyBackupPath === null
+              ? '恢复前安全备份：未知（请立即查看日志并联系支持）'
+              : `恢复前安全备份已保留：${unsafe.safetyBackupPath}`,
+            '本次**没有**重启本地核心，也没有发送 workspace:ready。',
+          ],
+        });
+        logLine('error', `维护结果不安全（${unsafe.kind}，reason=${reason}）：${unsafe.detail}`);
+      } else {
+        logLine('warn', `维护后未重启核心：${restart.reason}`);
       }
       vaultBusy = false;
       installApplicationMenu();
 
-      // 若端口变更或恢复后需重置前端内存态，待 IPC 响应落地后平滑切到新端口并保留当前页路径
-      if (
-        nextPort !== null
-        && (options.forceReloadAfter === true || nextPort !== previousPort)
-        && mainWindow !== null
-        && !mainWindow.isDestroyed()
-      ) {
+      if (nextPort !== null && (options.forceReloadAfter || nextPort !== previousPort)
+          && mainWindow !== null && !mainWindow.isDestroyed()) {
         const targetPort = nextPort;
+        const targetCore = core;
         const win = mainWindow;
-        setTimeout(() => {
-          if (win.isDestroyed()) return;
-          let routeSuffix = '/';
-          try {
-            const current = new URL(win.webContents.getURL());
-            routeSuffix = `${current.pathname}${current.search}${current.hash}`;
-          } catch {
-            routeSuffix = '/';
-          }
-          void win.loadURL(`http://127.0.0.1:${targetPort}${routeSuffix}`).catch((loadErr: unknown) => {
-            logLine('warn', `停机维护后重载窗口失败：${loadErr instanceof Error ? loadErr.message : String(loadErr)}`);
-          });
-        }, 180);
+        const reload = createMaintenanceReload({
+          target: maintenanceDestination(previousUrl, previousPort, targetPort),
+          isCurrent: () => !exitLatch && !shuttingDown && !vaultBusy && win === mainWindow && !win.isDestroyed()
+            && vaultSession === active && targetCore !== null && core === targetCore && corePort === targetPort
+            && sessionWriteState === 'writable',
+          load: url => win.loadURL(url),
+          onReady: announceReady,
+          onFailure: err => logLine('warn', `停机维护后重载窗口失败：${err instanceof Error ? err.message : String(err)}`),
+        });
+        setTimeout(() => { void reload(); }, 180);
       }
     }
   });
@@ -2397,6 +2801,13 @@ async function withStoppedCoreForMaintenance<T>(
  * 严格执行：停 Core 确认退出（保留 Vault 锁）→ 逐文件流式备份与 SHA-256 清单 → 重启 Core。
  */
 async function runOfflineBackup(): Promise<OfflineBackupResult> {
+  const generation = vaultGeneration;
+  const result = await performOfflineBackup();
+  if (generation === vaultGeneration) lastMaintenance = { kind: 'backup', result };
+  return result;
+}
+
+async function performOfflineBackup(): Promise<OfflineBackupResult> {
   if (vaultSession === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机备份。');
   }
@@ -2404,7 +2815,7 @@ async function runOfflineBackup(): Promise<OfflineBackupResult> {
   try {
     const outcome = await withStoppedCoreForMaintenance(
       'offline-backup',
-      { forceReloadAfter: false },
+      { forceReloadAfter: false, mayReplaceData: false },
       (active, stopReceipt) =>
         createOfflineBackup({
           vault: active.info,
@@ -2465,7 +2876,7 @@ function handleListOfflineBackups(): OfflineBackupSummaryItem[] {
   if (active === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法查看备份列表。');
   }
-  return [...listOfflineBackups(active.paths.backupsDir)];
+  return [...listOfflineBackups(active.paths.backupsDir, active.info)];
 }
 
 /** 校验目标备份目录确实位于当前 Vault 的 backupsDir 直接一级子目录下（拒绝路径穿越）。 */
@@ -2484,7 +2895,7 @@ function assertBundleInsideActiveBackupsDir(bundlePath: string, backupsDir: stri
  * 停机恢复入口：先核验路径位于 backupsDir 内 → 停 Core 确认退出 → 逐文件 SHA-256 验包 →
  * 留存 pre-restore 安全回滚点 → 原子替换库与附件 → 重启 Core 并刷新窗口。
  */
-async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRestoreResult> {
+async function handleRestoreOfflineBackup(bundlePath: string, expectedManifestSha256?: string): Promise<OfflineRestoreResult> {
   const current = vaultSession;
   if (current === null) {
     throw new IpcRejection('ipc_vault_not_open', '尚未打开工作空间，无法执行停机恢复。');
@@ -2494,10 +2905,11 @@ async function handleRestoreOfflineBackup(bundlePath: string): Promise<OfflineRe
   let succeeded = false;
   const outcome = await withStoppedCoreForMaintenance(
     'offline-restore',
-    { forceReloadAfter: true },
+    { forceReloadAfter: true, mayReplaceData: true },
     (active, stopReceipt) => {
       const res = restoreOfflineBackup({
         bundlePath: safeBundlePath,
+        expectedManifestSha256,
         vault: active.info,
         paths: active.paths,
         backupsDir: active.paths.backupsDir,
@@ -2625,22 +3037,12 @@ async function handleImportRecoveryKey(
     };
   }
 
-  const filePath = path.resolve(openResult.filePaths[0]);
-  const stat = await fs.promises.lstat(filePath);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new IpcRejection('ipc_invalid_input', '所选路径不是有效的常规文件。');
+  let envelope;
+  try {
+    envelope = readRecoveryFile(openResult.filePaths[0]);
+  } catch (error) {
+    throw new IpcRejection('ipc_invalid_input', error instanceof RecoveryInputError ? error.message : '无法安全读取所选恢复密钥文件。');
   }
-  if (stat.size > 64 * 1024) {
-    throw new IpcRejection('ipc_invalid_input', '所选文件过大，不是合法的恢复密钥信封（上限 64 KB）。');
-  }
-
-  const rawText = await fs.promises.readFile(filePath, 'utf8');
-  const parsed = parseRecoveryEnvelopeJson(rawText);
-  if (!parsed.ok) {
-    throw new IpcRejection('ipc_invalid_input', parsed.message);
-  }
-
-  const envelope = parsed.envelope;
   const active = vaultSession;
   const matchesActiveVault =
     active !== null && active.info.vaultId.toLowerCase() === envelope.vaultId.toLowerCase();
@@ -2772,6 +3174,8 @@ function registerIpcHandlers(): void {
       runtimeMode: 'desktop';
       offlineOnly: boolean;
       vaultId: string | null;
+      ipcProtocolVersion: number;
+      sessionWriteState: string;
     } => ({
       appVersion: app.getVersion(),
       electronVersion: process.versions.electron ?? 'unknown',
@@ -2779,6 +3183,9 @@ function registerIpcHandlers(): void {
       runtimeMode: 'desktop',
       offlineOnly: DESKTOP_OFFLINE_ONLY,
       vaultId: vaultSession?.info.vaultId ?? null,
+      // ARCH-001C：让 preload/渲染层能自检协议版本与写入资格，不必靠猜。
+      ipcProtocolVersion: IPC_PROTOCOL_VERSION,
+      sessionWriteState,
     }),
   );
 
@@ -2854,9 +3261,12 @@ function registerIpcHandlers(): void {
   /* --- #13 阶段三：停机恢复指定备份包（停 Core → 验哈希 → 安全点 → 恢复 → 重启）*/
   guard.register(
     { channel: IPC_CHANNELS.backupRestore, input: IPC_INPUT_SCHEMAS.backupRestore, requiresActiveVault: true },
-    async (input: { bundlePath: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
+    async (input: { bundlePath: string; expectedManifestSha256?: string }, ctx: GuardedContext): Promise<OfflineRestoreResult> => {
       ctx.assertGenerationCurrent();
-      return await handleRestoreOfflineBackup(input.bundlePath);
+      const generation = vaultGeneration;
+      const result = await handleRestoreOfflineBackup(input.bundlePath, input.expectedManifestSha256);
+      if (generation === vaultGeneration) lastMaintenance = { kind: 'restore', result };
+      return result;
     },
   );
 
@@ -2915,6 +3325,7 @@ async function stopCurrentCoreAndReleaseVault(reason: string): Promise<void> {
     }
     core = null;
     corePort = null;
+    syncLocalMcpDiscovery(null);
     desktopToken = null;
     setCoreLifecycle('stopped');
   }
@@ -2964,9 +3375,11 @@ async function switchVaultToPath(nextVaultPath: string, options: SwitchVaultOpti
       throw new IpcRejection('ipc_unsupported_in_state', '该目录已经是当前正在使用的数据目录，无需重复创建。');
     }
 
+    await protectQuickCaptureBeforeReload();
     const generation = bumpVaultGeneration(`切换工作空间(${mode})`);
     vaultBusy = true;
     workspaceInitState = 'opening';
+    setSessionWriteState({ type: 'suspend', reason: 'vault-switch' }, `切换工作空间(${mode})`);
     clearWorkspaceError();
     resetCoreErrorState();
     resetStopRecords();
@@ -2990,6 +3403,7 @@ async function switchVaultToPath(nextVaultPath: string, options: SwitchVaultOpti
       setCoreLifecycle('ready');
       registerIpcHandlers();
       workspaceInitState = 'ready';
+      setSessionWriteState({ type: 'activate' }, `切换工作空间完成 gen=${generation}`);
 
       if (mainWindow === null || mainWindow.isDestroyed()) {
         createMainWindow(port);
@@ -3134,6 +3548,10 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
   //    若本函数已经是链内动作（例如链内抛出未捕获异常触发停机），直接执行以免自锁；
   //    门闩已保证不会有新的编排动作入队。
   const runCleanup = async (): Promise<void> => {
+    explicitQuitRequested = true;
+    unregisterQuickCaptureShortcuts();
+    destroyQuickCaptureWindow();
+    destroySystemTray();
     flushWindowGeometry(mainWindow);
     try {
       await appConfigWriteChain;
@@ -3199,9 +3617,21 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
       }
       if (stopConfirmed) core = null;
     }
+    syncLocalMcpDiscovery(null);
 
     // ④ 释放锁的三重前置：可信退出 + 会话与句柄 owner 一致 + 磁盘上仍是我们持有。
+    /**
+     * ARCH-001C：释放锁的第四重前置 —— **数据库必须已干净关闭**。
+     *
+     * 旧实现缺这一项：`coreRunner` 第 2/3 层 `proc.kill()` 成功后返回的
+     * `evidence` 仍是 `'exit-event'`，于是「子进程被强杀、WAL 未 checkpoint、
+     * 停机回执为 null」也被判为「已确认停机」，锁被释放，
+     * 下一个写入者直接落在未 checkpoint 的库上，且备份会被 `backup_unclean_wal` 拒绝。
+     *
+     * `cleanShutdown` = 可信退出 + 回执 graceful + `dbClose === 'ok'`（见 stopReceipt.ts）。
+     */
     const lockSafeToRelease = stopConfirmed
+      && cleanShutdown
       && (stopEvidence === 'exit-event' || stopEvidence === 'no-child-handle' || stopEvidence === 'already-stopped')
       && (boundSession === null || (boundSession.lock.lockOwnerId === boundSession.lockOwnerId
         && recheckLockOwnership(boundSession.lock)));
@@ -3292,7 +3722,7 @@ function initRuntimePathsBeforeSingleInstanceLock(): DesktopRuntimePaths {
   const resolved = resolveDesktopRuntimePaths({
     isPackaged: app.isPackaged,
     exePath: app.getPath('exe'),
-    fallbackUserDataDir: app.getPath('userData'),
+    get fallbackUserDataDir() { return app.getPath('userData'); },
     portableExecutableDir: process.env['PORTABLE_EXECUTABLE_DIR'] ?? null,
     explicitUserDataDir: extractUserDataDirArg(process.argv),
     explicitInstallRoot: process.env['SHINIAN_INSTALL_ROOT'] ?? null,
@@ -3304,69 +3734,7 @@ function initRuntimePathsBeforeSingleInstanceLock(): DesktopRuntimePaths {
   userDataDir = resolved.userDataDir;
   keyStoreDir = resolved.keyStoreDir;
   logFilePath = resolved.logFilePath;
-  defaultVaultDir = resolved.defaultVaultDir;
   return resolved;
-}
-
-/** 读取某个目录中 `vault.json` 的 `vaultId`（只读、失败返回 null，用于检测一体式文件夹被复制搬家）。 */
-function readVaultIdQuietly(vaultPath: string): string | null {
-  try {
-    const raw = fs.readFileSync(vaultJsonPathOf(vaultPath), 'utf8');
-    const parsed = JSON.parse(raw) as { vaultId?: unknown };
-    return typeof parsed.vaultId === 'string' && parsed.vaultId.length > 0 ? parsed.vaultId.toLowerCase() : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 启动时选哪个数据目录（方案 B 开箱即用策略）：
- *  1. 一体式安装模式下，若本文件夹内的 `data/` 已有与 `activeVaultPath` 同源的 `vaultId`
- *     （整个安装文件夹被整体复制到新位置），优先打开本文件夹内的 `data/`，绝不误连旧副本；
- *  2. 其次使用上次打开且仍存在的 `activeVaultPath`；
- *  3. 其次使用最近打开列表中第一个仍存在的目录；
- *  4. 首次启动或历史目录已移走时，自动使用一体式默认目录 `defaultVaultDir`（如 `<安装目录>\data`），
- *     自动创建并初始化，无需弹出强制新建空目录的向导。
- */
-async function resolveStartupVaultPath(): Promise<string> {
-  const cfg = appConfig;
-  const fallbackDefault = defaultVaultDir.length > 0
-    ? defaultVaultDir
-    : path.join(userDataDir, 'data');
-
-  if (cfg !== null && cfg.activeVaultPath !== null && fs.existsSync(cfg.activeVaultPath)) {
-    const activePath = cfg.activeVaultPath;
-    if (
-      runtimePaths?.mode === 'portable-install-dir'
-      && dirGrantKey(activePath) !== dirGrantKey(fallbackDefault)
-      && fs.existsSync(vaultJsonPathOf(fallbackDefault))
-    ) {
-      const localId = readVaultIdQuietly(fallbackDefault);
-      const activeId = readVaultIdQuietly(activePath);
-      if (localId !== null && activeId !== null && localId === activeId) {
-        logLine('info', `检测到一体式安装目录已整体复制/移动，自动切换到当前目录的数据文件夹：${fallbackDefault}`);
-        return fallbackDefault;
-      }
-    }
-    return activePath;
-  }
-
-  if (cfg !== null && cfg.activeVaultPath !== null) {
-    logLine('warn', '上次的数据目录已不可用，检查当前安装目录与最近列表。');
-  }
-
-  // 一体式文件夹剪切/搬家后，当前目录的 data/ 下往往已经带有原数据，优先直接打开它。
-  if (fs.existsSync(vaultJsonPathOf(fallbackDefault))) {
-    return fallbackDefault;
-  }
-
-  if (cfg !== null) {
-    for (const entry of cfg.vaults) {
-      if (fs.existsSync(entry.vaultPath)) return entry.vaultPath;
-    }
-  }
-
-  return fallbackDefault;
 }
 
 /** 「该工作空间由更新版本写入」的统一拒绝文案（供菜单手动切换目录使用）。 */
@@ -3422,45 +3790,86 @@ async function bootstrap(): Promise<void> {
   }
   logLine('info', `已载入 app-config（已知工作空间 ${loaded.config.vaults.length} 个）`);
 
-  const vaultPath = await resolveStartupVaultPath();
-  // 方案 B 开箱即用：始终直接打开/创建/升级默认数据目录（如 `<安装目录>\data`），
-  // 启动阶段不再弹出工作空间选择向导。
+  const pickExistingVaultDirectory = async (): Promise<string | null> => {
+    const pick = await showOpenDialogToMain({
+      title: '选择已有的拾念工作空间', buttonLabel: '打开工作空间', properties: ['openDirectory'],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    grantApprovedDir(pick.filePaths[0]);
+    return pick.filePaths[0];
+  };
+
+  const target = await confirmStartupVault(
+    planStartupVault(paths, loaded),
+    async (detail, buttons) => (await showMessageBoxToMain({
+      type: 'warning', title: '拾念 SHINIAN', message: '请核对启动时使用的工作空间',
+      detail, buttons, defaultId: 0, cancelId: 0, noLink: true,
+    })).response,
+    pickExistingVaultDirectory,
+  );
+  if (target === null) return shutdown('startup-cancelled', 0);
+  let vaultPath = target.vaultPath;
+  let mode = target.mode;
   for (;;) {
     try {
       await runWorkspaceExclusive('bootstrap', async () => {
-        await activateInitialVault(vaultPath, 'auto');
+        await activateInitialVault(vaultPath, mode);
       });
       return;
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
       logLine('error', `启动默认数据目录失败（${vaultPath}）：${detail}`);
       const rejection = workspaceRejection;
-      const canRetry = !exitLatch
-        && core === null
-        && vaultSession === null
-        && (rejection === null || rejection.retryable);
-      let shouldRetry = false;
+      const canReselect = !exitLatch && core === null && vaultSession === null;
+      const canRetry = canReselect && (rejection === null || rejection.retryable);
+      const recover = canReselect && canRecoverStartupKey(mode, nativeErrorCodeOf(error))
+        ? () => offerStartupRecovery(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null)
+        : undefined;
+      const saveCopy = canReselect && nativeErrorCodeOf(error) === 'vault_restore_interrupted'
+        ? async () => {
+          const copy = await offerSafetyCopy(vaultPath, keyStoreDir, () => !exitLatch && core === null && vaultSession === null);
+          if (copy) grantApprovedDir(copy);
+          return copy;
+        } : undefined;
+      let action: Awaited<ReturnType<typeof promptStartupFailure>> = { kind: 'exit' };
       try {
-        const answer = await showMessageBoxToMain({
-          type: 'error',
-          title: '拾念 SHINIAN 启动失败',
-          message: rejection?.message ?? detail,
-          detail: [
-            `数据目录：${vaultPath}`,
-            ...(rejection?.detail ?? []),
-            '',
-            `日志：${logFilePath}`,
-          ].join('\n'),
-          buttons: canRetry ? ['重试', '退出'] : ['退出'],
-          defaultId: 0,
-          cancelId: canRetry ? 1 : 0,
-          noLink: true,
+        action = await promptStartupFailure({
+          canRetry,
+          canReselect,
+          recover,
+          saveCopy,
+          ask: async (buttons, cancelId) => exitLatch ? cancelId : (await showMessageBoxToMain({
+            type: 'error',
+            title: '拾念 SHINIAN 启动失败',
+            message: rejection?.message ?? detail,
+            detail: [
+              `数据目录：${vaultPath}`,
+              ...(recover ? ['若有该工作空间导出的恢复密钥文件和口令，可直接导入后重试。']
+                : isKeyRecoveryErrorCode(nativeErrorCodeOf(error)) ? ['请先核对工作空间和原密钥。不会覆盖现有的可解密密钥。'] : []),
+              ...(rejection?.detail ?? []),
+              '',
+              `日志：${logFilePath}`,
+            ].join('\n'),
+            buttons,
+            defaultId: recover || saveCopy ? cancelId : 0,
+            cancelId,
+            noLink: true,
+          })).response,
+          choose: pickExistingVaultDirectory,
         });
-        shouldRetry = canRetry && answer.response === 0;
       } catch {
-        shouldRetry = false;
+        action = { kind: 'exit' };
       }
-      if (shouldRetry) continue;
+      if (action.kind === 'retry') {
+        // 若本次初始化已落盘但 Core 启动失败，重试只能打开，不能再创建一把新钥匙。
+        if (mode === 'create' && fs.existsSync(vaultJsonPathOf(vaultPath))) mode = 'open';
+        continue;
+      }
+      if (action.kind === 'reselect') {
+        vaultPath = action.vaultPath;
+        mode = 'open';
+        continue;
+      }
       await shutdown('startup-failed', 1);
       return;
     }
@@ -3483,9 +3892,17 @@ function fatal(error: unknown): void {
  * ========================================================================== */
 
 function main(): void {
-  // 必须在 requestSingleInstanceLock() 之前设定一体式 userData 目录，
-  // 保证单实例锁、配置、密钥信封与日志都落在同一安装文件夹内。
-  initRuntimePathsBeforeSingleInstanceLock();
+  // 在目录探测、日志、单实例锁和密钥初始化之前拒绝继承的数据库或密钥配置。
+  try {
+    assertNoInheritedProductionEnv();
+    // 先确定一体式配置目录再请求单实例锁，系统漫游路径仅在确需回退时读取。
+    initRuntimePathsBeforeSingleInstanceLock();
+  } catch (error) {
+    dialog.showErrorBox('拾念 SHINIAN 无法启动', error instanceof Error && error.message.startsWith('inherited_env_rejected') ?
+      error.message : '无法访问启动所需的配置目录。请检查当前账户的应用数据目录和安装目录的写入权限。');
+    app.exit(1);
+    return;
+  }
 
   // DESKTOP-BOOT-003D FIX-01：单实例准入同样是纯判定（lifecycleGate），单测覆盖同一份实现。
   if (decideSingleInstanceAdmission({ gotInstanceLock: app.requestSingleInstanceLock() }) === 'quit-secondary-instance') {
@@ -3506,10 +3923,12 @@ function main(): void {
   });
 
   app.on('window-all-closed', () => {
+    if (hasRecoveryPrompt()) return;
     void shutdown('window-all-closed', 0);
   });
 
   app.on('before-quit', (event) => {
+    explicitQuitRequested = true;
     // DESKTOP-BOOT-003D FIX-01：**只要还没完成安全收尾，就继续阻止默认退出**。
     // 旧实现在 `shuttingDown === true` 时不再 preventDefault，Electron 会在停机编排
     // 还没结束时就退出进程 —— 锁释放与数据库关闭因此可能根本没跑完。

@@ -1,0 +1,60 @@
+{
+  "redeemRequest": {
+    "code": "ABCD-EFGH-JKLM",
+    "deviceName": "联调手机"
+  },
+  "redeemResponse": {
+    "secretToken": "shn_mock_only_no_server_accepts_this_example",
+    "token": {
+      "id": "agt_mock",
+      "name": "联调手机",
+      "tokenPrefix": "shn_mock_onl…",
+      "scopes": ["read", "write", "sync"],
+      "enabled": true,
+      "note": null,
+      "createdAt": 1800000000000,
+      "updatedAt": 1800000000000,
+      "lastUsedAt": null,
+      "revokedAt": null
+    },
+    "workspaceId": "ws_mock",
+    "protocolVersion": "shinian-sync-v1"
+  },
+  "statusResponse": {
+    "workspaceId": "ws_mock",
+    "protocolVersion": "shinian-sync-v1",
+    "canPush": true,
+    "latestSeq": 0,
+    "counts": {"capture": 0, "topic": 0, "topic_member": 0, "experience_note": 0, "attempt": 0, "schedule": 0, "diary": 0, "memory": 0},
+    "entityTypes": ["capture", "topic", "topic_member", "experience_note", "attempt", "schedule", "diary", "memory"],
+    "serverTime": 1800000000000
+  },
+  "pushRequest": {
+    "deviceId": "android-fixture",
+    "deviceName": "联调手机",
+    "changes": [
+      {"entityType": "capture", "entityId": "fixture-removed", "op": "delete", "revision": 2},
+      {"entityType": "attempt", "entityId": "fixture-attempt", "op": "upsert", "revision": 1,
+       "data": {"id": "fixture-attempt", "capture_id": "fixture-absent-parent", "step": "先找回父记录", "origin": "manual", "state": "todo", "revision": 1, "created_at": 10, "updated_at": 10}},
+      {"entityType": "capture", "entityId": "fixture-new", "op": "upsert", "revision": 1,
+       "data": {"id": "fixture-new", "raw_text": "这条应被确认", "kind": "thought", "revision": 1, "archived_at": null, "created_at": 10, "updated_at": 10}},
+      {"entityType": "capture", "entityId": "fixture-invalid", "op": "upsert", "data": null}
+    ]
+  },
+  "pushResponse": {
+    "applied": 1,
+    "skipped": 3,
+    "latestSeq": 1,
+    "conflicts": [],
+    "rejected": [
+      {"entityType": "capture", "entityId": "fixture-invalid", "code": "sync_row_not_object", "message": "同步记录缺少正文对象。"}
+    ],
+    "itemResults": [
+      {"entityType": "capture", "entityId": "fixture-new", "status": "applied"},
+      {"entityType": "capture", "entityId": "fixture-invalid", "status": "rejected", "code": "sync_row_not_object"},
+      {"entityType": "attempt", "entityId": "fixture-attempt", "status": "skipped_dependency", "reason": "必填父依赖未满足"},
+      {"entityType": "capture", "entityId": "fixture-removed", "status": "skipped_deleted"}
+    ]
+  },
+  "expectedPendingKeys": ["attempt:fixture-attempt", "capture:fixture-invalid"]
+}

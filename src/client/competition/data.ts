@@ -1,4 +1,4 @@
-import type { AttemptRow, CaptureRow, StandaloneDb } from '../standalone/store';
+import { initialAttemptState, type AttemptRow, type CaptureRow, type StandaloneDb } from '../standalone/store';
 import type { PersonalMemory } from '../types';
 
 export const TOPIC_ID = 'campus-water';
@@ -32,7 +32,7 @@ export function seedRecords(): Partial<StandaloneDb> {
     id, rawText, kind: 'thought', revision: 1, createdAt: time, updatedAt: time, archivedAt: null,
   });
   const attempt = (id: string, captureId: string, step: string, resultText: string, time: number): AttemptRow => ({
-    id, captureId, step, resultText, state: 'done', outcome: 'undetermined', sourceUrl: null,
+    id, captureId, step, resultText, state: initialAttemptState('done'), outcome: 'undetermined', sourceUrl: null,
     observedAt: time, revision: 1, createdAt: time, updatedAt: time, origin: 'manual',
     actionDescription: null, estimatedMinutes: null, sourceExperienceId: null,
     sourceReviewId: null, sourceAttemptId: null, sourceAttemptRevision: null,

@@ -306,7 +306,7 @@ export default function WorkspaceV2Page() {
     >
       <div className={styles.page}>
         <header className={styles.header}>
-          <p className={styles.kicker}>拾念 SHINIAN · 本地优先工作空间</p>
+          <p className={styles.kicker}>拾念 SHINIAN · 桌面工作空间</p>
           <h1 className={styles.title}>
             {isWeb
               ? '本地工作空间（桌面客户端能力）'
@@ -315,7 +315,7 @@ export default function WorkspaceV2Page() {
                 : '本地工作空间管理'}
           </h1>
           <p className={styles.subtitle}>
-            拾念不是管理人生的软件，而是帮助用户理解自己人生的软件。选择一个你自己的本地目录作为工作空间（Vault），即可完全离线记录与探索。
+            选择一个本机目录作为工作空间，即可离线记录。需要在手机和电脑之间接着用时，可在「设置 → 多端同步」里连接自己的拾念服务。
           </p>
         </header>
 

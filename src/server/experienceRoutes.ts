@@ -8,7 +8,7 @@ import {
   draftFromAsk,
   draftFromAttempt,
   experienceDeletePreview,
-  listExperiences,
+  listExperiencePage,
   searchExperiences,
   sourceCandidates,
   updateExperience,
@@ -38,13 +38,11 @@ export function registerExperienceRoutes(fastify: FastifyInstance): void {
     const archivedMode =
       archived === 'include' ? 'include' : archived === 'only' ? 'only' : 'exclude';
     const limitNumber = Number(limit ?? 50);
-    return {
-      experiences: listExperiences({
-        archived: archivedMode,
-        limit: Number.isFinite(limitNumber) ? limitNumber : 50,
-        q: typeof q === 'string' ? q : undefined,
-      }),
-    };
+    return listExperiencePage({
+      archived: archivedMode,
+      limit: Number.isFinite(limitNumber) ? limitNumber : 50,
+      q: typeof q === 'string' ? q : undefined,
+    });
   });
 
   // 补选来源：只列有真实结果的尝试和普通念头；不把经验摘要当成新的事实证据。

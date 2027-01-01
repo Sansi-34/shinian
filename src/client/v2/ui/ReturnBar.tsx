@@ -1,6 +1,6 @@
 // 拾念 V2 · 统一跨页面返回上下文条与安全 returnTo 助手
 // - 只接受站内相对路径（safeTopicReturnTo），防止开放重定向；
-// - 自动将来源路径映射为清晰的人类可读标签（返回今天 / 返回知识大脑 / 返回成长日记 / 返回主题等）。
+// - 自动将来源路径映射为清晰的人类可读标签（返回今天 / 返回知识大脑 / 返回成长 / 返回主题等）。
 import { Link } from 'react-router-dom';
 import { safeTopicReturnTo } from '../../components/topicNav';
 import styles from './ReturnBar.module.css';
@@ -37,11 +37,11 @@ export function describeReturnTarget(returnTo: string): string {
   if (cleanPath === '/research' || cleanPath.startsWith('/research/')) return '返回深度研究';
   if (cleanPath === '/ask' || cleanPath.startsWith('/ask/')) return '返回问我的记录';
   if (cleanPath === '/review' || cleanPath.startsWith('/review/')) return '返回阶段回顾';
-  if (cleanPath === '/activity') return '返回操作动态';
+  if (cleanPath === '/activity') return '返回动态曲线';
   if (cleanPath === '/settings' || cleanPath.startsWith('/settings/')) return '返回设置';
   if (cleanPath === '/workspace') return '返回工作空间';
   if (cleanPath.startsWith('/capture/')) return '返回上一条念头';
-  if (cleanPath.startsWith('/attempt/')) return '返回实践记录';
+  if (cleanPath.startsWith('/attempt/')) return '返回行动';
   return '返回刚才阅读的位置';
 }
 

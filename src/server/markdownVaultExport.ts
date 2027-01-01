@@ -182,6 +182,21 @@ interface ScheduleRow {
   timezone: string;
   note: string | null;
   status: string;
+  /**
+   * ARCH-001F：独立日程（attempt_id 为 NULL）的完整字段。
+   *
+   * 旧实现只 SELECT 7 列，于是「用户直接新建的日程」在 Markdown 导出里
+   * 只剩时间与状态 —— 标题、描述、分类、全天标记、地点、重复规则全部丢失（SC-10）。
+   */
+  title: string | null;
+  description: string | null;
+  category: string | null;
+  allDay: number | null;
+  location: string | null;
+  recurrenceJson: string | null;
+  protectedFlag: number | null;
+  topicId: string | null;
+  planId: string | null;
 }
 
 interface ResourceRow {
@@ -451,7 +466,10 @@ export function generateMarkdownVaultExport(now = new Date()): MarkdownVaultExpo
       ? (sqlite
         .prepare(
           `SELECT id, attempt_id AS attemptId, starts_at AS startsAt, ends_at AS endsAt,
-                  timezone, note, status
+                  timezone, note, status,
+                  title, description, category, all_day AS allDay, location,
+                  recurrence_json AS recurrenceJson, protected AS protectedFlag,
+                  topic_id AS topicId, plan_id AS planId
            FROM schedule_blocks ORDER BY starts_at ASC, id ASC`,
         )
         .all() as ScheduleRow[])
@@ -919,14 +937,17 @@ export function generateMarkdownVaultExport(now = new Date()): MarkdownVaultExpo
       frontmatter({ type: 'schedule_index', count: snapshot.schedules.length }),
       '# 日程清单',
       '',
-      '| 开始时间 | 结束时间 | 状态 | 备注 | 关联实践 |',
-      '|---|---|---|---|---|',
+      '| 标题 | 描述 | 开始时间 | 结束时间 | 状态 | 分类 | 全天 | 地点 | 备注 | 关联实践 | 关联主题 |',
+      '|---|---|---|---|---|---|---|---|---|---|---|',
     ];
     for (const s of snapshot.schedules) {
       const ap = s.attemptId ? attemptPath.get(s.attemptId) : undefined;
       const attemptCol = ap ? mdLink(s.attemptId!, '08-日程与资料', ap) : (s.attemptId ?? '-');
+      const cell = (v: string | null | undefined): string => (v ?? '').replace(/\|/g, '\\|');
+      // 独立日程没有 attempt 归属，标题就是它唯一的可读标识，必须导出。
+      const title = s.title?.trim() || (s.attemptId === null ? '（未命名日程）' : '-');
       lines.push(
-        `| ${isoDate(s.startsAt)} | ${isoDate(s.endsAt)} | ${s.status} | ${(s.note ?? '').replace(/\|/g, '\\|')} | ${attemptCol} |`,
+        `| ${cell(title)} | ${cell(s.description)} | ${isoDate(s.startsAt)} | ${isoDate(s.endsAt)} | ${s.status} | ${cell(s.category)} | ${s.allDay === 1 ? '是' : '否'} | ${cell(s.location)} | ${cell(s.note)} | ${attemptCol} | ${s.topicId ?? '-'} |`,
       );
     }
     lines.push('');

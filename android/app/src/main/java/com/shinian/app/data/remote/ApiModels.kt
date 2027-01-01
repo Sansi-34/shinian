@@ -382,11 +382,43 @@ data class TopicSingleResponse(
     val topic: TopicDto,
 )
 
+// ==================== 一次性设备配对（/api/settings/sync/pairings/redeem） ====================
+
+@Serializable
+data class PairingRedeemRequest(
+    val code: String,
+    val deviceName: String,
+)
+
+@Serializable
+data class PairingTokenInfoDto(
+    val id: String = "",
+    val name: String = "",
+    val tokenPrefix: String? = null,
+    val scopes: List<String> = emptyList(),
+    val enabled: Boolean = true,
+    val note: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val lastUsedAt: Long? = null,
+    val revokedAt: Long? = null,
+)
+
+@Serializable
+data class PairingRedeemResponse(
+    val secretToken: String = "",
+    val token: PairingTokenInfoDto? = null,
+    val workspaceId: String = "",
+    val protocolVersion: String = "",
+)
+
 // ==================== 多端增量同步（/api/agent/v1/sync/*） ====================
 
 @Serializable
 data class SyncStatusResponse(
-    val protocolVersion: String = "shinian-sync-v1",
+    val workspaceId: String? = null,
+    val protocolVersion: String = "",
+    val canPush: Boolean? = null,
     val latestSeq: Long = 0L,
     val entityTypes: List<String> = emptyList(),
     val counts: Map<String, Int> = emptyMap(),
@@ -419,6 +451,7 @@ data class SyncPushChangeDto(
     val entityId: String,
     val op: String, // upsert | delete
     val baseRevision: Int? = null,
+    val baseHash: String? = null,
     val revision: Int? = null,
     val updatedAt: Long? = null,
     val data: JsonObject? = null,
@@ -443,10 +476,35 @@ data class SyncPushConflictDto(
 )
 
 @Serializable
+data class SyncPushRejectionDto(
+    val entityType: String,
+    val entityId: String,
+    val code: String = "",
+    val field: String? = null,
+    val message: String = "",
+    val transitionCode: String? = null,
+    val remoteState: String? = null,
+    val remoteRevision: Int? = null,
+)
+
+@Serializable
+data class SyncPushItemResultDto(
+    val entityType: String,
+    val entityId: String,
+    val status: String = "",
+    val code: String? = null,
+    val reason: String? = null,
+    val remoteRevision: Int? = null,
+    val remoteState: String? = null,
+)
+
+@Serializable
 data class SyncPushResponse(
     val applied: Int = 0,
     val skipped: Int = 0,
     val conflicts: List<SyncPushConflictDto> = emptyList(),
+    val rejected: List<SyncPushRejectionDto>? = null,
+    val itemResults: List<SyncPushItemResultDto>? = null,
     val latestSeq: Long = 0L,
 )
 
@@ -510,4 +568,247 @@ data class SaveServerAiSettingsRequest(
     val apiKey: String? = null,
     val enabled: Boolean = true,
     val allowLocal: Boolean = false,
+)
+
+// ==================== 持久化多会话（/api/conversations*） ====================
+
+@Serializable
+data class ConversationDto(
+    val id: String,
+    val title: String = "新对话",
+    val titleSource: String = "auto",
+    val status: String = "active",
+    val topicId: String? = null,
+    val partnerMode: String = "companion",
+    val modelId: String? = null,
+    val messageCount: Int = 0,
+    val lastMessageAt: Long? = null,
+    val archivedAt: Long? = null,
+    val revision: Int = 1,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class ConversationMessageDto(
+    val id: String,
+    val conversationId: String = "",
+    val seq: Int = 0,
+    val role: String = "assistant", // user | assistant
+    val content: String = "",
+    val status: String = "complete",
+    val modelId: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class ConversationListResponseDto(
+    val items: List<ConversationDto> = emptyList(),
+    val limit: Int = 30,
+    val offset: Int = 0,
+    val nextOffset: Int? = null,
+)
+
+@Serializable
+data class ConversationSingleResponseDto(
+    val conversation: ConversationDto,
+)
+
+@Serializable
+data class ConversationMessagePageDto(
+    val items: List<ConversationMessageDto> = emptyList(),
+    val limit: Int = 60,
+    val offset: Int = 0,
+    val nextOffset: Int? = null,
+    val nextBeforeSeq: Int? = null,
+)
+
+@Serializable
+data class ConversationDetailResponseDto(
+    val conversation: ConversationDto,
+    val messages: ConversationMessagePageDto = ConversationMessagePageDto(),
+)
+
+@Serializable
+data class CreateConversationRequestDto(
+    val title: String? = null,
+    val topicId: String? = null,
+    val setActive: Boolean = true,
+    val operationId: String? = null,
+)
+
+@Serializable
+data class UpdateConversationRequestDto(
+    val revision: Int,
+    val title: String? = null,
+    val status: String? = null,
+)
+
+@Serializable
+data class RevisionBodyRequestDto(
+    val revision: Int,
+)
+
+@Serializable
+data class SendConversationMessageRequestDto(
+    val input: String,
+    val useMemory: Boolean = true,
+    val page: String = "mobile_companion",
+    val timezone: String? = null,
+    val operationId: String? = null,
+)
+
+// ==================== 自然语言日程规划（/api/ai/daily-plan/propose & /api/daily-plan/commit） ====================
+
+@Serializable
+data class DailyPlanRequirementDto(
+    val id: String = "",
+    val title: String = "",
+    val detail: String = "",
+    val priority: String = "P1", // P0 | P1 | P2
+)
+
+@Serializable
+data class DailyPlanItemDto(
+    val id: String = "",
+    val title: String = "",
+    val bucket: String = "morning", // morning | afternoon | evening | later
+    val priority: String = "P1",
+    val estimatedMinutes: Int? = null,
+    val why: String = "",
+    val suggestedStartTime: String? = null,
+    val suggestedEndTime: String? = null,
+    val scheduleByDefault: Boolean = true,
+)
+
+@Serializable
+data class DailyPlanProposalDto(
+    val dateKey: String = "",
+    val weekday: String = "",
+    val timezone: String = "Asia/Shanghai",
+    val summary: String = "",
+    val requirements: List<DailyPlanRequirementDto> = emptyList(),
+    val items: List<DailyPlanItemDto> = emptyList(),
+    val modelId: String = "",
+    val durationMs: Long = 0L,
+)
+
+@Serializable
+data class ProposeDailyPlanRequestDto(
+    val conversationId: String? = null,
+    val text: String? = null,
+    val userPrompt: String? = null,
+    val assistantReply: String? = null,
+    val timezone: String? = null,
+    val useMemory: Boolean = true,
+)
+
+@Serializable
+data class CommitDailyPlanRequirementDto(
+    val title: String,
+    val detail: String? = null,
+    val priority: String = "P1",
+)
+
+@Serializable
+data class CommitDailyPlanItemDto(
+    val title: String,
+    val bucket: String = "morning",
+    val priority: String = "P1",
+    val estimatedMinutes: Int? = null,
+    val why: String? = null,
+    val addToSchedule: Boolean = true,
+    val startTime: String? = null,
+    val endTime: String? = null,
+)
+
+@Serializable
+data class CommitDailyPlanRequestDto(
+    val operationId: String,
+    val dateKey: String,
+    val timezone: String? = null,
+    val summary: String? = null,
+    val requirements: List<CommitDailyPlanRequirementDto> = emptyList(),
+    val items: List<CommitDailyPlanItemDto> = emptyList(),
+)
+
+@Serializable
+data class CommitDailyPlanSkippedDto(
+    val title: String = "",
+    val reason: String = "",
+)
+
+@Serializable
+data class CommitDailyPlanResultDto(
+    val captureId: String = "",
+    val scheduledCount: Int = 0,
+    val skippedSchedules: List<CommitDailyPlanSkippedDto> = emptyList(),
+    val replayed: Boolean? = null,
+)
+
+// ==================== 个人长期记忆（/api/memories* & /api/settings/memory） ====================
+
+@Serializable
+data class MemorySettingsDto(
+    val longTermMemoryEnabled: Boolean = true,
+    val source: String = "server",
+)
+
+@Serializable
+data class UpdateMemorySettingsRequestDto(
+    val longTermMemoryEnabled: Boolean,
+)
+
+@Serializable
+data class PersonalMemoryDto(
+    val id: String,
+    val kind: String = "preference",
+    val title: String? = null,
+    val content: String = "",
+    val status: String = "active", // candidate | active | disabled | superseded
+    val scope: String = "global",
+    val sourceRef: String = "",
+    val enabled: Boolean = true,
+    val revision: Int = 1,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class MemoryListResponseDto(
+    val items: List<PersonalMemoryDto> = emptyList(),
+)
+
+@Serializable
+data class MemorySingleResponseDto(
+    val memory: PersonalMemoryDto,
+)
+
+@Serializable
+data class CreateMemoryRequestDto(
+    val kind: String,
+    val content: String,
+    val sourceRef: String = "mobile:manual",
+    val title: String? = null,
+)
+
+@Serializable
+data class CreateMemoryCandidateRequestDto(
+    val kind: String,
+    val content: String,
+    val sourceRef: String,
+    val title: String? = null,
+    val userStated: Boolean = true,
+)
+
+@Serializable
+data class MemoryCandidateOutcomeDto(
+    val memory: PersonalMemoryDto? = null,
+    val duplicateOf: String? = null,
+)
+
+@Serializable
+data class ConfirmMemoryCandidateRequestDto(
+    val revision: Int,
 )

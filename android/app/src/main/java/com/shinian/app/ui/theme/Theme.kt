@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.shinian.app.core.preferences.AccentColorPreset
+import com.shinian.app.core.preferences.LiquidGlassStyle
 
 enum class ThemeMode(val key: String, val label: String) {
     SYSTEM("system", "跟随系统"),
@@ -24,6 +25,7 @@ enum class ThemeMode(val key: String, val label: String) {
 }
 
 val LocalShinianColors = staticCompositionLocalOf { LightShinianColors }
+val LocalLiquidGlassStyle = staticCompositionLocalOf { LiquidGlassStyle.CLEAR }
 
 object ShinianTheme {
     val colors: ShinianColors
@@ -80,6 +82,7 @@ private val DarkMaterialColors = darkColorScheme(
 fun ShinianAppTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPreset: AccentColorPreset = AccentColorPreset.SHINIAN_BLUE,
+    liquidGlassStyle: LiquidGlassStyle = LiquidGlassStyle.CLEAR,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeMode) {
@@ -116,7 +119,10 @@ fun ShinianAppTheme(
         }
     }
 
-    CompositionLocalProvider(LocalShinianColors provides shinianColors) {
+    CompositionLocalProvider(
+        LocalShinianColors provides shinianColors,
+        LocalLiquidGlassStyle provides liquidGlassStyle,
+    ) {
         MaterialTheme(
             colorScheme = materialColors,
             typography = ShinianTypography,

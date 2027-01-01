@@ -4,6 +4,7 @@ import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.HTTP
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
@@ -135,10 +136,112 @@ interface ShinianApiService {
     @retrofit2.http.PUT("/api/settings/ai")
     suspend fun saveServerAiSettings(@Body body: SaveServerAiSettingsRequest): Response<ServerAiSettingsResponse>
 
-    // ---------- 多端增量同步（独立设备令牌 Bearer 鉴权） ----------
+    // ---------- 持久化多会话（/api/conversations*） ----------
+    @GET("/api/conversations")
+    suspend fun listConversations(
+        @Query("status") status: String = "active",
+        @Query("limit") limit: Int = 30,
+    ): Response<ConversationListResponseDto>
+
+    @POST("/api/conversations")
+    suspend fun createConversation(
+        @Body body: CreateConversationRequestDto,
+    ): Response<ConversationSingleResponseDto>
+
+    @GET("/api/conversations/{id}")
+    suspend fun getConversation(
+        @Path("id") id: String,
+        @Query("limit") limit: Int = 60,
+    ): Response<ConversationDetailResponseDto>
+
+    @PATCH("/api/conversations/{id}")
+    suspend fun updateConversation(
+        @Path("id") id: String,
+        @Body body: UpdateConversationRequestDto,
+    ): Response<ConversationSingleResponseDto>
+
+    @HTTP(method = "DELETE", path = "/api/conversations/{id}", hasBody = true)
+    suspend fun deleteConversation(
+        @Path("id") id: String,
+        @Body body: RevisionBodyRequestDto,
+    ): Response<OkResponse>
+
+    // ---------- 自然语言日程规划（/api/ai/daily-plan/propose & /api/daily-plan/commit） ----------
+    @POST("/api/ai/daily-plan/propose")
+    suspend fun proposeDailyPlan(
+        @Body body: ProposeDailyPlanRequestDto,
+    ): Response<DailyPlanProposalDto>
+
+    @POST("/api/daily-plan/commit")
+    suspend fun commitDailyPlan(
+        @Body body: CommitDailyPlanRequestDto,
+    ): Response<CommitDailyPlanResultDto>
+
+    // ---------- 个人长期记忆与记忆总开关（/api/memories* & /api/settings/memory） ----------
+    @GET("/api/settings/memory")
+    suspend fun getMemorySettings(): Response<MemorySettingsDto>
+
+    @retrofit2.http.PUT("/api/settings/memory")
+    suspend fun updateMemorySettings(
+        @Body body: UpdateMemorySettingsRequestDto,
+    ): Response<MemorySettingsDto>
+
+    @GET("/api/memories")
+    suspend fun listMemories(
+        @Query("limit") limit: Int = 100,
+    ): Response<MemoryListResponseDto>
+
+    @POST("/api/memories")
+    suspend fun createMemory(
+        @Body body: CreateMemoryRequestDto,
+    ): Response<MemorySingleResponseDto>
+
+    @POST("/api/ai/memory-candidates")
+    suspend fun createMemoryCandidate(
+        @Body body: CreateMemoryCandidateRequestDto,
+    ): Response<MemoryCandidateOutcomeDto>
+
+    @POST("/api/memories/{id}/confirm")
+    suspend fun confirmMemoryCandidate(
+        @Path("id") id: String,
+        @Body body: ConfirmMemoryCandidateRequestDto,
+    ): Response<MemorySingleResponseDto>
+
+    @POST("/api/memories/{id}/reject")
+    suspend fun rejectMemoryCandidate(
+        @Path("id") id: String,
+        @Body body: RevisionBodyRequestDto,
+    ): Response<OkResponse>
+
+    @POST("/api/memories/{id}/enable")
+    suspend fun enableMemory(
+        @Path("id") id: String,
+        @Body body: RevisionBodyRequestDto,
+    ): Response<MemorySingleResponseDto>
+
+    @POST("/api/memories/{id}/disable")
+    suspend fun disableMemory(
+        @Path("id") id: String,
+        @Body body: RevisionBodyRequestDto,
+    ): Response<MemorySingleResponseDto>
+
+    @HTTP(method = "DELETE", path = "/api/memories/{id}", hasBody = true)
+    suspend fun deleteMemory(
+        @Path("id") id: String,
+        @Body body: RevisionBodyRequestDto,
+    ): Response<OkResponse>
+
+    // ---------- 一次性设备配对（仅主人会话 Cookie，严禁带 Agent Bearer） ----------
+    @POST("/api/settings/sync/pairings/redeem")
+    suspend fun redeemPairingCode(
+        @Body body: PairingRedeemRequest,
+    ): Response<PairingRedeemResponse>
+
+    // ---------- 多端增量同步（独立设备令牌 Bearer + X-Shinian-Workspace-Id 鉴权，不携带会话 Cookie） ----------
     @GET("/api/agent/v1/sync/status")
     suspend fun getSyncStatus(
         @Header("Authorization") bearerAuth: String,
+        @Header("X-Shinian-Workspace-Id") workspaceId: String? = null,
     ): Response<SyncStatusResponse>
 
     @GET("/api/agent/v1/sync/pull")
@@ -146,11 +249,13 @@ interface ShinianApiService {
         @Header("Authorization") bearerAuth: String,
         @Query("cursor") cursor: Long,
         @Query("limit") limit: Int = 200,
+        @Header("X-Shinian-Workspace-Id") workspaceId: String? = null,
     ): Response<SyncPullResponse>
 
     @POST("/api/agent/v1/sync/push")
     suspend fun pushSyncChanges(
         @Header("Authorization") bearerAuth: String,
         @Body body: SyncPushRequest,
+        @Header("X-Shinian-Workspace-Id") workspaceId: String? = null,
     ): Response<SyncPushResponse>
 }

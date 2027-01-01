@@ -13,6 +13,7 @@ import type {
   ExperienceListItem,
   ExperiencePublic,
   ExternalResource,
+  GrowthDiarySourceInput,
   KnowledgeRelation,
   PersonalMemory,
   PracticeAttempt,
@@ -25,6 +26,7 @@ import type {
 import type {
   CognitiveEvolutionItem,
   DailyDiaryRecord,
+  GrowthDiarySourceRef,
   GrowthDimension,
   GrowthEntityKind,
   GrowthSourceStatus,
@@ -42,8 +44,8 @@ export const DIMENSION_LABEL: Record<GrowthDimension, string> = {
 
 export const ENTITY_KIND_LABEL: Record<GrowthEntityKind, string> = {
   capture: '念头',
-  attempt: '实践与结果',
-  experience: '经验沉淀',
+  attempt: '行动与结果',
+  experience: '经验',
   resource: '学习资料',
   memory: '个人记忆',
   plan: '规划决策',
@@ -58,7 +60,7 @@ export const MEMORY_KIND_LABEL: Record<string, string> = {
   goal: '目标',
   decision: '决策',
   progress: '进展',
-  experience: '经验',
+  experience: '经验偏好',
   conclusion: '结论',
   knowledge: '知识理解',
   contextual_fact: '阶段事实',
@@ -648,9 +650,9 @@ export function buildCognitiveEvolutions(
         ? earlierAdoption.adoptedUnderstanding
         : detail.needsRevision
           ? detail.understanding
-          : `早期版本（v1 → 当前 v${detail.revision}），已历经 ${detail.revision - 1} 次修订，当前系统仅保留最新正文与后续实践快照。`,
+          : `早期版本（v1 → 当前 v${detail.revision}），已历经 ${detail.revision - 1} 次修订，当前系统仅保留最新正文与后续行动快照。`,
       previousLabel: hasSnapshotDiff
-        ? `实践采纳时版本（v${earlierAdoption.adoptedVersion}）`
+        ? `行动采纳时版本（v${earlierAdoption.adoptedVersion}）`
         : detail.needsRevision
           ? `当前待核对理解（v${detail.revision}）`
           : '早期理解版本',
@@ -800,4 +802,67 @@ export function formatDateHeading(dateKey: string, todayKey: string): {
     weekday,
     relative,
   };
+}
+
+/** 将成长日记服务端错误码翻译为面向用户的可读文案（纯函数，不耦合网络层实现）。 */
+export function describeDiaryErrorCode(
+  code: string | undefined,
+  message: string | undefined,
+  fallback: string
+): string {
+  switch (code) {
+    case 'revision_conflict':
+      return '这篇日记在其他标签页或操作中已被更新，请刷新后核对最新版本再保存。';
+    case 'diary_empty':
+      return message || '正文与个人反思不能同时为空。';
+    case 'diary_no_day_sources':
+      return message || '这一天在本地库中还没有可依据的念头、行动、资料或计划记录，AI 不会凭空编造经历。';
+    case 'ai_not_configured':
+      return '尚未配置 AI 模型。你仍可纯手动书写日记，或在「设置 → AI 模型」中按需配置。';
+    case 'ai_disabled':
+      return '当前 AI 模型配置已停用，未发起生成请求。';
+    case 'desktop_offline_remote_blocked':
+      return '当前处于严格离线模式，已阻止连接远程模型；你仍可纯手动书写日记。';
+    case 'network_level_not_granted':
+      return '当前联网级别未授权连接外部模型，未发起任何外部请求。';
+    case 'outbound_memory_denied':
+    case 'outbound_grant_violation':
+    case 'outbound_grant_missing':
+      return '出站安全门禁已拦截本次请求（0 字节外发），请检查个人记忆授权设置后重试。';
+    case 'cancelled':
+      return '已中止本次 AI 草稿生成。';
+    default:
+      return message || fallback;
+  }
+}
+
+/** 从当日真实事件投影与既有来源合并构造提交后端的来源清单（剔除已删除项）。 */
+export function buildSourceInputsFromDayEvents(
+  events: readonly GrowthTimelineEvent[],
+  existingSources: readonly GrowthDiarySourceRef[]
+): GrowthDiarySourceInput[] {
+  const byRef = new Map<string, GrowthDiarySourceInput>();
+  for (const s of existingSources) {
+    if (s.sourceStatus === 'deleted') continue;
+    byRef.set(s.sourceRef, {
+      sourceRef: s.sourceRef,
+      sourceRevision: s.sourceRevision,
+      epistemicKind: s.epistemicKind,
+      excerptSnapshot: s.excerptSnapshot,
+      ...(s.title ? { title: s.title } : {}),
+      href: s.href ?? null,
+    });
+  }
+  for (const evt of events) {
+    if (evt.entityKind === 'diary_reflection') continue;
+    byRef.set(evt.sourceRef, {
+      sourceRef: evt.sourceRef,
+      sourceRevision: evt.sourceRevision,
+      epistemicKind: evt.epistemicKind,
+      excerptSnapshot: evt.factContent.slice(0, 180),
+      title: evt.title,
+      href: evt.href,
+    });
+  }
+  return [...byRef.values()];
 }

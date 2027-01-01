@@ -11,13 +11,26 @@
  *     - 打包内容覆盖 `vault.json` + `control.sqlite` + `tenant.sqlite` + `attachments/**` 全量附件；
  *     - **绝不打包明文主密钥**，清单仅记录 `masterKeyFingerprint` 与逐文件 SHA-256 及 `bundleDigest`；
  *  3. 停机恢复遵循「先全量逐文件验哈希 → 核对 Vault 身份/版本 → 生成 `pre-restore-*` 安全回滚点
- *     → 临时目录暂存二次校验 → 替换目标文件 → 任何失败自动回滚」六步闭环，绝不留下半截损坏库。
+ *     → 临时目录暂存二次校验 → 替换目标文件 → 失败时只回滚已替换部分」，回滚失败时保留安全副本供修复。
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import { assertNoLinkChain, vaultPathsFor } from './vaultManager.js';
+import { assertRestoreSettled, beginRestoreStage } from './recovery/restoreGuard.js';
+import { checkRestoreSet, copyRestoreSet } from './recovery/restoreFiles.js';
+import { BackupSources, copyRegularFileWithSha256, writeVerifiedManifest } from './verifiedFileCopy.js';
+import {
+  MANIFEST_FILE_NAME, OFFLINE_BACKUP_MANIFEST_FORMAT, computeBundleDigest, inspectManifest,
+  isPlainObject, matchesIdentity, sanitizeBundleRelPath,
+  type BackupBundleKind, type BackupFileRecord, type VerifyOfflineBackupOutcome,
+} from './backupInventory.js';
+
+export {
+  MANIFEST_FILE_NAME, OFFLINE_BACKUP_MANIFEST_FORMAT, computeBundleDigest,
+  type BackupBundleKind, type BackupFileRecord, type VerifyOfflineBackupOutcome,
+};
 import {
   CONTROL_DB_FILE_NAME,
   TENANT_DB_FILE_NAME,
@@ -32,25 +45,11 @@ import {
  * 公共类型与常量
  * ========================================================================== */
 
-export const OFFLINE_BACKUP_MANIFEST_FORMAT = 2 as const;
 export const OFFLINE_BACKUP_DIR_PREFIX = 'offline-backup-';
 export const PRE_RESTORE_DIR_PREFIX = 'pre-restore-';
 export const PRE_MIGRATION_DIR_PREFIX = 'pre-migration-';
-export const MANIFEST_FILE_NAME = 'manifest.json';
-
-const COPY_CHUNK_BYTES = 1024 * 1024;
 const PRIVATE_DIR_MODE = 0o700;
-const PRIVATE_FILE_MODE = 0o600;
 const MAX_DIR_NAME_ATTEMPTS = 20;
-
-export type BackupBundleKind = 'offline-backup' | 'pre-restore' | 'pre-migration';
-
-export interface BackupFileRecord {
-  /** 相对于备份包目录的 POSIX 路径（例如 `control.sqlite`、`attachments/a/b.pdf`）。 */
-  readonly path: string;
-  readonly bytes: number;
-  readonly sha256: string;
-}
 
 export interface OfflineBackupStopReceiptSummary {
   readonly confirmed: boolean;
@@ -131,34 +130,10 @@ export type CreateOfflineBackupOutcome =
     readonly message: string;
   };
 
-export type VerifyOfflineBackupOutcome =
-  | {
-    readonly ok: true;
-    readonly bundlePath: string;
-    readonly kind: BackupBundleKind;
-    readonly vaultId: string;
-    readonly formatVersion: number;
-    readonly schemaVersion: number;
-    readonly masterKeyFingerprint: string | null;
-    readonly manifestSha256: string;
-    readonly files: readonly BackupFileRecord[];
-    readonly totalBytes: number;
-    readonly attachmentCount: number;
-    readonly createdAt: string;
-  }
-  | {
-    readonly ok: false;
-    readonly code:
-      | 'restore_bundle_missing'
-      | 'restore_bundle_unsafe'
-      | 'restore_manifest_invalid'
-      | 'restore_bundle_corrupt';
-    readonly message: string;
-    readonly failedFiles: readonly string[];
-  };
-
 export interface RestoreOfflineBackupInput {
   readonly bundlePath: string;
+  /** 桌面列表确认时看到的清单，老调用者仍可只传目录。 */
+  readonly expectedManifestSha256?: string;
   readonly vault: VaultInfo;
   readonly paths?: VaultPaths;
   readonly backupsDir: string;
@@ -186,12 +161,16 @@ export type RestoreOfflineBackupOutcome =
       | 'restore_bundle_unsafe'
       | 'restore_manifest_invalid'
       | 'restore_bundle_corrupt'
+      | 'restore_bundle_changed'
       | 'restore_vault_mismatch'
       | 'restore_version_unsupported'
       | 'restore_safety_backup_failed'
+      | 'restore_staging_failed'
       | 'restore_failed_rolled_back'
       | 'restore_failed';
     readonly message: string;
+    /** 仅在只读验包或身份版本检查拒绝时设置，供主进程判断原库可否重启。 */
+    readonly rejectedBeforeWrite?: true;
     readonly safetyBackupPath?: string | null;
     readonly failedFiles?: readonly string[];
   };
@@ -201,6 +180,10 @@ export type RestoreOfflineBackupOutcome =
  * ========================================================================== */
 
 export function createOfflineBackup(input: CreateOfflineBackupInput): CreateOfflineBackupOutcome {
+  return buildOfflineBackup(input, new BackupSources());
+}
+
+function buildOfflineBackup(input: CreateOfflineBackupInput, current: BackupSources): CreateOfflineBackupOutcome {
   if (input.writersConfirmedStopped !== true) {
     return {
       ok: false,
@@ -215,6 +198,9 @@ export function createOfflineBackup(input: CreateOfflineBackupInput): CreateOffl
     assertNoLinkChain('工作空间目录', paths.vaultRoot);
     assertNoLinkChain('数据目录', paths.shinianDir);
     assertNoLinkChain('备份目录', input.backupsDir);
+    assertRestoreSettled(paths.shinianDir);
+    for (const src of [paths.vaultJson, paths.controlDb, paths.tenantDb, paths.attachmentsDir,
+      paths.controlDb + '-wal', paths.tenantDb + '-wal']) current.watch(src);
   } catch (err) {
     return {
       ok: false,
@@ -280,24 +266,19 @@ export function createOfflineBackup(input: CreateOfflineBackupInput): CreateOffl
       totalBytes += copied.bytes;
     }
 
-    // 递归复制 attachments/**（若目录存在）
-    if (fs.existsSync(paths.attachmentsDir)) {
-      const stat = fs.lstatSync(paths.attachmentsDir);
-      if (stat.isSymbolicLink()) {
-        throw new Error('附件目录是符号链接或目录联接，拒绝跨链备份。');
-      }
-      if (stat.isDirectory()) {
-        const attachmentFiles = collectRegularFilesSorted(paths.attachmentsDir, '');
-        for (const relUnderAttach of attachmentFiles) {
-          const src = path.join(paths.attachmentsDir, ...relUnderAttach.split('/'));
-          const relInBundle = `attachments/${relUnderAttach}`;
-          const dest = path.join(bundleDir, ...relInBundle.split('/'));
-          ensureDirSafe(path.dirname(dest));
-          const copied = copyRegularFileWithSha256(src, dest);
-          records.push({ path: relInBundle, bytes: copied.bytes, sha256: copied.sha256 });
-          totalBytes += copied.bytes;
-          attachmentCount += 1;
-        }
+    if (!matchesIdentity(bundleDir, input.vault)) throw new Error('工作空间身份信息已变更，请重新打开后再备份。');
+    const attachments = fs.lstatSync(paths.attachmentsDir, { throwIfNoEntry: false });
+    if (attachments) {
+      if (attachments.isSymbolicLink() || !attachments.isDirectory()) throw new Error('附件路径不是普通目录，无法完整备份。');
+      for (const rel of collectRegularFilesSorted(paths.attachmentsDir, '', current)) {
+        const src = path.join(paths.attachmentsDir, ...rel.split('/'));
+        const name = `attachments/${rel}`;
+        const dest = path.join(bundleDir, ...name.split('/'));
+        ensureDirSafe(path.dirname(dest));
+        const copied = copyRegularFileWithSha256(src, dest);
+        records.push({ path: name, ...copied });
+        totalBytes += copied.bytes;
+        attachmentCount += 1;
       }
     }
 
@@ -327,9 +308,8 @@ export function createOfflineBackup(input: CreateOfflineBackupInput): CreateOffl
     };
 
     const manifestPath = path.join(bundleDir, MANIFEST_FILE_NAME);
-    const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
-    writeFileAtomicUtf8(manifestPath, manifestText);
-    const manifestSha256 = sha256File(manifestPath);
+    current.assertUnchanged();
+    const manifestSha256 = writeVerifiedManifest(manifestPath, manifest);
 
     return {
       ok: true,
@@ -361,7 +341,10 @@ export function createOfflineBackup(input: CreateOfflineBackupInput): CreateOffl
  * 2. 列出当前 Vault 的备份包（只读、不改任何文件）
  * ========================================================================== */
 
-export function listOfflineBackups(backupsDir: string): readonly OfflineBackupSummaryItem[] {
+export function listOfflineBackups(
+  backupsDir: string,
+  active?: Pick<VaultInfo, 'vaultId' | 'masterKeyFingerprint'>,
+): readonly OfflineBackupSummaryItem[] {
   if (typeof backupsDir !== 'string' || backupsDir.trim().length === 0) return [];
   if (!fs.existsSync(backupsDir)) return [];
   let dirEntries: fs.Dirent[];
@@ -378,18 +361,32 @@ export function listOfflineBackups(backupsDir: string): readonly OfflineBackupSu
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const bundlePath = path.join(backupsDir, entry.name);
     const manifestPath = path.join(bundlePath, MANIFEST_FILE_NAME);
-    if (!isRegularFileNoLink(manifestPath)) continue;
-
+    const known = [OFFLINE_BACKUP_DIR_PREFIX, PRE_RESTORE_DIR_PREFIX, PRE_MIGRATION_DIR_PREFIX]
+      .some(prefix => entry.name.startsWith(prefix));
     try {
+      if (!isRegularFileNoLink(manifestPath)) {
+        if (!known) continue;
+        throw new Error('备份清单缺失');
+      }
       const raw = fs.readFileSync(manifestPath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
-      if (!isPlainObject(parsed)) continue;
-      const manifestSha256 = sha256File(manifestPath);
+      if (!isPlainObject(parsed)) throw new Error('清单格式错误');
+      const manifestSha256 = createHash('sha256').update(raw).digest('hex');
 
       if (parsed.manifestFormat === OFFLINE_BACKUP_MANIFEST_FORMAT) {
         const files = Array.isArray(parsed.files) ? parsed.files : [];
         const kind: BackupBundleKind =
           parsed.kind === 'pre-restore' ? 'pre-restore' : 'offline-backup';
+        const summary = inspectManifest(bundlePath, parsed, manifestSha256, 'metadata');
+        let problem: string | null = null;
+        if (!summary.ok) {
+          problem = '清单、文件大小或工作空间身份不一致，请保留原件并检查其他备份。';
+        } else if (active && (summary.vaultId.toLowerCase() !== active.vaultId.toLowerCase() ||
+            summary.masterKeyFingerprint !== active.masterKeyFingerprint)) {
+          problem = '此备份与当前工作空间的身份或密钥指纹不符。';
+        } else if (summary.formatVersion > VAULT_FORMAT_VERSION || summary.schemaVersion > VAULT_SCHEMA_VERSION) {
+          problem = '此备份来自更新版本的拾念。';
+        }
         items.push({
           bundleName: entry.name,
           bundlePath,
@@ -410,8 +407,8 @@ export function listOfflineBackups(backupsDir: string): readonly OfflineBackupSu
               ? parsed.totalBytes
               : 0,
           manifestSha256,
-          restorable: true,
-          note: kind === 'pre-restore' ? '上次恢复前自动留存的安全回滚点' : null,
+          restorable: problem === null,
+          note: problem ?? (kind === 'pre-restore' ? '上次恢复前自动留存的安全回滚点' : null),
         });
         continue;
       }
@@ -442,6 +439,8 @@ export function listOfflineBackups(backupsDir: string): readonly OfflineBackupSu
           restorable: false,
           note: '数据库升级前自动快照（仅含库与 vault.json，不含附件，用于升级失败人工排障）',
         });
+      } else if (known) {
+        throw new Error('无法识别备份清单');
       }
     } catch {
       // 损坏的清单不拖垮列表，如实标出不可恢复
@@ -463,7 +462,7 @@ export function listOfflineBackups(backupsDir: string): readonly OfflineBackupSu
         totalBytes: 0,
         manifestSha256: null,
         restorable: false,
-        note: '清单文件损坏或无法解析',
+        note: '清单文件缺失、损坏或格式无法识别，请保留原件。',
       });
     }
   }
@@ -505,8 +504,9 @@ export function verifyOfflineBackup(bundlePath: string): VerifyOfflineBackupOutc
   let parsed: unknown;
   let manifestSha256: string;
   try {
-    parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    manifestSha256 = sha256File(manifestPath);
+    const raw = fs.readFileSync(manifestPath);
+    parsed = JSON.parse(raw.toString('utf8'));
+    manifestSha256 = createHash('sha256').update(raw).digest('hex');
   } catch (err) {
     return {
       ok: false,
@@ -516,119 +516,7 @@ export function verifyOfflineBackup(bundlePath: string): VerifyOfflineBackupOutc
     };
   }
 
-  if (!isPlainObject(parsed) || parsed.manifestFormat !== OFFLINE_BACKUP_MANIFEST_FORMAT) {
-    return {
-      ok: false,
-      code: 'restore_manifest_invalid',
-      message: '该目录不是受支持的完整停机备份格式（需要 manifestFormat=2）。',
-      failedFiles: [MANIFEST_FILE_NAME],
-    };
-  }
-
-  if (
-    typeof parsed.vaultId !== 'string'
-    || typeof parsed.formatVersion !== 'number'
-    || typeof parsed.schemaVersion !== 'number'
-    || typeof parsed.bundleDigest !== 'string'
-    || !Array.isArray(parsed.files)
-  ) {
-    return {
-      ok: false,
-      code: 'restore_manifest_invalid',
-      message: '备份清单关键元数据缺失（vaultId / 版本 / files / bundleDigest）。',
-      failedFiles: [MANIFEST_FILE_NAME],
-    };
-  }
-
-  const records: BackupFileRecord[] = [];
-  const failedFiles: string[] = [];
-  const seen = new Set<string>();
-  let totalBytes = 0;
-  let attachmentCount = 0;
-
-  for (const item of parsed.files) {
-    if (
-      !isPlainObject(item)
-      || typeof item.path !== 'string'
-      || typeof item.bytes !== 'number'
-      || typeof item.sha256 !== 'string'
-      || !/^[0-9a-f]{64}$/.test(item.sha256)
-    ) {
-      return {
-        ok: false,
-        code: 'restore_manifest_invalid',
-        message: '备份清单中的文件条目形状非法。',
-        failedFiles: [MANIFEST_FILE_NAME],
-      };
-    }
-
-    const safeRel = sanitizeBundleRelPath(item.path);
-    if (safeRel === null || seen.has(safeRel)) {
-      return {
-        ok: false,
-        code: 'restore_bundle_unsafe',
-        message: `备份清单包含非法或重复的相对路径（${item.path}）。`,
-        failedFiles: [item.path],
-      };
-    }
-    seen.add(safeRel);
-    records.push({ path: safeRel, bytes: item.bytes, sha256: item.sha256 });
-    if (safeRel.startsWith('attachments/')) attachmentCount += 1;
-
-    const absFile = path.join(bundlePath, ...safeRel.split('/'));
-    if (!isRegularFileNoLink(absFile)) {
-      failedFiles.push(`${safeRel}（缺失或为符号链接）`);
-      continue;
-    }
-    try {
-      const stat = fs.lstatSync(absFile);
-      const actualHash = sha256File(absFile);
-      if (stat.size !== item.bytes || actualHash !== item.sha256) {
-        failedFiles.push(`${safeRel}（哈希或字节数不一致）`);
-      } else {
-        totalBytes += stat.size;
-      }
-    } catch {
-      failedFiles.push(`${safeRel}（读取失败）`);
-    }
-  }
-
-  // 必须至少包含三个核心文件
-  for (const required of [VAULT_JSON_FILE_NAME, CONTROL_DB_FILE_NAME, TENANT_DB_FILE_NAME]) {
-    if (!seen.has(required)) {
-      failedFiles.push(`${required}（清单缺少核心文件）`);
-    }
-  }
-
-  const computedDigest = computeBundleDigest(records);
-  if (computedDigest !== parsed.bundleDigest) {
-    failedFiles.push('manifest.json（bundleDigest 聚合摘要不一致）');
-  }
-
-  if (failedFiles.length > 0) {
-    return {
-      ok: false,
-      code: 'restore_bundle_corrupt',
-      message: `备份包完整性校验未通过，已中止恢复（未修改任何当前数据）：${failedFiles.slice(0, 5).join('；')}`,
-      failedFiles,
-    };
-  }
-
-  return {
-    ok: true,
-    bundlePath,
-    kind: parsed.kind === 'pre-restore' ? 'pre-restore' : 'offline-backup',
-    vaultId: parsed.vaultId,
-    formatVersion: parsed.formatVersion,
-    schemaVersion: parsed.schemaVersion,
-    masterKeyFingerprint:
-      typeof parsed.masterKeyFingerprint === 'string' ? parsed.masterKeyFingerprint : null,
-    manifestSha256,
-    files: records,
-    totalBytes,
-    attachmentCount,
-    createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : '',
-  };
+  return inspectManifest(bundlePath, parsed, manifestSha256, 'content');
 }
 
 /* ==========================================================================
@@ -644,39 +532,13 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
-  const verification = verifyOfflineBackup(input.bundlePath);
-  if (!verification.ok) {
-    return {
-      ok: false,
-      code: verification.code,
-      message: verification.message,
-      failedFiles: verification.failedFiles,
-    };
-  }
-
-  // 核对 Vault 身份，防止把其他工作空间的备份误覆盖到当前工作空间
-  if (verification.vaultId.toLowerCase() !== input.vault.vaultId.toLowerCase()) {
-    return {
-      ok: false,
-      code: 'restore_vault_mismatch',
-      message: '该备份包属于另一个工作空间（vaultId 不匹配），已拒绝覆盖当前工作空间数据。',
-    };
-  }
-
-  if (verification.formatVersion > VAULT_FORMAT_VERSION || verification.schemaVersion > VAULT_SCHEMA_VERSION) {
-    return {
-      ok: false,
-      code: 'restore_version_unsupported',
-      message: `该备份包来自更新版本的拾念（format=${verification.formatVersion}, schema=${verification.schemaVersion}），当前版本无法恢复。`,
-    };
-  }
-
   let paths: VaultPaths;
   try {
     paths = input.paths ?? vaultPathsFor(input.vault.vaultPath);
     assertNoLinkChain('工作空间目录', paths.vaultRoot);
     assertNoLinkChain('数据目录', paths.shinianDir);
     assertNoLinkChain('备份目录', input.backupsDir);
+    assertRestoreSettled(paths.shinianDir);
   } catch (err) {
     return {
       ok: false,
@@ -685,8 +547,49 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
+  const verification = verifyOfflineBackup(input.bundlePath);
+  if (!verification.ok) {
+    return {
+      ok: false,
+      rejectedBeforeWrite: true,
+      code: verification.code,
+      message: verification.message,
+      failedFiles: verification.failedFiles,
+    };
+  }
+
+  if (input.expectedManifestSha256 !== undefined && verification.manifestSha256 !== input.expectedManifestSha256) {
+    return {
+      ok: false,
+      rejectedBeforeWrite: true,
+      code: 'restore_bundle_changed',
+      message: '选定的备份清单已更换，请刷新列表并重新确认。当前数据未修改。',
+    };
+  }
+
+  // 核对 Vault 身份，防止把其他工作空间的备份误覆盖到当前工作空间
+  if (verification.vaultId.toLowerCase() !== input.vault.vaultId.toLowerCase() ||
+      verification.masterKeyFingerprint !== input.vault.masterKeyFingerprint) {
+    return {
+      ok: false,
+      rejectedBeforeWrite: true,
+      code: 'restore_vault_mismatch',
+      message: '备份与当前工作空间的身份或密钥指纹不一致，已拒绝覆盖当前数据。',
+    };
+  }
+
+  if (verification.formatVersion > VAULT_FORMAT_VERSION || verification.schemaVersion > VAULT_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      rejectedBeforeWrite: true,
+      code: 'restore_version_unsupported',
+      message: `该备份包来自更新版本的拾念（format=${verification.formatVersion}, schema=${verification.schemaVersion}），当前版本无法恢复。`,
+    };
+  }
+
   // 第一道保护：在修改当前 Vault 任何字节前，强制留存一份 pre-restore 安全回滚点
-  const safety = createOfflineBackup({
+  const current = new BackupSources();
+  const safety = buildOfflineBackup({
     vault: input.vault,
     paths,
     backupsDir: input.backupsDir,
@@ -694,7 +597,7 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     writersConfirmedStopped: true,
     kind: 'pre-restore',
     stopReceipt: input.stopReceipt ?? null,
-  });
+  }, current);
   if (!safety.ok) {
     return {
       ok: false,
@@ -703,68 +606,51 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
     };
   }
 
-  const stagingId = `${process.pid}-${randomBytes(6).toString('hex')}`;
-  const stagingCoreDir = path.join(paths.shinianDir, `.restore-staging-${stagingId}`);
-  const attachParentDir = path.dirname(paths.attachmentsDir);
-  const stagingAttachDir = path.join(attachParentDir, `.attachments-restoring-${stagingId}`);
-  const oldAttachBackupDir = path.join(attachParentDir, `.attachments-previous-${stagingId}`);
-
+  let stage: ReturnType<typeof beginRestoreStage>;
   try {
-    ensureDirSafe(stagingCoreDir);
+    stage = beginRestoreStage(paths.shinianDir, safety);
+  } catch (err) {
+    return {
+      ok: false, code: 'restore_staging_failed', safetyBackupPath: safety.bundlePath,
+      message: `无法记录本次恢复进度，原件未替换：${describeErr(err)}`,
+    };
+  }
 
-    // 暂存核心文件并复核 SHA-256
-    for (const rel of [VAULT_JSON_FILE_NAME, CONTROL_DB_FILE_NAME, TENANT_DB_FILE_NAME]) {
-      const record = verification.files.find((f) => f.path === rel);
-      if (!record) throw new Error(`清单缺少 ${rel}`);
-      const src = path.join(input.bundlePath, rel);
-      const staged = path.join(stagingCoreDir, rel);
-      const copied = copyRegularFileWithSha256(src, staged);
-      if (copied.sha256 !== record.sha256) {
-        throw new Error(`暂存校验失败：${rel} 哈希不一致`);
-      }
-    }
-
-    // 暂存附件树（即便备份包没有附件，也要重建干净的空附件目录）
-    ensureDirSafe(stagingAttachDir);
-    const attachmentRecords = verification.files.filter((f) => f.path.startsWith('attachments/'));
-    for (const record of attachmentRecords) {
-      const subRel = record.path.slice('attachments/'.length);
-      const src = path.join(input.bundlePath, ...record.path.split('/'));
-      const staged = path.join(stagingAttachDir, ...subRel.split('/'));
-      ensureDirSafe(path.dirname(staged));
-      const copied = copyRegularFileWithSha256(src, staged);
-      if (copied.sha256 !== record.sha256) {
-        throw new Error(`暂存附件校验失败：${record.path} 哈希不一致`);
-      }
-    }
+  const replaced: Array<{ rel: string; target: string }> = [];
+  let attachmentsState: 'untouched' | 'moved' | 'absent' | 'installed' = 'untouched';
+  let startedExchange = false;
+  try {
+    copyRestoreSet(verification, stage.dir, stage.incoming);
+    stage.check();
 
     // 清理旧 WAL / SHM 残留，避免旧 WAL 重放到新恢复的库上
-    removeWalAndShm(paths.controlDb);
-    removeWalAndShm(paths.tenantDb);
+    current.assertUnchanged();
+    removeWalAndShm(paths.controlDb, paths.tenantDb);
+    startedExchange = true;
 
-    // 原子替换三个核心文件
-    replaceFileViaRename(path.join(stagingCoreDir, VAULT_JSON_FILE_NAME), paths.vaultJson);
-    replaceFileViaRename(path.join(stagingCoreDir, CONTROL_DB_FILE_NAME), paths.controlDb);
-    replaceFileViaRename(path.join(stagingCoreDir, TENANT_DB_FILE_NAME), paths.tenantDb);
+    // 只在同目录树中原子替换。目标被占用时不能先删原件再重试。
+    for (const [rel, target] of [
+      [VAULT_JSON_FILE_NAME, paths.vaultJson],
+      [CONTROL_DB_FILE_NAME, paths.controlDb],
+      [TENANT_DB_FILE_NAME, paths.tenantDb],
+    ] as const) {
+      fs.renameSync(path.join(stage.dir, rel), target);
+      replaced.push({ rel, target });
+    }
 
-    // 替换附件目录：旧目录先改名保存 → 新目录改名就位 → 最后删旧目录
-    const hadOldAttach = fs.existsSync(paths.attachmentsDir);
-    if (hadOldAttach) {
-      fs.renameSync(paths.attachmentsDir, oldAttachBackupDir);
+    // 核对最终落点并撤下中断标志后才允许清理原附件。
+    const oldAttachments = fs.lstatSync(paths.attachmentsDir, { throwIfNoEntry: false });
+    if (oldAttachments) {
+      if (!oldAttachments.isDirectory() || oldAttachments.isSymbolicLink()) throw new Error('原附件目录已变化。');
+      fs.renameSync(paths.attachmentsDir, stage.previous);
+      attachmentsState = 'moved';
+    } else {
+      attachmentsState = 'absent';
     }
-    fs.renameSync(stagingAttachDir, paths.attachmentsDir);
-    if (hadOldAttach) {
-      try {
-        fs.rmSync(oldAttachBackupDir, { recursive: true, force: true });
-      } catch {
-        // 清理旧临时目录失败不影响恢复正确性
-      }
-    }
-    try {
-      fs.rmSync(stagingCoreDir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+    fs.renameSync(stage.incoming, paths.attachmentsDir);
+    attachmentsState = 'installed';
+    checkRestoreSet(verification, paths.shinianDir);
+    stage.finish();
 
     return {
       ok: true,
@@ -772,28 +658,54 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
       safetyBackupPath: safety.bundlePath,
       safetyBackupSha256: safety.manifestSha256,
       restoredFiles: verification.files.length,
-      restoredAttachments: attachmentRecords.length,
+      restoredAttachments: verification.attachmentCount,
       manifestSha256: verification.manifestSha256,
       masterKeyFingerprint: verification.masterKeyFingerprint,
     };
   } catch (err) {
-    // 尽力从刚刚创建的 safetyBackupPath 自动回滚，绝不留下半截库
+    // 暂存失败时原库仍在原位，绝不能再对它做一次替换。
+    if (attachmentsState === 'installed') {
+      // 附件已换入，但最终复核或撤下标志失败。此时不能继续覆盖任何一份数据。
+      return {
+        ok: false, code: 'restore_failed', safetyBackupPath: safety.bundlePath,
+        message: `恢复后的文件未能确认完成。已暂停写入，请保留原目录和恢复前安全副本：${describeErr(err)}`,
+      };
+    }
     let rollbackOk = false;
     try {
-      rollbackFromSafetyBackup(safety.bundlePath, paths, oldAttachBackupDir);
-      rollbackOk = true;
+      if (!startedExchange) {
+        stage.finish();
+        return {
+          ok: false, code: 'restore_staging_failed', safetyBackupPath: safety.bundlePath,
+          message: `停机恢复未能完成暂存，未替换原数据库和附件：${describeErr(err)}`,
+        };
+      }
+      // 附件归位与数据库回滚分别尝试。目标被占用时保留两套文件和未完成标志。
+      let attachmentsRestored = attachmentsState === 'untouched';
+      if (!attachmentsRestored) {
+        try {
+          if (!fs.lstatSync(paths.attachmentsDir, { throwIfNoEntry: false })) {
+            if (attachmentsState === 'moved') fs.renameSync(stage.previous, paths.attachmentsDir);
+            attachmentsRestored = true;
+          }
+        } catch { /* 保留原目录，仍尝试回滚核心文件 */ }
+      }
+      stage.check();
+      const before = rollbackFromSafetyBackup(safety, replaced, stage.dir);
+      if (attachmentsRestored) {
+        checkRestoreSet(before, paths.shinianDir);
+        stage.finish();
+        rollbackOk = true;
+      }
     } catch {
-      rollbackOk = false;
-    } finally {
-      try { fs.rmSync(stagingCoreDir, { recursive: true, force: true }); } catch { /* ignore */ }
-      try { fs.rmSync(stagingAttachDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      // 部分回滚绝不清理暂存现场，重启也必须先处理这次中断。
     }
     return {
       ok: false,
       code: rollbackOk ? 'restore_failed_rolled_back' : 'restore_failed',
       message: rollbackOk
         ? `停机恢复写入过程中发生错误，已自动回滚到恢复前状态（原数据完好）：${describeErr(err)}`
-        : `停机恢复失败且自动回滚未完全成功，请使用安全回滚点手动恢复（${safety.bundlePath}）：${describeErr(err)}`,
+        : `停机恢复失败且自动回滚未完成。请保留原目录和临时附件目录，使用安全回滚点核对恢复（${safety.bundlePath}）：${describeErr(err)}`,
       safetyBackupPath: safety.bundlePath,
     };
   }
@@ -803,63 +715,54 @@ export function restoreOfflineBackup(input: RestoreOfflineBackupInput): RestoreO
  * 内部工具（严格同步流式 I/O、零链接逃逸）
  * ========================================================================== */
 
-function rollbackFromSafetyBackup(safetyBundlePath: string, paths: VaultPaths, oldAttachBackupDir: string): void {
-  removeWalAndShm(paths.controlDb);
-  removeWalAndShm(paths.tenantDb);
-  for (const [rel, target] of [
-    [VAULT_JSON_FILE_NAME, paths.vaultJson],
-    [CONTROL_DB_FILE_NAME, paths.controlDb],
-    [TENANT_DB_FILE_NAME, paths.tenantDb],
-  ] as const) {
-    const src = path.join(safetyBundlePath, rel);
-    if (isRegularFileNoLink(src)) {
-      const tmp = `${target}.rollback-${process.pid}-${randomBytes(4).toString('hex')}`;
-      copyRegularFileWithSha256(src, tmp);
-      replaceFileViaRename(tmp, target);
-    }
+function rollbackFromSafetyBackup(
+  safety: Extract<CreateOfflineBackupOutcome, { ok: true }>,
+  replaced: ReadonlyArray<{ rel: string; target: string }>,
+  stagingDir: string,
+): Extract<VerifyOfflineBackupOutcome, { ok: true }> {
+  const verified = verifyOfflineBackup(safety.bundlePath);
+  if (!verified.ok || verified.manifestSha256 !== safety.manifestSha256) {
+    throw new Error('恢复前安全回滚点校验失败。');
   }
-  if (!fs.existsSync(paths.attachmentsDir) && fs.existsSync(oldAttachBackupDir)) {
-    fs.renameSync(oldAttachBackupDir, paths.attachmentsDir);
-  }
+  // 原件尚未被替换的文件不做任何改动。所有回滚文件先暂存、读回，最后才替换。
+  const ready = replaced.map(({ rel, target }) => {
+    const record = verified.files.find(item => item.path === rel);
+    if (!record) throw new Error('恢复前安全回滚点缺少必要文件。');
+    const temp = path.join(stagingDir, 'rollback-' + rel);
+    const copy = copyRegularFileWithSha256(path.join(safety.bundlePath, rel), temp);
+    if (copy.bytes !== record.bytes || copy.sha256 !== record.sha256) throw new Error('回滚文件校验失败。');
+    return { temp, target };
+  });
+  for (const { temp, target } of ready) fs.renameSync(temp, target);
+  return verified;
 }
 
-function replaceFileViaRename(srcTempPath: string, targetPath: string): void {
-  try {
-    fs.renameSync(srcTempPath, targetPath);
-  } catch {
-    // Windows 目标已存在且偶发占用时先退一步再 rename
-    if (fs.existsSync(targetPath)) {
-      fs.unlinkSync(targetPath);
-    }
-    fs.renameSync(srcTempPath, targetPath);
-  }
-}
-
-function removeWalAndShm(dbPath: string): void {
-  for (const suffix of ['-wal', '-shm']) {
-    const candidate = `${dbPath}${suffix}`;
-    try {
-      if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
-    } catch {
-      // ignore if already removed
+/** 两个数据库的日志都能安全处理后再清理。遇到非空 WAL 或异常路径时保留全部文件。 */
+function removeWalAndShm(...databases: string[]): void {
+  const candidates: string[] = [];
+  for (const dbPath of databases) {
+    for (const suffix of ['-wal', '-shm']) {
+      const candidate = dbPath + suffix;
+      const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isFile() || stat.isSymbolicLink() || (suffix === '-wal' && stat.size > 0)) {
+        throw new Error('数据库日志状态已变化，请先确认程序已完全退出。');
+      }
+      candidates.push(candidate);
     }
   }
+  for (const file of candidates) fs.unlinkSync(file);
 }
 
 function findNonEmptyWalArtifacts(dbPath: string): string[] {
-  const dirty: string[] = [];
-  const wal = `${dbPath}-wal`;
+  const wal = dbPath + '-wal';
   try {
-    if (fs.existsSync(wal)) {
-      const stat = fs.lstatSync(wal);
-      if (stat.isSymbolicLink() || stat.size > 0) {
-        dirty.push(path.basename(wal));
-      }
-    }
+    const stat = fs.lstatSync(wal, { throwIfNoEntry: false });
+    if (!stat || (stat.isFile() && !stat.isSymbolicLink() && stat.size === 0)) return [];
   } catch {
-    dirty.push(path.basename(wal));
+    // 无法确认状态也必须阻断。
   }
-  return dirty;
+  return [path.basename(wal)];
 }
 
 function isRegularFileNoLink(filePath: string): boolean {
@@ -903,7 +806,7 @@ function formatStamp(d: Date): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-function collectRegularFilesSorted(rootDir: string, relPrefix: string): string[] {
+function collectRegularFilesSorted(rootDir: string, relPrefix: string, sources: BackupSources): string[] {
   const current = relPrefix.length === 0 ? rootDir : path.join(rootDir, ...relPrefix.split('/'));
   const entries = fs.readdirSync(current, { withFileTypes: true });
   const results: string[] = [];
@@ -912,111 +815,17 @@ function collectRegularFilesSorted(rootDir: string, relPrefix: string): string[]
       throw new Error(`附件目录包含符号链接，已拒绝备份（${relPrefix ? `${relPrefix}/` : ''}${entry.name}）`);
     }
     const rel = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
+    sources.watch(path.join(current, entry.name));
     if (entry.isDirectory()) {
-      results.push(...collectRegularFilesSorted(rootDir, rel));
+      results.push(...collectRegularFilesSorted(rootDir, rel, sources));
     } else if (entry.isFile()) {
+      if (sanitizeBundleRelPath(rel) !== rel) throw new Error('附件名不符合完整备份的路径规则。');
       results.push(rel);
+    } else {
+      throw new Error('附件目录包含非普通文件，无法完整备份。');
     }
   }
   return results.sort((a, b) => a.localeCompare(b));
-}
-
-function copyRegularFileWithSha256(srcPath: string, destPath: string): { readonly bytes: number; readonly sha256: string } {
-  const srcStat = fs.lstatSync(srcPath);
-  if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
-    throw new Error(`源文件不是常规文件（${srcPath}）`);
-  }
-  const buf = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
-  const hash = createHash('sha256');
-  let readFd: number | null = null;
-  let writeFd: number | null = null;
-  let totalBytes = 0;
-
-  try {
-    readFd = fs.openSync(srcPath, 'r');
-    writeFd = fs.openSync(destPath, 'wx', PRIVATE_FILE_MODE);
-    for (;;) {
-      const read = fs.readSync(readFd, buf, 0, buf.length, null);
-      if (read <= 0) break;
-      const slice = read === buf.length ? buf : buf.subarray(0, read);
-      hash.update(slice);
-      fs.writeSync(writeFd, slice, 0, read);
-      totalBytes += read;
-    }
-    fs.fsyncSync(writeFd);
-    return { bytes: totalBytes, sha256: hash.digest('hex') };
-  } finally {
-    if (readFd !== null) {
-      try { fs.closeSync(readFd); } catch { /* ignore */ }
-    }
-    if (writeFd !== null) {
-      try { fs.closeSync(writeFd); } catch { /* ignore */ }
-    }
-  }
-}
-
-function writeFileAtomicUtf8(filePath: string, content: string): void {
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(tmp, 'wx', PRIVATE_FILE_MODE);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.fsyncSync(fd);
-  } catch (err) {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-      fd = null;
-    }
-    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw err;
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-  replaceFileViaRename(tmp, filePath);
-}
-
-function sha256File(filePath: string): string {
-  const buf = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
-  const hash = createHash('sha256');
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    for (;;) {
-      const read = fs.readSync(fd, buf, 0, buf.length, null);
-      if (read <= 0) break;
-      hash.update(read === buf.length ? buf : buf.subarray(0, read));
-    }
-    return hash.digest('hex');
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
-
-export function computeBundleDigest(files: readonly BackupFileRecord[]): string {
-  const lines = [...files]
-    .map((entry) => `${entry.path}\u0000${entry.sha256}`)
-    .sort((a, b) => a.localeCompare(b))
-    .join('\n');
-  return createHash('sha256').update(lines, 'utf8').digest('hex');
-}
-
-function sanitizeBundleRelPath(raw: string): string | null {
-  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
-  if (/[\x00-\x1f\x7f]/.test(raw)) return null;
-  const normalized = raw.replaceAll('\\', '/');
-  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
-  const parts = normalized.split('/').filter((part) => part.length > 0);
-  if (parts.length === 0) return null;
-  if (parts.some((part) => part === '.' || part === '..')) return null;
-  return parts.join('/');
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isErrCode(err: unknown, code: string): boolean {

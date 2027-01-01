@@ -2,6 +2,8 @@ package com.shinian.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -30,6 +32,7 @@ enum class LaunchShortcutAction {
 
 class MainActivity : FragmentActivity() {
     private var incomingSharedText by mutableStateOf<String?>(null)
+    private var incomingSharedImageUri by mutableStateOf<Uri?>(null)
     private var pendingShortcut by mutableStateOf<LaunchShortcutAction?>(null)
 
     private var isLocked by mutableStateOf(false)
@@ -70,12 +73,15 @@ class MainActivity : FragmentActivity() {
             ShinianAppTheme(
                 themeMode = settings.themeMode,
                 accentPreset = settings.persona.accentPreset,
+                liquidGlassStyle = settings.persona.liquidGlassStyle,
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     ShinianRootScaffold(
                         container = container,
                         incomingSharedText = if (isLocked) null else incomingSharedText,
                         onSharedTextConsumed = { incomingSharedText = null },
+                        incomingSharedImageUri = if (isLocked) null else incomingSharedImageUri,
+                        onSharedImageConsumed = { incomingSharedImageUri = null },
                         pendingShortcut = if (isLocked) null else pendingShortcut,
                         onShortcutConsumed = { pendingShortcut = null },
                     )
@@ -150,6 +156,18 @@ class MainActivity : FragmentActivity() {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!shared.isNullOrBlank()) {
                 incomingSharedText = shared.trim()
+                return
+            }
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (uri != null) {
+                incomingSharedImageUri = uri
                 return
             }
         }

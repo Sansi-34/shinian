@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.shinian.app.AppContainer
 import com.shinian.app.core.preferences.AiEngineMode
+import com.shinian.app.core.preferences.LiquidGlassStyle
 import com.shinian.app.core.preferences.MbtiType
 import com.shinian.app.core.preferences.PersonaProfile
 import com.shinian.app.core.preferences.UserSettings
@@ -14,6 +15,9 @@ import com.shinian.app.core.preferences.VoiceEngineMode
 import com.shinian.app.core.security.BiometricCapability
 import com.shinian.app.core.security.BiometricLockHelper
 import com.shinian.app.data.local.SyncConflictEntity
+import com.shinian.app.data.local.SyncOutboxEntity
+import com.shinian.app.data.local.WorkspaceArchiveEntity
+import com.shinian.app.data.sync.OfflineMergeScope
 import com.shinian.app.widget.ShinianQuickCaptureWidgetProvider
 import com.shinian.app.widget.ShinianTodayWidgetProvider
 import com.shinian.app.widget.ShinianWidgetManager
@@ -40,11 +44,18 @@ data class PersonalGrowthStats(
     val pendingSyncCount: Int = 0,
 )
 
+enum class FirstSyncAction {
+    ENABLE_AUTO_SYNC,
+    RUN_SYNC_NOW,
+}
+
 data class MineUiState(
     val isBusy: Boolean = false,
     val feedbackMessage: String? = null,
     val isErrorFeedback: Boolean = false,
     val serverDiagnostic: ServerDiagnostic? = null,
+    val pendingFirstSyncAction: FirstSyncAction? = null,
+    val offlineMergeScope: OfflineMergeScope? = null,
     // 大模型 API 配置状态
     val discoveredModels: List<String> = emptyList(),
     val isTestingAi: Boolean = false,
@@ -101,11 +112,30 @@ class MineViewModel(
         .observeUnresolvedConflicts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val outboxItems: StateFlow<List<SyncOutboxEntity>> = container.database.syncDao()
+        .observeAllOutbox()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val failedOutboxCount: StateFlow<Int> = container.database.syncDao()
+        .observeFailedOutboxCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val workspaceArchives: StateFlow<List<WorkspaceArchiveEntity>> = container.database.syncDao()
+        .observeWorkspaceArchives()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _uiState = MutableStateFlow(MineUiState())
     val uiState: StateFlow<MineUiState> = _uiState.asStateFlow()
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { container.authRepository.setThemeMode(mode) }
+    }
+
+    fun setLiquidGlassStyle(style: LiquidGlassStyle) {
+        viewModelScope.launch {
+            container.preferences.setLiquidGlassStyle(style)
+            postFeedback("液态玻璃质感已切换为：${style.label}")
+        }
     }
 
     fun setScheduleReminder(enabled: Boolean) {
@@ -207,9 +237,6 @@ class MineViewModel(
             if (diag.resolvedUrl.isNotBlank()) {
                 onUrlNormalized(diag.resolvedUrl)
             }
-            if (diag.ok && settings.value.isLoggedIn) {
-                container.todayRepository.refreshFromRemote()
-            }
             _uiState.update {
                 it.copy(
                     isBusy = false,
@@ -263,15 +290,34 @@ class MineViewModel(
         }
     }
 
+    fun redeemPairingCode(
+        rawCode: String,
+        deviceName: String,
+        onRedeemed: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, feedbackMessage = null) }
+            val result = container.authRepository.redeemPairingCode(rawCode, deviceName)
+            _uiState.update { it.copy(isBusy = false) }
+            result.onSuccess { binding ->
+                onRedeemed()
+                postFeedback(
+                    "配对绑定成功：工作空间 ${binding.workspaceId}（设备：${binding.tokenName}）。" +
+                        "同步开关保持关闭，请确认首次合并范围后再开启。"
+                )
+            }.onFailure { e ->
+                postFeedback(e.message ?: "一次性配对码兑换失败", isError = true)
+            }
+        }
+    }
+
     fun saveSyncToken(rawToken: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             val result = container.authRepository.saveSyncToken(rawToken)
             _uiState.update { it.copy(isBusy = false) }
-            result.onSuccess {
-                postFeedback(
-                    if (rawToken.isBlank()) "已清除同步设备令牌并关闭同步" else "同步设备令牌已通过 Android Keystore 加密保存"
-                )
+            result.onSuccess { msg ->
+                postFeedback(msg)
             }.onFailure { e ->
                 postFeedback(e.message ?: "保存令牌失败", isError = true)
             }
@@ -290,7 +336,17 @@ class MineViewModel(
 
     fun setSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            val result = container.authRepository.setSyncEnabled(enabled)
+            if (enabled && !settings.value.syncFirstConfirmDone) {
+                val scope = container.authRepository.inspectOfflineMergeScope()
+                _uiState.update {
+                    it.copy(
+                        pendingFirstSyncAction = FirstSyncAction.ENABLE_AUTO_SYNC,
+                        offlineMergeScope = scope,
+                    )
+                }
+                return@launch
+            }
+            val result = container.authRepository.setSyncEnabled(enabled, confirmedFirstSync = settings.value.syncFirstConfirmDone)
             result.onSuccess {
                 postFeedback(if (enabled) "已开启多端增量同步（支持后台周期同步）" else "已暂停多端增量同步，不会自动上传本地数据")
             }.onFailure { e ->
@@ -301,10 +357,69 @@ class MineViewModel(
 
     fun syncNow() {
         viewModelScope.launch {
+            if (!settings.value.syncFirstConfirmDone) {
+                val scope = container.authRepository.inspectOfflineMergeScope()
+                _uiState.update {
+                    it.copy(
+                        pendingFirstSyncAction = FirstSyncAction.RUN_SYNC_NOW,
+                        offlineMergeScope = scope,
+                    )
+                }
+                return@launch
+            }
             _uiState.update { it.copy(isBusy = true) }
-            val outcome = container.authRepository.runSyncNow()
+            val outcome = container.authRepository.runSyncNow(confirmedFirstSync = true)
             _uiState.update { it.copy(isBusy = false) }
             postFeedback(outcome.message, isError = !outcome.ok)
+        }
+    }
+
+    fun confirmFirstSyncDialog() {
+        val action = _uiState.value.pendingFirstSyncAction ?: return
+        _uiState.update { it.copy(pendingFirstSyncAction = null, offlineMergeScope = null) }
+        viewModelScope.launch {
+            when (action) {
+                FirstSyncAction.ENABLE_AUTO_SYNC -> {
+                    val res = container.authRepository.setSyncEnabled(enabled = true, confirmedFirstSync = true)
+                    res.onSuccess {
+                        postFeedback("已确认首次同步范围并开启双向增量同步")
+                    }.onFailure { e ->
+                        postFeedback(e.message ?: "开启同步失败", isError = true)
+                    }
+                }
+                FirstSyncAction.RUN_SYNC_NOW -> {
+                    _uiState.update { it.copy(isBusy = true) }
+                    val outcome = container.authRepository.runSyncNow(confirmedFirstSync = true)
+                    _uiState.update { it.copy(isBusy = false) }
+                    postFeedback(outcome.message, isError = !outcome.ok)
+                }
+            }
+        }
+    }
+
+    fun dismissFirstSyncDialog() {
+        _uiState.update { it.copy(pendingFirstSyncAction = null, offlineMergeScope = null) }
+    }
+
+    fun retryFailedOutbox() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val outcome = container.authRepository.retryFailedOutboxAndSync()
+            _uiState.update { it.copy(isBusy = false) }
+            postFeedback(outcome.message, isError = !outcome.ok)
+        }
+    }
+
+    fun restoreWorkspaceArchive(archiveId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val res = container.authRepository.restoreWorkspaceArchive(archiveId)
+            _uiState.update { it.copy(isBusy = false) }
+            res.onSuccess { count ->
+                postFeedback("已安全取回旧工作空间草稿共 $count 条，已加入本机待同步队列")
+            }.onFailure { e ->
+                postFeedback(e.message ?: "取回草稿失败", isError = true)
+            }
         }
     }
 

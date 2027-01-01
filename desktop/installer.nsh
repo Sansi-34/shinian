@@ -1,50 +1,110 @@
-; 拾念 SHINIAN · NSIS 一体式安装与数据保护脚本
-;
-; 目的（方案 B：一体式安装文件夹）：
-;  1. 安装完成后自动在用户选定的安装目录 `$INSTDIR` 内建立 `data`（用户数据）
-;     与 `app-data`（配置、密钥信封与日志）两个独立文件夹，做到开箱即用；
-;  2. 覆盖升级或卸载程序时，只清理程序本体文件，**保留 `$INSTDIR\data` 与 `$INSTDIR\app-data`**，
-;     避免 electron-builder 默认的 `RMDir /r $INSTDIR` 把用户数据一并清空。
+; Common setup/uninstall macros. The app GUID, version and file hashes are compiled
+; from electron-builder's package, never read from a user-editable removal list.
+!define SHINIAN_KEY "Software\${APP_GUID}"
+!define SHINIAN_UNINSTALL "Uninstall Shinian.exe"
+!tempfile GUARD
+!system 'node "${PROJECT_DIR}\desktop\installer\buildGuard.mjs" "${APP_64}" "${GUARD}" "${APP_GUID}" "${VERSION}"' = 0
 
-!macro customInstall
-  CreateDirectory "$INSTDIR\data"
-  CreateDirectory "$INSTDIR\app-data"
+!macro trimTrailingSlashes var
+  Push $R9
+  ${Do}
+    StrLen $R9 ${var}
+    ${If} $R9 <= 0
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R9 ${var} 1 -1
+    ${If} $R9 != "\"
+      ${ExitDo}
+    ${EndIf}
+    StrCpy ${var} ${var} -1
+  ${Loop}
+  Pop $R9
 !macroend
 
-!macro customRemoveFiles
-  ; 退出安装目录句柄占用，确保目录项可被正常删除
-  SetOutPath $TEMP
+!macro setupEnvironment
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP|MB_OK "拾念需要 64 位 Windows。" /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  SetShellVarContext current
+  SetRegView 64
+  InitPluginsDir
+!macroend
 
-  ; 逐项清理 `$INSTDIR` 下的程序文件与子目录，严格跳过 `data` 与 `app-data`
-  Push $R0
-  Push $R1
-  FindFirst $R0 $R1 "$INSTDIR\*.*"
-  shinian_remove_loop:
-    StrCmp $R1 "" shinian_remove_done
-    StrCmp $R1 "." shinian_remove_next
-    StrCmp $R1 ".." shinian_remove_next
-    StrCmp $R1 "data" shinian_remove_next
-    StrCmp $R1 "app-data" shinian_remove_next
+!macro failSetup text
+  MessageBox MB_ICONSTOP|MB_OK "${text}" /SD IDOK
+  SetErrorLevel 1
+  Quit
+!macroend
 
-    IfFileExists "$INSTDIR\$R1\*.*" shinian_remove_dir shinian_remove_file
+!macro runGuard operation source
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=ShinianSetup.exe" "${GUARD}"
+  StrCpy $R0 "$INSTDIR"
+  StrCpy $R1 "${source}"
+  !insertmacro trimTrailingSlashes $R0
+  !insertmacro trimTrailingSlashes $R1
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\ShinianSetup.exe" ${operation} "$R0" "$R1"' $0
+  ${If} ${Errors}
+    !insertmacro failSetup "无法运行安装助手，请检查本机 .NET Framework 和临时目录权限。"
+  ${EndIf}
+  ${If} $0 != 0
+    StrCpy $3 ""
+    ClearErrors
+    FileOpen $1 "$PLUGINSDIR\reason.txt" r
+    ${IfNot} ${Errors}
+      readReason_${operation}:
+        ClearErrors
+        FileReadUTF16LE $1 $2
+        IfErrors doneReading_${operation}
+        StrCpy $3 "$3$2"
+        Goto readReason_${operation}
+      doneReading_${operation}:
+      FileClose $1
+    ${EndIf}
+    ${If} $3 == ""
+      !insertmacro failSetup "拾念未完成操作（退出码：$0）。请检查本机 .NET Framework 4.x 运行环境与目录权限。"
+    ${Else}
+      !insertmacro failSetup "拾念未完成操作。$\r$\n$3"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
-    shinian_remove_dir:
-      RMDir /r "$INSTDIR\$R1"
-      Goto shinian_remove_next
+!macro addShinianLink folder
+  ; Keep deleted links deleted on upgrades. Never replace a pre-existing link,
+  ; including an offline portable target. CopyFileW fails if a link appeared.
+  ${If} $R4 != "true"
+    StrCpy $R0 "$INSTDIR"
+    !insertmacro trimTrailingSlashes $R0
+    StrCpy $0 1
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\ShinianSetup.exe" can-create-link "$R0" "${folder}\${SHORTCUT_NAME}.lnk"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == 0
+      ClearErrors
+      CreateShortCut "$PLUGINSDIR\Shinian.lnk" "$R0\shinian.exe"
+      ${IfNot} ${Errors}
+        WinShell::SetLnkAUMI "$PLUGINSDIR\Shinian.lnk" "${APP_ID}"
+        System::Call 'kernel32::CopyFileW(t "$PLUGINSDIR\Shinian.lnk", t "${folder}\${SHORTCUT_NAME}.lnk", i 1) i .r0'
+        Delete "$PLUGINSDIR\Shinian.lnk"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
 
-    shinian_remove_file:
-      Delete /REBOOTOK "$INSTDIR\$R1"
-      Goto shinian_remove_next
-
-    shinian_remove_next:
-      FindNext $R0 $R1
-      Goto shinian_remove_loop
-
-  shinian_remove_done:
-    FindClose $R0
-  Pop $R1
-  Pop $R0
-
-  ; 仅在安装目录已完全为空时才移除外壳目录（保留含 data/app-data 的文件夹）
-  RMDir "$INSTDIR"
+!macro removeShinianLink folder
+  ${If} ${FileExists} "${folder}\${SHORTCUT_NAME}.lnk"
+    StrCpy $R0 "$INSTDIR"
+    !insertmacro trimTrailingSlashes $R0
+    StrCpy $0 1
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\ShinianSetup.exe" owns-link "$R0" "${folder}\${SHORTCUT_NAME}.lnk"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == 0
+      WinShell::UninstShortcut "${folder}\${SHORTCUT_NAME}.lnk"
+      Delete "${folder}\${SHORTCUT_NAME}.lnk"
+    ${EndIf}
+  ${EndIf}
 !macroend

@@ -13,65 +13,39 @@ import { Link, useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { timeInTimezone, todayDateKey, useDisplayTimezone } from '../scheduleTime';
 import type {
-  Capture,
-  ExperienceListItem,
-  ExperiencePublic,
-  ExternalResource,
-  GrowthDiaryRecordApi,
-  GrowthDiarySourceInput,
-  ImportLocalDiariesItemInput,
-  KnowledgeRelation,
-  PersonalMemory,
-  PracticeAttempt,
-  ReviewListItem,
-  ReviewPublic,
-  ScheduleBlock,
-  Topic,
-  WorkspaceAiReference,
-  WorkspacePlan,
+  AiSettings, Capture, ExperienceListItem, ExperiencePublic, ExternalResource,
+  GrowthDiaryRecordApi, GrowthDiarySourceInput, ImportLocalDiariesItemInput, KnowledgeRelation,
+  PersonalMemory, PracticeAttempt, ReviewListItem, ReviewPublic,
+  ScheduleBlock, Topic, WorkspaceAiReference, WorkspacePlan,
 } from '../types';
 import { useDesktop } from './desktop/DesktopContext';
 import { dayLabel } from './format';
 import V2Shell from './V2Shell';
 import Pill from './ui/Pill';
 import Spinner from './ui/Spinner';
+import DailyBriefingModal from './home/DailyBriefingModal';
 import CognitiveEvolutionView from './diary/CognitiveEvolutionView';
 import DailyDiaryView from './diary/DailyDiaryView';
 import GrowthTimelineView from './diary/GrowthTimelineView';
 import SourceVersionPanel from './diary/SourceVersionPanel';
 import StageReviewView from './diary/StageReviewView';
 import type {
-  CognitiveEvolutionItem,
-  DailyDiaryRecord,
-  DailyDiaryRevisionSnapshot,
-  DiaryViewTab,
-  GrowthDiarySourceRef,
-  GrowthTimelineEvent,
-  InspectorFocusContext,
+  CognitiveEvolutionItem, DailyDiaryRecord, DailyDiaryRevisionSnapshot, DiaryViewTab,
+  GrowthDiarySourceRef, GrowthTimelineEvent, InspectorFocusContext,
 } from './diary/contracts';
 import {
-  clearLegacyLocalDiaries,
-  isLegacyDiariesMigrated,
-  loadDiaryMap,
-  markLegacyDiariesMigrated,
+  clearLegacyLocalDiaries, isLegacyDiariesMigrated, loadDiaryMap, markLegacyDiariesMigrated,
 } from './diary/diaryLocalStore';
 import {
-  buildCognitiveEvolutions,
-  buildGrowthTimelineEvents,
-  buildLiveSourceIndex,
-  DIMENSION_LABEL,
-  ENTITY_KIND_LABEL,
-  formatDateHeading,
-  OUTCOME_TEXT,
-  shiftDateKey,
-  type RealWorkspaceSnapshot,
+  buildCognitiveEvolutions, buildGrowthTimelineEvents, buildLiveSourceIndex, DIMENSION_LABEL,
+  ENTITY_KIND_LABEL, formatDateHeading, OUTCOME_TEXT, shiftDateKey, type RealWorkspaceSnapshot,
 } from './diary/diaryProjection';
 import styles from './GrowthDiaryV2Page.module.css';
 
 const NAV_TABS: Array<{ key: DiaryViewTab; label: string }> = [
-  { key: 'overview', label: '成长首页' },
+  { key: 'overview', label: '总览' },
   { key: 'daily', label: '每日日记' },
-  { key: 'timeline', label: '成长时间线' },
+  { key: 'timeline', label: '时间线' },
   { key: 'evolution', label: '认知演变' },
   { key: 'review', label: '阶段回顾' },
 ];
@@ -193,16 +167,21 @@ export default function GrowthDiaryV2Page() {
 
   // 来自 SQLite 权威库的每日成长日记状态（按 dateKey 索引）
   const [diaries, setDiaries] = useState<Record<string, DailyDiaryRecord>>({});
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const aiReady = !desktop.workspace.offlineOnly && Boolean(aiSettings?.configured && aiSettings?.config?.enabled);
   const [migrationBanner, setMigrationBanner] = useState<string | null>(null);
 
   // 右侧「来源与历史版本」联动状态
   const [previewRevision, setPreviewRevision] = useState<DailyDiaryRevisionSnapshot | null>(null);
+  const [eveningBriefOpen, setEveningBriefOpen] = useState(false);
   const [inspectedEvent, setInspectedEvent] = useState<GrowthTimelineEvent | null>(null);
   const [inspectedEvolution, setInspectedEvolution] = useState<CognitiveEvolutionItem | null>(null);
   const [inspectedReview, setInspectedReview] = useState<ReviewPublic | null>(null);
+  const [showAllRecent, setShowAllRecent] = useState(false);
 
   useEffect(() => {
     setDiaries({});
+    setAiSettings(null);
     setMigrationBanner(null);
   }, [vaultId]);
 
@@ -231,6 +210,7 @@ export default function GrowthDiaryV2Page() {
           contraRes,
           schedRes,
           diaryRes,
+          aiRes,
         ] = await Promise.all([
           api.listCaptures(false).catch(() => null),
           api.listPractices({ limit: 100 }).catch(() => null),
@@ -249,6 +229,7 @@ export default function GrowthDiaryV2Page() {
           api
             .listDiaries({ scopeType: 'daily', limit: 100 })
             .catch(() => null),
+          api.getAiSettings().catch(() => null),
         ]);
 
         if (!capRes && !pracRes && !expRes && !reviewRes && !diaryRes) {
@@ -276,6 +257,7 @@ export default function GrowthDiaryV2Page() {
         if (diaryRes) {
           setDiaries(recordArrayToMap(diaryRes.items));
         }
+        setAiSettings(aiRes);
         setDataReady(true);
         setLoading(false);
 
@@ -311,7 +293,7 @@ export default function GrowthDiaryV2Page() {
           }
         }
 
-        // 二级增量拉取（不阻塞首屏）：主题成员映射 + 存在修订/实践采纳的经验详情
+        // 二级增量拉取（不阻塞首屏）：主题成员映射 + 存在修订/行动采纳的经验详情
         const candidateTopics = loadedTopics.slice(0, 16);
         const candidateExps = loadedExperiences
           .filter((e) => e.revision > 1 || e.needsRevision || e.attemptCount > 0)
@@ -458,6 +440,14 @@ export default function GrowthDiaryV2Page() {
   const flaggedReviews = useMemo(
     () => savedReviews.filter((r) => r.contentInvalidated || r.changedSourceCount > 0),
     [savedReviews]
+  );
+
+  const activeTopics = useMemo(
+    () =>
+      topics
+        .filter((t) => t.archivedAt === null)
+        .map((t) => ({ id: t.id, name: t.name })),
+    [topics]
   );
 
   // 路由参数切换
@@ -696,6 +686,11 @@ export default function GrowthDiaryV2Page() {
           );
         })}
       </div>
+
+      <div className={styles.leftSep} />
+      <Link to="/activity" className={styles.viewBtn}>
+        <span className={styles.viewName}>动态曲线 →</span>
+      </Link>
     </div>
   );
 
@@ -712,7 +707,7 @@ export default function GrowthDiaryV2Page() {
     />
   );
 
-  // ==================== 模块 1：成长首页渲染 ====================
+  // ==================== 模块 1：总览渲染 ====================
   const todayHeading = useMemo(
     () => formatDateHeading(todayKey, todayKey),
     [todayKey]
@@ -721,13 +716,14 @@ export default function GrowthDiaryV2Page() {
     const cutoff = shiftDateKey(todayKey, -13);
     return allEvents.filter((e) => e.dateKey >= cutoff).slice(0, 14);
   }, [allEvents, todayKey]);
+  const visibleRecent = showAllRecent ? recentEvents : recentEvents.slice(0, 5);
 
   const renderOverview = () => (
     <div className={styles.paperStage}>
       <header className={styles.dateHeader}>
         <div className={styles.dateTitleBlock}>
           <div className={styles.dateEyebrow}>
-            <span>成长首页</span>
+            <span>总览</span>
             <span className={styles.eyebrowTag}>今天</span>
           </div>
           <h1 className={styles.serifHeading}>
@@ -750,35 +746,22 @@ export default function GrowthDiaryV2Page() {
           <button
             type="button"
             className={styles.quietBtn}
+            onClick={() => setEveningBriefOpen(true)}
+            data-testid="diary-open-evening-summary"
+          >
+            🌙 一键汇总今日日记草稿
+          </button>
+          <button
+            type="button"
+            className={styles.quietBtn}
             onClick={() => navigateTab('timeline')}
           >
-            浏览成长时间线
+            浏览时间线
           </button>
         </div>
       </header>
 
-      {/* 极简横向最近有记录日期条 */}
-      <nav className={styles.recentDateRibbon} aria-label="最近有记录的日期">
-        {activeDateKeys.slice(0, 10).map((dk) => {
-          const count = (eventsByDate.get(dk) ?? []).length;
-          return (
-            <button
-              key={dk}
-              type="button"
-              className={styles.dateRibbonItem}
-              onClick={() => openDailyDate(dk)}
-            >
-              <span className={styles.ribbonDay}>{dk === todayKey ? '今天' : dk.slice(5)}</span>
-              <span
-                className={count > 0 || diaries[dk] ? styles.dateInkDot : styles.dateInkDotEmpty}
-                aria-hidden="true"
-              />
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* 最近真实记录（文字阅读流，减少卡片堆叠） */}
+      {/* 最近真实记录（默认展示前 5 条，保持反思/回顾/演变更快进入首屏） */}
       <section className={styles.flowSection} aria-label="最近真实记录">
         <div className={styles.sectionRuleHead}>
           <div className={styles.sectionTitleGroup}>
@@ -796,43 +779,57 @@ export default function GrowthDiaryV2Page() {
 
         {recentEvents.length === 0 ? (
           <div className={styles.realEmptyState}>
-            <p>最近两周还没有真实记录。记下念头、学习资料或完成一次实践后，它们会自然浮现在这里。</p>
+            <p>最近两周还没有真实记录。记下念头、学习资料或完成一次行动后，它们会自然浮现在这里。</p>
             <Link to="/" className={styles.emptyActionLink}>
               前往「今天」自由记录 →
             </Link>
           </div>
         ) : (
-          <ol className={styles.plainRecordList}>
-            {recentEvents.map((evt) => (
-              <li key={evt.eventId} className={styles.plainRecordRow}>
-                <div className={styles.plainRecordHead}>
-                  <time className={styles.factTime}>
-                    {dayLabel(evt.occurredAt, timezone, todayKey)}{' '}
-                    {timeInTimezone(evt.occurredAt, timezone)}
-                  </time>
-                  <span className={styles.kindTag}>{ENTITY_KIND_LABEL[evt.entityKind]}</span>
-                  <span className={styles.dimTag}>{DIMENSION_LABEL[evt.dimension]}</span>
-                  {evt.outcome && OUTCOME_TEXT[evt.outcome] && (
-                    <span className={styles.outcomeTag} data-outcome={evt.outcome}>
-                      {OUTCOME_TEXT[evt.outcome]}
-                    </span>
-                  )}
-                  {evt.href && (
-                    <Link to={evt.href} className={styles.sourceAnchor}>
-                      原记录 →
-                    </Link>
-                  )}
-                </div>
-                <p
-                  className={
-                    evt.contentInvalidated ? styles.invalidatedLine : styles.axisMainText
-                  }
+          <>
+            <ol className={styles.plainRecordList}>
+              {visibleRecent.map((evt) => (
+                <li key={evt.eventId} className={styles.plainRecordRow}>
+                  <div className={styles.plainRecordHead}>
+                    <time className={styles.factTime}>
+                      {dayLabel(evt.occurredAt, timezone, todayKey)}{' '}
+                      {timeInTimezone(evt.occurredAt, timezone)}
+                    </time>
+                    <span className={styles.kindTag}>{ENTITY_KIND_LABEL[evt.entityKind]}</span>
+                    <span className={styles.dimTag}>{DIMENSION_LABEL[evt.dimension]}</span>
+                    {evt.outcome && OUTCOME_TEXT[evt.outcome] && (
+                      <span className={styles.outcomeTag} data-outcome={evt.outcome}>
+                        {OUTCOME_TEXT[evt.outcome]}
+                      </span>
+                    )}
+                    {evt.href && (
+                      <Link to={evt.href} className={styles.sourceAnchor}>
+                        原记录 →
+                      </Link>
+                    )}
+                  </div>
+                  <p
+                    className={
+                      evt.contentInvalidated ? styles.invalidatedLine : styles.axisMainText
+                    }
+                  >
+                    {evt.factContent}
+                  </p>
+                </li>
+              ))}
+            </ol>
+            {recentEvents.length > 5 && (
+              <div className={styles.recentToggleRow}>
+                <button
+                  type="button"
+                  className={styles.mutedAction}
+                  aria-expanded={showAllRecent}
+                  onClick={() => setShowAllRecent((v) => !v)}
                 >
-                  {evt.factContent}
-                </p>
-              </li>
-            ))}
-          </ol>
+                  {showAllRecent ? '收起' : `展开全部 (${recentEvents.length})`}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
 
@@ -973,7 +970,7 @@ export default function GrowthDiaryV2Page() {
   return (
     <V2Shell
       left={leftPanel}
-      leftTitle="成长日记"
+      leftTitle="成长"
       leftCount={allEvents.length}
       mobileLeftLabel="日期与视图"
       right={rightPanel}
@@ -985,7 +982,7 @@ export default function GrowthDiaryV2Page() {
       }
       statusRight={
         <span>
-          {NAV_TABS.find((t) => t.key === activeTab)?.label ?? '成长首页'}
+          {NAV_TABS.find((t) => t.key === activeTab)?.label ?? '总览'}
         </span>
       }
     >
@@ -1039,6 +1036,9 @@ export default function GrowthDiaryV2Page() {
               onReloadWorkspace={() => loadWorkspaceData(true)}
               onOpenSourcesPanel={ensureRightPanelOpen}
               onSyncCaptureCreated={() => void loadWorkspaceData(true)}
+              onMemoryCreated={() => void loadWorkspaceData(true)}
+              topics={activeTopics}
+              aiReady={aiReady}
             />
           )}
 
@@ -1080,10 +1080,22 @@ export default function GrowthDiaryV2Page() {
                 setInspectedReview(rv);
                 if (rv) ensureRightPanelOpen();
               }}
+              aiReady={aiReady}
             />
           )}
         </>
       )}
+
+      <DailyBriefingModal
+        open={eveningBriefOpen}
+        initialTab="evening"
+        timezone={timezone}
+        dateKey={todayKey}
+        aiReady={aiReady}
+        useMemory={true}
+        onClose={() => setEveningBriefOpen(false)}
+        onDataChanged={() => void loadWorkspaceData(true)}
+      />
     </V2Shell>
   );
 }

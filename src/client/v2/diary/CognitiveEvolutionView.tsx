@@ -10,6 +10,7 @@ import { Link } from 'react-router-dom';
 import type { Topic } from '../../types';
 import { dayLabel } from '../format';
 import { withReturnTo } from '../ui/ReturnBar';
+import MacSelect from '../ui/MacSelect';
 import type { CognitiveEvolutionItem, EvolutionSourceKind } from './contracts';
 import { OUTCOME_TEXT } from './diaryProjection';
 import styles from '../GrowthDiaryV2Page.module.css';
@@ -87,19 +88,16 @@ export default function CognitiveEvolutionView({
           </div>
 
           {topics.length > 0 && (
-            <select
-              className={styles.stripSelect}
+            <MacSelect
+              compact
               value={topicId}
-              aria-label="按主题筛选认知演变"
-              onChange={(e) => setTopicId(e.target.value)}
-            >
-              <option value="">全部主题</option>
-              {topics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel="按主题筛选认知演变"
+              onChange={(v) => setTopicId(v)}
+              options={[
+                { value: '', label: '全部主题' },
+                ...topics.map((t) => ({ value: t.id, label: t.name })),
+              ]}
+            />
           )}
         </div>
       )}

@@ -75,6 +75,8 @@ export const VAULT_ERROR_CODES = {
   vault_format_unsupported: 'vault_format_unsupported',
   /** `vault.json` 缺失字段、JSON 损坏或字段非法 —— 拒绝当作有效 Vault。 */
   vault_corrupt: 'vault_corrupt',
+  /** 恢复未完成，不能把不同时间点的数据库和附件作为同一工作空间打开。 */
+  vault_restore_interrupted: 'vault_restore_interrupted',
   /** 加载到的主密钥与 Vault 记录的 `mk1:` 指纹不一致 —— 拒绝打开（可能是换机/密钥文件错配）。 */
   vault_fingerprint_mismatch: 'vault_fingerprint_mismatch',
   /** 派生路径链包含符号链接/目录联接、realpath 与字面不一致，或路径字面本身有歧义。 */
@@ -291,6 +293,20 @@ export interface VaultLockHandle {
   readonly lockOwnerId: string;
   /** 锁文件绝对路径（只读诊断用）。 */
   readonly lockFile: string;
+  /**
+   * 订阅「**运行期**失去锁所有权」事件（ARCH-001C）。
+   *
+   * 为什么必须有它：心跳每 10s 复核一次 `lockOwnerId`，一旦发现锁已被他人接管，
+   * 旧实现只停止心跳 + 写一条诊断字符串——**上层完全无从得知**，
+   * Core 会继续在别人的锁下写入，构成双写入者。
+   *
+   * 契约：
+   *  - 只在**已经成功持有锁之后**丢失时触发（取锁阶段的失败走抛错）；
+   *  - 每个 handle 只会触发一次（幂等），多个监听者都会被通知；
+   *  - 永不因为「锁文件不存在」以外的方式误触发（不可判定时按丢失处理，fail-closed）；
+   *  - 触发**不删除任何文件**，也绝不覆盖他人锁。
+   */
+  onOwnershipLost(listener: (detail: string) => void): void;
   /**
    * 绑定/更新 Core 侧身份（fork 返回后调用；`corePid` 可获得时写入）。
    *

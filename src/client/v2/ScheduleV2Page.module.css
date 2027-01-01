@@ -3,10 +3,12 @@
  */
 
 .pageWrap {
-  padding: 18px 24px 36px;
+  min-height: 100dvh;
+  box-sizing: border-box;
+  padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 /* 顶部统一控制栏 */
@@ -14,9 +16,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -27,6 +29,79 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.topRight :global(button),
+.topRight :global(a),
+.noticeStrip :global(button),
+.noticeStrip :global(a),
+.metaActions :global(button),
+.metaActions :global(a),
+.dayRowActions :global(button),
+.dayRowActions :global(a) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 紧凑信息条：低饱和图例 + 概览统计 + 课程表导入 */
+.metaStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.legendRow {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+
+.metaCounts {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.metaActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 可折叠「今日与工具」横铺抽屉面板（不挤压下方 7 天周视图） */
+.sideDrawerPanel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+
+.drawerStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.planCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.planCard:last-child {
+  border-bottom: 0;
 }
 
 .rangeTitle {
@@ -49,6 +124,8 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -244,10 +321,12 @@
   padding-top: 6px;
 }
 
-/* 周视图（默认主视图）：7 列通透细线网格 */
+/* 周视图（默认主视图）：7 列通透细线网格，填满视口消除下半屏死黑空洞 */
 .weekGrid {
+  flex: 1 1 auto;
+  min-height: calc(100dvh - 150px);
   display: grid;
-  grid-template-columns: repeat(7, minmax(84px, 1fr));
+  grid-template-columns: repeat(7, minmax(140px, 1fr));
   border-top: 1px solid var(--line);
   border-left: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -258,7 +337,8 @@
 .dayCol {
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  min-height: 360px;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -268,17 +348,19 @@
 }
 
 .dayColHead {
-  padding: 10px 8px 8px;
+  padding: 10px 10px 8px;
   border-bottom: 1px solid var(--line);
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
 }
 
 .dayWeekLabel {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dayNumBtn {
@@ -288,9 +370,11 @@
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 500;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dayNumToday {
@@ -300,10 +384,10 @@
 
 .dayBody {
   flex: 1;
-  padding: 8px 6px;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .dayEmptyDot {
@@ -323,11 +407,11 @@
   border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--ink);
-  padding: 6px 7px;
+  padding: 8px 9px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 
@@ -359,20 +443,36 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.eventTimeRange {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.previewTag {
+  font-size: 10px;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .eventTitle {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
-  line-height: 1.38;
+  line-height: 1.42;
   color: var(--ink);
   text-decoration: none;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 a.eventTitle:hover {
@@ -385,8 +485,11 @@ a.eventTitle:hover {
   color: var(--ink-3);
   font: inherit;
   font-size: 10.5px;
-  padding: 0 2px;
+  line-height: 1.2;
+  padding: 1px 3px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -433,6 +536,7 @@ a.eventTitle:hover {
   color: var(--ink-3);
   min-width: 96px;
   padding-top: 2px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -532,9 +636,10 @@ a.eventTitle:hover {
 }
 
 .legendItem {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .legendBar {
@@ -564,16 +669,19 @@ a.eventTitle:hover {
 
 @media (max-width: 1280px) and (min-width: 901px) {
   .pageWrap {
-    padding: 16px 14px 32px;
+    padding: 12px 12px 18px;
   }
 }
 
 @media (max-width: 900px) {
   .pageWrap {
-    padding: 14px 14px 28px;
+    min-height: auto;
+    padding: 12px 12px 28px;
   }
 
   .weekGrid {
+    flex: none;
+    min-height: auto;
     grid-template-columns: 1fr;
     overflow: hidden;
     border-left: 0;
@@ -583,6 +691,10 @@ a.eventTitle:hover {
   .dayCol {
     min-height: auto;
     border-right: 0;
+  }
+
+  .sideDrawerPanel {
+    grid-template-columns: 1fr;
   }
 
   .dayRow {

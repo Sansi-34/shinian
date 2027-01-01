@@ -11,6 +11,7 @@ import com.shinian.app.core.preferences.AppPreferences
 import com.shinian.app.core.time.DateTimeUtils
 import com.shinian.app.data.local.ShinianDatabase
 import com.shinian.app.data.repository.ScheduleRepository
+import com.shinian.app.ui.components.cleanMarkdownFirstLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,7 +88,7 @@ class ShinianTodayWidgetProvider : AppWidgetProvider() {
                     prefix + DateTimeUtils.parseTodoMeta(att.step).cleanTitle
                 }
             } else if (recentThoughts.isNotEmpty()) {
-                recentThoughts.map { "• ${it.rawText.lineSequence().firstOrNull().orEmpty()}" }
+                recentThoughts.map { "• ${cleanMarkdownFirstLine(it.rawText, maxChars = 42)}" }
             } else {
                 listOf("• 轻点右上角「＋」在 3 秒内记录念头", "")
             }

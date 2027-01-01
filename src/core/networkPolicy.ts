@@ -42,19 +42,24 @@ import { getOfflineOnly, isLoopbackUrl, getRuntimeMode } from './runtimeState';
 export type NetworkLevel = 0 | 1 | 2 | 3;
 
 /**
- * 出站能力分类。调用方在发起请求时**必须**声明，用于映射到等级。
+ * 出站能力分类。调用方在发起请求时**必须**声明，用于映射到等级与授权开关。
  *
- * - `local-model`：本机模型服务（回环）
- * - `remote-model`：远程 BYOK / OpenAI Compatible 端点
- * - `research`：外部检索（GitHub / Crossref / MCP / 任意用户 URL 抓取）
+ * ARCH-001B B5：把原本混在 `research` 里的三种能力拆开——
+ *  - `local-model`：本机模型服务（回环）
+ *  - `remote-model`：远程 BYOK / OpenAI Compatible 端点
+ *  - `research`：外部检索（GitHub / Crossref / MCP / 任意用户 URL 抓取）
+ *  - `web-access`：网页正文读取与联网搜索（与外部研究分开授权）
+ *  - `remote-sync`：多端增量同步（**与联网研究完全独立**，否则关掉研究就会误伤同步）
  */
-export type NetworkCapability = 'local-model' | 'remote-model' | 'research';
+export type NetworkCapability = 'local-model' | 'remote-model' | 'research' | 'web-access' | 'remote-sync';
 
 /** 能力 → 所需等级。 */
 export const NETWORK_LEVEL_OF: Readonly<Record<NetworkCapability, NetworkLevel>> = Object.freeze({
   'local-model': 1,
   'remote-model': 2,
   research: 3,
+  'web-access': 3,
+  'remote-sync': 3,
 });
 
 /** 用户授权开关（进程内视图；持久化由调用方负责）。 */
@@ -65,17 +70,32 @@ export interface NetworkGrants {
   readonly allowRemoteModel: boolean;
   /** L3：允许联网研究。 */
   readonly allowResearch: boolean;
+  /** L3：允许网页正文读取与联网搜索（与外部研究分开授权）。 */
+  readonly allowWebAccess: boolean;
+  /** L3：允许多端增量同步（与外部研究分开授权）。 */
+  readonly allowRemoteSync: boolean;
 }
 
+/** 能力 → 对应的授权开关（**唯一映射**，判定与展示都读它，避免两处口径漂移）。 */
+export const GRANT_OF: Readonly<Record<NetworkCapability, keyof NetworkGrants>> = Object.freeze({
+  'local-model': 'allowLocalModel',
+  'remote-model': 'allowRemoteModel',
+  research: 'allowResearch',
+  'web-access': 'allowWebAccess',
+  'remote-sync': 'allowRemoteSync',
+});
+
 /**
- * 默认授权：允许 L1（用户自配本机模型）与 L2（用户主动配置的远程 BYOK 模型）；
- * L3（联网研究/第三方 MCP）默认关闭，需显式开启。
- * 未配置模型时不会发起任何外部请求；若显式开启 `offlineOnly`，则自动收紧到 L1。
+ * 默认授权：非严格离线（offlineOnly=false）时默认放行 L1（本机模型）、L2（远程 BYOK 模型）
+ * 与 L3（联网搜索/网页读取/外部研究），用户可随时在设置页一键关闭 L3 联网。
+ * 未触发对应功能时不会发起任何外部请求；若显式开启 `offlineOnly`，则自动收紧到 L1。
  */
 export const DEFAULT_NETWORK_GRANTS: NetworkGrants = Object.freeze({
   allowLocalModel: true,
   allowRemoteModel: true,
-  allowResearch: false,
+  allowResearch: true,
+  allowWebAccess: true,
+  allowRemoteSync: true,
 });
 
 let grants: NetworkGrants = DEFAULT_NETWORK_GRANTS;
@@ -86,6 +106,8 @@ export function setNetworkGrants(next: Partial<NetworkGrants>): void {
     allowLocalModel: next.allowLocalModel ?? grants.allowLocalModel,
     allowRemoteModel: next.allowRemoteModel ?? grants.allowRemoteModel,
     allowResearch: next.allowResearch ?? grants.allowResearch,
+    allowWebAccess: next.allowWebAccess ?? grants.allowWebAccess,
+    allowRemoteSync: next.allowRemoteSync ?? grants.allowRemoteSync,
   };
 }
 
@@ -100,15 +122,45 @@ export interface NetworkPolicy {
   readonly offlineOnly: boolean;
   readonly maxLevel: NetworkLevel;
   readonly grants: NetworkGrants;
+  /** 逐能力的最终结论（判定与前端展示共用同一份，保证「显示 = 实际执行」）。 */
+  readonly capabilities: Readonly<Record<NetworkCapability, CapabilityDecision>>;
   /** 人类可读的判定依据，便于审计与排障。 */
   readonly reason: string;
 }
 
+export type CapabilityDecision = {
+  readonly allowed: boolean;
+  readonly level: NetworkLevel;
+  readonly grant: keyof NetworkGrants;
+  /** 拒绝原因代码（允许时为空）。 */
+  readonly deniedBy: OutboundDeniedCode | null;
+};
+
 function levelFromGrants(g: NetworkGrants): NetworkLevel {
-  if (g.allowResearch) return 3;
+  // 标量 maxLevel 只表达「**数据/模型**访问等级」：研究或网页访问任一开启即为 L3。
+  // `allowRemoteSync` **刻意不计入**：远端同步是正交的独立授权轴
+  // （见 authorizeOutbound 里对 remote-sync 的单独判定），
+  // 否则「关掉联网研究」不会让 maxLevel 从 3 降到 2，与用户可见的收紧语义冲突。
+  if (g.allowResearch || g.allowWebAccess) return 3;
   if (g.allowRemoteModel) return 2;
   if (g.allowLocalModel) return 1;
   return 0;
+}
+
+function decideCapabilities(grants: NetworkGrants, offlineOnly: boolean): Record<NetworkCapability, CapabilityDecision> {
+  const out = {} as Record<NetworkCapability, CapabilityDecision>;
+  for (const capability of Object.keys(GRANT_OF) as NetworkCapability[]) {
+    const grant = GRANT_OF[capability];
+    const level = NETWORK_LEVEL_OF[capability];
+    let deniedBy: OutboundDeniedCode | null = null;
+    if (offlineOnly && level > 1) {
+      deniedBy = 'desktop_offline_remote_blocked';
+    } else if (!grants[grant]) {
+      deniedBy = 'network_level_not_granted';
+    }
+    out[capability] = { allowed: deniedBy === null, level, grant, deniedBy };
+  }
+  return out;
 }
 
 /**
@@ -128,16 +180,20 @@ export function resolveNetworkPolicy(): NetworkPolicy {
   const offlineOnly = getOfflineOnly();
 
   if (runtimeMode !== 'desktop') {
-    // Web/未装配：不新增任何限制（零回归）。offlineOnly 显式开启时仍收紧到 1。
-    const maxLevel: NetworkLevel = offlineOnly ? 1 : 3;
+    // Web/未装配：**必须同样尊重用户授权**（B5 修复点）。
+    // 旧实现无条件给 maxLevel=3，于是「Web 里关掉联网研究」根本不生效——
+    // 用户以为关了，实际仍会出网。默认授权全开，所以对默认用户行为零变化。
+    const granted = levelFromGrants(grants);
+    const maxLevel: NetworkLevel = (offlineOnly ? Math.min(granted, 1) : granted) as NetworkLevel;
     return {
       runtimeMode,
       offlineOnly,
       maxLevel,
       grants,
+      capabilities: decideCapabilities(grants, offlineOnly),
       reason: offlineOnly
         ? 'web 模式下显式开启 SHINIAN_OFFLINE_ONLY=1，收紧到 L1'
-        : 'web 模式：沿用改造前联网行为（L3）',
+        : `web 模式：按用户授权上限 = L${granted}`,
     };
   }
 
@@ -146,6 +202,8 @@ export function resolveNetworkPolicy(): NetworkPolicy {
     allowLocalModel: grants.allowLocalModel,
     allowRemoteModel: grants.allowRemoteModel || env.SHINIAN_DESKTOP_ALLOW_REMOTE === '1',
     allowResearch: grants.allowResearch || env.SHINIAN_ALLOW_RESEARCH === '1',
+    allowWebAccess: grants.allowWebAccess || env.SHINIAN_ALLOW_RESEARCH === '1',
+    allowRemoteSync: grants.allowRemoteSync,
   };
   const granted = levelFromGrants(effectiveGrants);
   const maxLevel: NetworkLevel = (offlineOnly ? Math.min(granted, 1) : granted) as NetworkLevel;
@@ -155,6 +213,7 @@ export function resolveNetworkPolicy(): NetworkPolicy {
     offlineOnly,
     maxLevel,
     grants: effectiveGrants,
+    capabilities: decideCapabilities(effectiveGrants, offlineOnly),
     reason: offlineOnly
       ? `desktop 离线锁定：授权等级=${granted} 但 offlineOnly 生效，上限压到 L1`
       : `desktop 已显式放行远程：上限 = 授权 L${granted}`,
@@ -232,7 +291,25 @@ export function authorizeOutbound(input: {
     };
   }
 
+  // B5：能力级授权（不是只看标量 maxLevel）。
+  // 标量上限表达不了「关掉研究但保留同步」这类组合，所以逐能力判一次。
+  const grantKey = GRANT_OF[capability];
+  if (!loopback && !policy.grants[grantKey]) {
+    return {
+      allowed: false,
+      code: 'network_level_not_granted',
+      capability,
+      detail: `该通道需要用户显式授权（${grantKey}），当前未授权。依据：${policy.reason}`,
+    };
+  }
+
   if (required > policy.maxLevel) {
+    // remote-sync 有自己的授权轴（allowRemoteSync），不受数据/模型等级标量约束：
+    // 同步既不是"模型调用"也不是"联网研究"，把它压在 L3 标量下会让
+    // 「关掉研究」连带掐断多端同步（B5-03 已锁死的反例）。
+    if (capability === 'remote-sync') {
+      return { allowed: true, level: required, capability };
+    }
     return {
       allowed: false,
       code: 'network_level_not_granted',

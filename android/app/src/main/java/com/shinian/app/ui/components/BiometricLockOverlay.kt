@@ -61,9 +61,13 @@ fun BiometricLockOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(84.dp)
-                    .clip(CircleShape)
-                    .background(colors.accentSoft),
+                    .size(88.dp)
+                    .liquidGlassSurface(
+                        cornerRadius = 44.dp,
+                        tintColor = colors.accentSoft,
+                        emphasized = false,
+                        lightShift = -0.25f,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

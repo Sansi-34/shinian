@@ -42,6 +42,21 @@ export function isAllowedHost(hostHeader: string | undefined): boolean {
   });
 }
 
+// 免密权限只属于直接连接到回环监听器的本机请求。反向代理、远程部署和
+// 显式要求登录的实例均使用密码会话，不能由请求方单凭 Host 选择登录策略。
+export function allowLocalWebAccess(
+  bindHost: string,
+  remoteAddress: string | undefined,
+  headers: import('node:http').IncomingHttpHeaders,
+): boolean {
+  if (process.env.SHINIAN_REQUIRE_LOGIN === '1' || process.env.SHINIAN_SECURE_COOKIE === '1') return false;
+  if (!localHostname(bindHost) || !remoteAddress || !localHostname(remoteAddress)) return false;
+  if (!headers.host || !localHostname(hostnameOf(headers.host) ?? '')) return false;
+  if (configuredHosts().some((entry) => !localHostname(hostnameOf(entry) ?? ''))) return false;
+  return !Object.keys(headers).some((key) =>
+    key === 'forwarded' || key === 'x-real-ip' || key.startsWith('x-forwarded-'));
+}
+
 export function isAllowedOrigin(
   origin: string | undefined,
   host: string | undefined,
@@ -221,7 +236,8 @@ export function matchesOwnerPassword(owner: OwnerAccount, username: string, pass
 
 // ---- 会话（控制库） ---------------------------------------------------------
 
-const sessionKey = (token: string) => createHash('sha256').update(token).digest('hex');
+// 旧版免密接口签发的会话不能用于登录受保护的工作区。
+const sessionKey = (token: string) => createHash('sha256').update('owner-login-v2:').update(token).digest('hex');
 
 export function createSession(accountId: string): { token: string; expiresAt: number } {
   const now = Date.now();

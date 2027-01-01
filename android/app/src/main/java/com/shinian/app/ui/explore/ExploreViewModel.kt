@@ -7,6 +7,7 @@ import com.shinian.app.AppContainer
 import com.shinian.app.core.time.DateTimeUtils
 import com.shinian.app.data.local.AttemptEntity
 import com.shinian.app.data.local.CaptureEntity
+import com.shinian.app.data.local.KnowledgeLinkEntity
 import com.shinian.app.data.local.ScheduleEntity
 import com.shinian.app.data.local.TopicEntity
 import com.shinian.app.data.local.TopicMemberEntity
@@ -44,6 +45,7 @@ data class ExploreUiState(
     val showArchivedInFlow: Boolean = false,
     val dormantIndex: Int = 0,
     val constellationOnlyOrphans: Boolean = false,
+    val showSemanticLinks: Boolean = true,
     val message: String? = null,
     val isRefreshing: Boolean = false,
 )
@@ -55,6 +57,7 @@ data class ExploreData(
     val attempts: List<AttemptEntity> = emptyList(),
     val topics: List<TopicEntity> = emptyList(),
     val topicMembers: List<TopicMemberEntity> = emptyList(),
+    val knowledgeLinks: List<KnowledgeLinkEntity> = emptyList(),
     val dormantThoughts: List<CaptureEntity> = emptyList(),
     val attemptCountByCapture: Map<String, Int> = emptyMap(),
     val topicTitlesByCapture: Map<String, List<String>> = emptyMap(),
@@ -93,9 +96,10 @@ class ExploreViewModel(
     val data: StateFlow<ExploreData> = combine(
         baseDataFlow,
         container.captureRepository.observeAllTopicMembers(),
+        container.captureRepository.observeAllKnowledgeLinks(),
         container.scheduleRepository.observeAllActive(),
         _uiState,
-    ) { bundle, members, schedules, state ->
+    ) { bundle, members, knowledgeLinks, schedules, state ->
         val q = state.searchQuery.trim()
         val thoughts = if (q.isEmpty()) bundle.thoughts else bundle.thoughts.filter { it.rawText.contains(q, true) }
         val archived = if (q.isEmpty()) bundle.archived else bundle.archived.filter { it.rawText.contains(q, true) }
@@ -131,6 +135,7 @@ class ExploreViewModel(
             attempts = attempts,
             topics = topics,
             topicMembers = members,
+            knowledgeLinks = knowledgeLinks,
             dormantThoughts = dormantThoughts,
             attemptCountByCapture = attemptCountMap,
             topicTitlesByCapture = topicTitlesByCapture,
@@ -185,6 +190,25 @@ class ExploreViewModel(
 
     fun toggleConstellationOrphans(onlyOrphans: Boolean) {
         _uiState.update { it.copy(constellationOnlyOrphans = onlyOrphans) }
+    }
+
+    fun toggleSemanticLinks(enabled: Boolean) {
+        _uiState.update { it.copy(showSemanticLinks = enabled) }
+    }
+
+    fun linkNodesManually(nodeAId: String, nodeBId: String, targetTitle: String) {
+        viewModelScope.launch {
+            container.captureRepository.createKnowledgeLink(nodeAId, nodeBId, "手动连线")
+                .onSuccess { _uiState.update { it.copy(message = "已点亮星图连线 →「$targetTitle」") } }
+                .onFailure { e -> _uiState.update { it.copy(message = e.message) } }
+        }
+    }
+
+    fun removeManualLink(linkId: String) {
+        viewModelScope.launch {
+            container.captureRepository.deleteKnowledgeLink(linkId)
+                .onSuccess { _uiState.update { it.copy(message = "已解除该条星图连线") } }
+        }
     }
 
     fun refresh() {

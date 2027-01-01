@@ -25,10 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,8 +54,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shinian.app.core.time.DateTimeUtils
 import com.shinian.app.data.repository.ScheduleConflictException
 import com.shinian.app.ui.components.ShinianCard
+import com.shinian.app.ui.components.ShinianMarkdownText
 import com.shinian.app.ui.components.ShinianPill
 import com.shinian.app.ui.components.ShinianSectionHeader
+import com.shinian.app.ui.components.cleanMarkdownFirstLine
 import com.shinian.app.ui.theme.ShinianTheme
 
 @Composable
@@ -68,6 +72,7 @@ fun CaptureDetailScreen(
 
     var draftText by remember(captureId) { mutableStateOf("") }
     var initialized by remember(captureId) { mutableStateOf(false) }
+    var isEditing by remember(captureId) { mutableStateOf(false) }
     var statusTip by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showConvertActionDialog by remember { mutableStateOf(false) }
@@ -84,7 +89,7 @@ fun CaptureDetailScreen(
         val current = capture
         if (current != null && !initialized) {
             draftText = current.rawText
-            scheduleStepDraft = current.rawText.lineSequence().firstOrNull()?.take(60).orEmpty()
+            scheduleStepDraft = cleanMarkdownFirstLine(current.rawText, maxChars = 60)
             initialized = true
         }
     }
@@ -127,6 +132,21 @@ fun CaptureDetailScreen(
             if (capture != null) {
                 val isArchived = capture!!.archivedAt != null
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (isEditing) colors.accentSoft else colors.surface)
+                            .clickable { isEditing = !isEditing },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isEditing) Icons.Outlined.Visibility else Icons.Outlined.Edit,
+                            contentDescription = if (isEditing) "切换阅读视图" else "编辑正文",
+                            tint = if (isEditing) colors.accent else colors.ink,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(38.dp)
@@ -192,46 +212,72 @@ fun CaptureDetailScreen(
                     }
                 }
 
-                // 正文编辑卡
+                // 正文阅读 / 编辑双态卡（默认纯净阅读排版，不暴露原始 Markdown 语法符号）
                 item {
-                    ShinianCard(contentPadding = PaddingValues(16.dp)) {
+                    ShinianCard(contentPadding = PaddingValues(18.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "记录于 ${DateTimeUtils.formatCnDateTime(item.createdAt)} · 修订 v${item.revision}",
+                                text = "记录于 ${DateTimeUtils.formatCnDateTime(item.createdAt)} · v${item.revision}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.inkTertiary,
                             )
-                            if (item.archivedAt != null) {
-                                ShinianPill(text = "已归档", textColor = colors.warning, backgroundColor = colors.warningSoft)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (item.archivedAt != null) {
+                                    ShinianPill(text = "已归档", textColor = colors.warning, backgroundColor = colors.warningSoft)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (isEditing) colors.accentSoft else colors.surfaceSecondary)
+                                        .clickable { isEditing = !isEditing }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = if (isEditing) "完成阅读" else "编辑原文",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isEditing) colors.accent else colors.inkSecondary,
+                                    )
+                                }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 5,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                viewModel.saveCaptureEdit(captureId, draftText) { err ->
-                                    statusTip = err ?: "已保存修改（乐观锁修订更新）"
-                                }
-                            },
-                            enabled = draftText.trim() != item.rawText.trim() && draftText.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                        ) {
-                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onAccent)
-                            Spacer(Modifier.width(6.dp))
-                            Text("保存正文", color = colors.onAccent)
+                        Spacer(Modifier.height(14.dp))
+                        if (!isEditing) {
+                            ShinianMarkdownText(
+                                markdown = draftText.ifBlank { item.rawText },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 5,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    viewModel.saveCaptureEdit(captureId, draftText) { err ->
+                                        statusTip = err ?: "已保存修改"
+                                        if (err == null) isEditing = false
+                                    }
+                                },
+                                enabled = draftText.trim() != item.rawText.trim() && draftText.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            ) {
+                                Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onAccent)
+                                Spacer(Modifier.width(6.dp))
+                                Text("保存正文并返回阅读", color = colors.onAccent)
+                            }
                         }
                     }
                 }
@@ -349,7 +395,7 @@ fun CaptureDetailScreen(
 
     // 转化为行动弹窗
     if (showConvertActionDialog) {
-        var stepText by remember { mutableStateOf(draftText.lineSequence().firstOrNull()?.take(80).orEmpty()) }
+        var stepText by remember { mutableStateOf(cleanMarkdownFirstLine(draftText, maxChars = 80)) }
         AlertDialog(
             onDismissRequest = { showConvertActionDialog = false },
             containerColor = colors.surface,

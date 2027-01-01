@@ -52,14 +52,29 @@ jobs:
       - name: Install dependencies (use bundled N-API prebuilds, skip unused postinstall scripts)
         run: npm ci --ignore-scripts
 
+      # ARCH-001H：直接核验 Git 检出后的迁移原始字节、HEAD 对象库 blob、.gitattributes 与单一事实源，
+      # 防止本地磁盘正确但 Git blob 漂移的问题混入仓库。
+      - name: Verify migration SSOT & Git blob fidelity
+        run: npm run check:migrations -- --strict-git-blobs
+
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
 
       - name: Run full unit & security gate test suites
         run: npm run test:unit
 
+      # ARCH-001F：架构门禁此前**从未进入 CI**，只在开发者本地手工执行，
+      # 导致六条规则（跨层依赖、循环、上帝文件棘轮、AI SDK 导入点、
+      # 领域方向禁令、分层例外不得扩大）实际上没有强制力。
+      # 这里显式纳入，使「治理」成为可执行的约束而不是文档承诺。
+      - name: Enforce architecture guardrails (six rules)
+        run: npm run check:architecture
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate
+
+      - name: Build standalone site bundle
+        run: npm run build:site
 
       - name: Verify CI source snapshot whitelist consistency
         run: |
@@ -92,8 +107,18 @@ jobs:
       - name: Install dependencies (use bundled N-API prebuilds)
         run: npm ci --ignore-scripts
 
+      - name: Verify migration SSOT & Git blob fidelity
+        run: npm run check:migrations -- --strict-git-blobs
+
       - name: Typecheck all targets (Client + Desktop + Core)
         run: npm run typecheck:all
+
+      # Hosted runners start without electron-builder's cache. Resolve the same
+      # pinned NSIS, plugins and 7-Zip as the installer before the offline tests.
+      - name: Prepare Windows installer test tools
+        shell: pwsh
+        run: |
+          node -e "const w = require('app-builder-lib/out/toolsets/windows'); const z = require('app-builder-lib/out/toolsets/7zip'); Promise.all([w.getMakeNsisPath(), w.getNsisPluginsPath(), z.getPath7za()]).catch(error => { console.error(error); process.exitCode = 1 })"
 
       - name: Run Windows desktop lifecycle & backup/recovery suite (boot003d)
         run: npm run test:boot003d
@@ -101,5 +126,28 @@ jobs:
       - name: Run Stage 4 export & onboarding sample suite
         run: npm run test:stage4
 
+      - name: Run FTS5 full-text search suite
+        run: npm run test:search:fts
+
+      - name: Run Companion v2 & Daily Planner suite
+        run: npm run test:companion:v2
+
+      - name: Run Web Access & MCP Server suite
+        run: npm run test:agent:mcp
+
+      - name: Run Multi-Device Sync Engine suite
+        run: npm run test:sync
+
+      - name: Run architecture safety invariants & pending regression
+        run: |
+          npm run test:arch001
+          npm run test:arch001:pending
+
+      - name: Enforce architecture guardrails (six rules)
+        run: npm run check:architecture
+
       - name: Build release candidate & verify Core ESM manifest
         run: npm run build:release-candidate
+
+      - name: Build standalone site bundle
+        run: npm run build:site

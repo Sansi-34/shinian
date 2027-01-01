@@ -7,6 +7,9 @@ import {
   ScheduleHttpError,
   attemptExists,
   cancelSchedule,
+  createCaptureSchedule,
+  createScheduleFor,
+  type ScheduledPractice,
   createSchedule,
   listSchedulesForAttempt,
   listSchedulesInRange,
@@ -72,7 +75,10 @@ function weekdayList(raw: unknown): number[] | null {
   return [...new Set(parts)].sort((a, b) => a - b);
 }
 
-export function registerScheduleRoutes(fastify: FastifyInstance): void {
+export function registerScheduleRoutes(
+  fastify: FastifyInstance,
+  preparePractice: (raw: unknown) => ScheduledPractice,
+): void {
   // GET /api/schedules?from=YYYY-MM-DD&to=YYYY-MM-DD&timezone=Asia/Shanghai
   fastify.get('/api/schedules', { preHandler: requireAuth }, async (req, reply) => {
     const query = (req.query ?? {}) as Record<string, unknown>;
@@ -140,6 +146,28 @@ export function registerScheduleRoutes(fastify: FastifyInstance): void {
       }
     }
   );
+
+  // 手动新增个人/计划日程。取消冲突确认时不留下单独的行动。
+  fastify.post('/api/schedules/with-practice', { preHandler: requireAuth }, async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const result = createScheduleFor(preparePractice(body.practice), body);
+      return reply.code(result.status).send(result.body);
+    } catch (error) {
+      return sendScheduleError(req, reply, error);
+    }
+  });
+
+  // 念头详情直接排期。行动、日程和回执共同提交，冲突或失败不留下待办。
+  fastify.post('/api/captures/:captureId/schedules', { preHandler: requireAuth }, async (req, reply) => {
+    const { captureId } = req.params as { captureId: string };
+    try {
+      const result = createCaptureSchedule(captureId, (req.body ?? {}) as Record<string, unknown>);
+      return reply.code(result.status).send(result.body);
+    } catch (error) {
+      return sendScheduleError(req, reply, error);
+    }
+  });
 
   // PATCH /api/schedules/:id —— revision CAS + 重叠确认
   fastify.patch('/api/schedules/:id', { preHandler: requireAuth }, async (req, reply) => {

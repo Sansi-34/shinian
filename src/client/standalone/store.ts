@@ -1,8 +1,32 @@
 // 浏览器本地存储版：把原本落在 SQLite 的记录改存到访问者自己的 localStorage。
 // 只在该站点以 standalone 模式构建时启用，桌面/本地服务模式完全不受影响。
 
+import transitions from '../../contracts/attemptTransitions.json';
+
 export type CaptureKind = 'thought' | 'experience';
-export type AttemptState = 'todo' | 'in_progress' | 'done' | 'cancelled';
+export type AttemptState = keyof typeof transitions;
+
+export function isAttemptState(state: unknown): state is AttemptState {
+  return typeof state === 'string' && Object.hasOwn(transitions, state);
+}
+
+export function initialAttemptState(value: AttemptState): AttemptState {
+  if (!isAttemptState(value)) throw new Error('实践初始状态无效');
+  return value;
+}
+
+export function addLocalAttempt(db: StandaloneDb, row: AttemptRow) {
+  db.attempts.push({ ...row, state: initialAttemptState(row.state) });
+}
+
+export function changeLocalAttemptState(row: AttemptRow, state: AttemptState) {
+  if (!isAttemptState(row.state) || !isAttemptState(state)) return false;
+  const allowed: readonly string[] = transitions[row.state];
+  if (!allowed.includes(state)) return false;
+  row.state = state;
+  return true;
+}
+
 export type AttemptOutcome = 'success' | 'failure' | 'undetermined';
 export type AttemptOrigin =
   | 'manual'
@@ -182,6 +206,88 @@ export function uid(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === 'function') return c.randomUUID();
   return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function manualAttempt(captureId: string, step: string, at: number): AttemptRow {
+  return {
+    id: uid(), captureId, step, state: 'todo', resultText: null, outcome: null, sourceUrl: null,
+    observedAt: null, revision: 1, createdAt: at, updatedAt: at, origin: 'manual',
+    actionDescription: null, estimatedMinutes: null, sourceExperienceId: null, sourceReviewId: null,
+    sourceAttemptId: null, sourceAttemptRevision: null,
+  };
+}
+
+function zoneOffsetMs(ts: number, timezone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(ts));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - ts;
+}
+
+export function zonedToUtc(date: string, time: string, timezone: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return NaN;
+  const [y, m, d] = date.split('-').map(Number);
+  const [hh, mm] = time.split(':').map(Number);
+  const guess = Date.UTC(y, m - 1, d, hh, mm);
+  if (new Date(guess).toISOString().slice(0, 10) !== date) return NaN;
+  const first = guess - zoneOffsetMs(guess, timezone);
+  const resolved = guess - zoneOffsetMs(first, timezone);
+  return resolved + zoneOffsetMs(resolved, timezone) === guess ? resolved : NaN;
+}
+
+/** 用本地行动和日程构造首页清单，按显示时区划分日界。 */
+export function localTodayOverview(db: StandaloneDb, timezone: string, at = now()) {
+  const formatter = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const dateOf = (ts: number) => formatter.format(ts).slice(0, 10);
+  const timeOf = (ts: number) => formatter.format(ts).slice(-5);
+  const bucketOf = (time: string) => time < '12:00' ? 'morning' : time < '18:00' ? 'afternoon' : 'evening';
+  const dateKey = dateOf(at);
+  const localTime = timeOf(at);
+  const attempts = new Map(db.attempts.map((item) => [item.id, item]));
+  const clean = (step: string) => step.replace(/^\[(?:[^\]]*·\s*)?P[012]\]\s*/, '') || step;
+  const schedules = db.schedules
+    .filter((s) => s.status === 'active' && dateOf(s.startsAt) <= dateKey && dateOf(s.endsAt - 1) >= dateKey)
+    .sort((a, b) => a.startsAt - b.startsAt)
+    .map(({ id, attemptId, startsAt, endsAt, note }) => {
+      const attempt = attempts.get(attemptId);
+      const startTime = timeOf(startsAt);
+      return {
+        id, attemptId, startsAt, endsAt, startTime, endTime: timeOf(endsAt), note,
+        title: clean(attempt?.step || note || '已安排事项'), state: attempt?.state ?? 'todo',
+        bucket: bucketOf(startTime),
+      };
+    });
+  const archived = new Set(db.captures.filter((c) => c.archivedAt != null).map((c) => c.id));
+  const todos = db.attempts
+    .filter((a) => !archived.has(a.captureId) && (a.state === 'todo' || a.state === 'in_progress'
+      || (a.state === 'done' && dateOf(a.updatedAt) === dateKey)))
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 30)
+    .map(({ id, captureId, step, state, revision, createdAt, updatedAt }) => {
+      const schedule = schedules.find((s) => s.attemptId === id);
+      const priority = /^\[(?:[^\]]*·\s*)?(P[012])\]/.exec(step)?.[1] ?? 'P1';
+      return {
+        id, captureId, step, state, revision, createdAt, updatedAt, cleanTitle: clean(step),
+        bucket: schedule?.bucket ?? 'later', priority, completed: state === 'done',
+        scheduledStartTime: schedule?.startTime ?? null, scheduledEndTime: schedule?.endTime ?? null,
+      };
+    });
+  const open = todos.filter((todo) => !todo.completed);
+  return {
+    dateKey, localTime, timezone, currentBucket: bucketOf(localTime),
+    weekday: new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, weekday: 'short' }).format(at),
+    schedules, todos, recentDiaries: [],
+    buckets: Object.fromEntries(['morning', 'afternoon', 'evening', 'later']
+      .map((key) => [key, todos.filter((todo) => todo.bucket === key)])),
+    counts: {
+      schedules: schedules.length, todos: open.length, completedToday: todos.length - open.length,
+      p0Todos: open.filter((todo) => todo.priority === 'P0').length,
+    },
+  };
 }
 
 export function loadDb(): StandaloneDb {

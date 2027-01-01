@@ -1,0 +1,2211 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "scripts/arch/buildApiContractBaseline.mjs",
+  "note": "契约基线：typed / legacy-untyped 数量只允许「变好」。新增接口必须带真实输入输出与身份声明；不得用空 schema 或宽泛 any 提高覆盖率。",
+  "total": 275,
+  "typedCount": 97,
+  "legacyUntypedCount": 178,
+  "coverage": 0.3527,
+  "operations": [
+    {
+      "path": "/api/activity",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/diaries",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/diaries/{dateKey}",
+      "method": "PUT",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/notes/{id}/archive",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/openapi.json",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/search",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/sync/events",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/sync/pull",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/sync/push",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/sync/status",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/today",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/today/evening-diary-draft",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/today/morning-brief",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/today/todos",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/today/todos/{id}/toggle",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/topics",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/topics",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/web-search",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/agent/v1/whoami",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/agent",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/assist-capture",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/assist-capture/stream",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/chat",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/context",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/daily-plan/propose",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/experience-drafts",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/intent",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/knowledge-relations",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/memory-candidates",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/plan-drafts",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ai/recall",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/ai/respond",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/keyword-suggestions",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/preview",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/queries",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/queries",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/queries/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/queries/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/ask/queries/{id}/experience-draft",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempt_references/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/attempts",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{attemptId}/schedules",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{attemptId}/schedules",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{fromId}/references",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}/delete-preview",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}/details",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/attempts/{id}/experience-draft",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}/experience-draft",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/attempts/{id}/references",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/{id}/research",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/attempts/recent",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/briefing/evening-draft",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/briefing/morning",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/capture_links/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/capture-links/candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{captureId}/attempts",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{captureId}/attempts",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/archive",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/delete-preview",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/experience-candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/experience/preview",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/links",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/links",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/next-actions",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/organize-draft",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/captures/{id}/references",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/research",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/research",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/research/preview",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/restore",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/suggestions",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/suggestions/latest",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/topic",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/captures/{id}/topics",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/captures/{id}/topics",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/conversations",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/conversations/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/cancel",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/context",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/messages",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/messages",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/messages/stream",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/retry",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/retry/stream",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/{id}/status",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/active",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/conversations/active",
+      "method": "PUT",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/daily-plan/commit",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/diaries",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/ai-draft",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/ai-draft/dismiss",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/confirm",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/draft",
+      "method": "PUT",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/refresh-sources",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/{dateKey}/synced-capture",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/diaries/import-local",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experience-drafts",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experience-drafts/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experience-drafts/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experience-drafts/{id}/accept",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experience-drafts/{id}/reject",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/{id}/attempts",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/{id}/delete-preview",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/search",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/experiences/source-candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/export",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/export/markdown-vault",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/generations/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/generations/{id}/accept",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/generations/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/generations/{id}/dismiss",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/graph",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/graph/focus",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/graph/search",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/knowledge-relations",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/knowledge-relations",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/knowledge-relations/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/knowledge-relations/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/knowledge-relations/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/mcp/servers",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}/test",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}/tools",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}/tools/{name}/disable",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/mcp/servers/{id}/tools/{name}/enable",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/memories",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/memories/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}/confirm",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}/disable",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}/enable",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/memories/{id}/reject",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/next-actions/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/next-actions/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/openapi.json",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/plan-drafts",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}/accept",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}/defer",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}/reject",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plan-drafts/{id}/save",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/plans/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}/steps",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}/steps/{stepId}/decision",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}/transition",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/plans/{id}/versions",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/research",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}/experiments/{index}/accept",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}/retry",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}/save",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/{id}/select",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/explore",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/explore",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/explore/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/research/explore/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/resources",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/resources/{id}",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/{id}",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/{id}",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/{id}/analyze",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/{id}/retry-extraction",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/import-url",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/resources/search",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/resources/upload",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/review/daily",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/review/preview",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/review/range",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}/next-action-preview",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}/next-actions",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}/next-actions",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/reviews/{id}/save",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules/{id}/cancel",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules/availability",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/schedules/conflicts",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/search",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/search/rebuild",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/search/stats",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/session/check",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/session/create",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/session/destroy",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-audit",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens/{id}/pair-sync",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/agent-tokens/{id}/revoke",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai",
+      "method": "PUT",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai/discover",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai/models",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/ai/test",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/github",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/github",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/github",
+      "method": "PUT",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/github/test",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/memory",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/memory",
+      "method": "PUT",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/network",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/network",
+      "method": "PATCH",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/network/test",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/sync",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/sync",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/sync/conflicts/{id}/resolve",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/sync/now",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/settings/sync/test",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/today/overview",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": true
+    },
+    {
+      "path": "/api/tool-executions",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/tools",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}",
+      "method": "PATCH",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/archive",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/ask-candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/ask-experiences",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/attempts",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/delete-preview",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/export",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/export/preview",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/member-candidates",
+      "method": "GET",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/members",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/members/{captureId}",
+      "method": "DELETE",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/next-attempt",
+      "method": "PUT",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/topics/{id}/restore",
+      "method": "POST",
+      "typed": false,
+      "legacyUntyped": true,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/workspace/sample-seed",
+      "method": "DELETE",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/workspace/sample-seed",
+      "method": "GET",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": false,
+      "hasParameterSchema": false
+    },
+    {
+      "path": "/api/workspace/sample-seed",
+      "method": "POST",
+      "typed": true,
+      "legacyUntyped": false,
+      "hasRequestBodySchema": true,
+      "hasParameterSchema": false
+    }
+  ]
+}

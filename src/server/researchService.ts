@@ -1,3 +1,4 @@
+import { insertAttempt } from '../db/attemptWrites';
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
@@ -1924,30 +1925,26 @@ export async function adoptResearchExperiment(input: AdoptExperimentInput): Prom
           .get(input.researchId, input.experimentIndex) as Record<string, unknown> | undefined
       );
       if (again) return { row: again, replayed: true };
-      const [row] = db
-        .insert(attempts)
-        .values({
-          id: attemptId,
-          captureId: freshRun.captureId,
-          step: title,
-          state: 'todo',
-          resultText: null,
-          outcome: null,
-          sourceUrl: null,
-          observedAt: null,
-          revision: 1,
-          createdAt,
-          updatedAt: createdAt,
-          origin: 'research_experiment',
-          actionDescription: description,
-          estimatedMinutes,
-          sourceResearchId: input.researchId,
-          sourceResearchExperimentIndex: input.experimentIndex,
-          researchSuggestedJson: suggestedJson,
-          researchSourceIdsJson: JSON.stringify(sourceKeys),
-        })
-        .returning()
-        .all();
+      const row = insertAttempt({
+        id: attemptId,
+        captureId: freshRun.captureId,
+        step: title,
+        state: 'todo',
+        resultText: null,
+        outcome: null,
+        sourceUrl: null,
+        observedAt: null,
+        revision: 1,
+        createdAt,
+        updatedAt: createdAt,
+        origin: 'research_experiment',
+        actionDescription: description,
+        estimatedMinutes,
+        sourceResearchId: input.researchId,
+        sourceResearchExperimentIndex: input.experimentIndex,
+        researchSuggestedJson: suggestedJson,
+        researchSourceIdsJson: JSON.stringify(sourceKeys),
+      });
       sqlite
         .prepare(
           `INSERT INTO mutation_receipts

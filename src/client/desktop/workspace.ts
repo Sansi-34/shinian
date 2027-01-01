@@ -197,6 +197,7 @@ export type AttemptedVaultAction =
 
 /** hook 暴露给界面的视图模型（只读 + 少量触发动作）。 */
 export interface WorkspaceView {
+  readonly lastMaintenance?: DesktopState['lastMaintenance'];
   readonly mode: RuntimeMode;
   readonly lifecycle: WorkspaceLifecycleView;
   readonly vault: VaultInfo | null;
@@ -605,6 +606,7 @@ export function useWorkspaceState(): WorkspaceView {
     dismissRecoveredError,
     offlineOnly: desktopState === null ? false : desktopState.offlineOnly === true,
     generation: currentGeneration,
+    lastMaintenance: desktopState?.lastMaintenance ?? null,
     keyProtection: desktopState === null ? null : desktopState.keyProtection,
     error: enrichedError,
     recoveryPath: stateError?.recoveryPath ?? workspaceRejection?.recoveryPath ?? null,

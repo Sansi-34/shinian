@@ -229,28 +229,34 @@ def main():
                     guest.opener.add_handler(ProxyHandler({}))
                     for _ in range(100):
                         try:
-                            if guest.get("/api/session/check")[0] == 401:
+                            st, payload = guest.get("/api/session/check")
+                            if st == 200 and isinstance(payload, dict) and payload.get("ok") is True:
                                 break
                         except OSError:
                             pass
                         if process.poll() is not None:
                             break
                         sleep(0.05)
+                    check_status, check_body = guest.get("/api/session/check")
+                    assert check_status == 200 and isinstance(check_body, dict) and check_body.get("ok") is True and check_body.get("accountId"), (check_status, check_body)
+                    local_account_id = check_body["accountId"]
                     for path in ["/captures", "/search?q=private", "/graph", "/export", "/memories", "/settings/ai"]:
-                        request(guest, "GET", path, 401)
-                    request(guest, "POST", "/session/create", 400, {"username": TEST_USERNAME})
-                    request(guest, "POST", "/session/create", 401,
-                            {"username": "another-user", "password": TEST_PASSWORD}, "invalid_credentials")
-                    request(guest, "POST", "/session/create", 200, {"username": TEST_USERNAME, "password": TEST_PASSWORD})
+                        request(guest, "GET", path, 200)
+                    created_empty = request(guest, "POST", "/session/create", 200, {})
+                    assert created_empty.get("ok") is True and created_empty.get("accountId") == local_account_id, created_empty
+                    created_compat = request(guest, "POST", "/session/create", 200, {"username": TEST_USERNAME, "password": TEST_PASSWORD})
+                    assert created_compat.get("ok") is True and created_compat.get("accountId") == local_account_id, created_compat
                     # 账号与会话在控制库，业务数据在租户库，两者必须分开。
                     with closing(sqlite3.connect(control)) as conn, conn:
                         assert conn.execute("SELECT count(*) FROM accounts").fetchone() == (1,)
                     with closing(sqlite3.connect(db)) as conn, conn:
                         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-                    print("PASS Owner authentication and private HTTP routes")
+                    print("PASS Passwordless single-user session and Web HTTP routes")
                     check_workspace(guest, db, f"http://127.0.0.1:{model.server_port}")
                     request(guest, "POST", "/session/destroy", 200)
-                    request(guest, "GET", "/captures", 401)
+                    after_status, after_check = guest.get("/api/session/check")
+                    assert after_status == 200 and isinstance(after_check, dict) and after_check.get("ok") is True and after_check.get("accountId") == local_account_id, (after_status, after_check)
+                    request(guest, "GET", "/captures", 200)
                 except Exception:
                     log.seek(0)
                     print(log.read())

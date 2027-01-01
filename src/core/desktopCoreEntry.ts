@@ -33,7 +33,7 @@
 import { createHash } from 'node:crypto';
 import { suppressCoreAutostart } from './runtimeState';
 import type { KeyProvider, RuntimeConfig } from './runtimeConfig';
-import type { RunningCore } from '../server/index';
+import type { RunningCore } from '../server/app';
 
 /** `init` 消息载荷：在 `RuntimeConfig` 之上把桌面必填字段收紧为非空。 */
 export type CoreInitPayload = RuntimeConfig & {
@@ -388,7 +388,7 @@ async function startChildEntry(): Promise<void> {
       // 关键顺序：先抑制 Web 自启动分支，再动态 import，确保 index.ts 模块体
       // 不会用 env 里的仓库路径去开真实 db/（P0 级数据事故）。
       suppressCoreAutostart();
-      const coreModule: typeof import('../server/index') = await import('../server/index');
+      const coreModule: typeof import('../server/app') = await import('../server/app');
 
       // 停机请求可能在本 await 期间到达：此时**不得**再装配（否则会留下无人管理的写入者）。
       if (shutdownRequested) {

@@ -9,8 +9,9 @@
 ## 一、成品 APK 与安装说明
 
 ### 1. 构建产物位置
-- **Debug APK**：`android/app/build/outputs/apk/debug/app-debug.apk`
-- **包名（Debug）**：`com.shinian.app.debug`（正式包名 `com.shinian.app`）
+- **Release R8 瘦身 APK（推荐体验）**：`android/app/build/outputs/apk/release/app-release.apk`（`v0.5.0`，开启 R8 代码压缩与资源裁剪后仅 **3.00 MB**，相比 Debug 包体积缩减 **85.4%**）
+- **Debug APK**：`android/app/build/outputs/apk/debug/app-debug.apk`（约 20.55 MB）
+- **包名**：正式包 `com.shinian.app` / 调试包 `com.shinian.app.debug`
 - **最低系统要求**：Android 8.0（API 26）及以上（`compileSdk = 35`，`targetSdk = 35`）
 
 ### 2. 安装方式
@@ -25,12 +26,20 @@
 adb install -r "D:\联动日程表\android\app\build\outputs\apk\debug\app-debug.apk"
 ```
 
-### 3. 从源码自行构建
+### 3. 从源码自行构建（含 R8 Release 正式签名）
 ```powershell
 cd D:\联动日程表\android
+# 运行全部 49 项单元测试并构建 Debug 包
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
+
+# 构建 R8 代码压缩 + 资源裁剪 Release 包（正式分发请在 android/keystore.properties 配置正式密钥）
+.\gradlew.bat :app:assembleRelease
 ```
 > **提示**：
+> - 正式签名支持两种安全注入方式（均已加入 `.gitignore`，严禁将密钥提交到仓库）：
+>   1. 创建 `android/keystore.properties`，填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；
+>   2. 或配置环境变量 `SHINIAN_KEYSTORE_PATH`、`SHINIAN_KEYSTORE_PASSWORD`、`SHINIAN_KEY_ALIAS`、`SHINIAN_KEY_PASSWORD`。
+>   未配置外部证书时将自动回退调试签名，便于本机直装实测 R8 瘦身包。
 > - 请确保 `android/local.properties` 中的 `sdk.dir` 指向本机 Android SDK 路径，且 JDK 版本为 **JDK 17**。
 > - Windows 下若仓库位于中文目录，工程已在 `android/gradle.properties` 中启用 `android.overridePathCheck=true`。
 > - 若本机 `~/.gradle/gradle.properties` 配置了已关闭的本地代理（例如旧的 `127.0.0.1:8927`），请先注释或更新代理后再运行 `gradlew`。
@@ -41,30 +50,24 @@ cd D:\联动日程表\android
 
 底部采用 **iOS 26 悬浮液态毛玻璃五区导航**：左侧 4-Tab 磨砂胶囊（**「今日」「日程」「探索」「我的」**）+ 右侧独立 58dp 圆形拾念蓝 **「＋」** 快速记录按钮（配合防重影渐变护底）。
 
-1. **「＋」快速记录（3 秒记下念头）**
-   - 点击右下独立蓝色「＋」弹出 28dp 圆角原生底部面板，自动聚焦输入框。
-   - 支持 **文字速记 / 快速任务 / 快速日程 / 实践结果 / 保存链接** 五种记录模式，并支持调用系统语音输入和关联已有主题。
-   - 同时注册了 Android 系统分享菜单（`ACTION_SEND` `text/plain`）：在其他浏览器或 App 中点「分享 → 拾念」，将直接拉起快速记录并自动填入文本或链接。
-2. **「今日」工作台**
-   - 顶栏配备合并双按钮磨砂胶囊（AI 伙伴 / 刷新同步）、32sp Display 大字日期抬头与极简无框联动状态点。
-   - **「此刻」Hero 卡片**：大号等宽时间段与莫兰迪圆点展示正在进行/即将开始的日程，右侧快捷直达日程与 AI 伙伴。
-   - **「最近念头」无框手账卡**：0.5dp 极细线分隔、零卡片嵌套，底部行内 `+ 记一条念头`。
-   - **等高双列卡片**：左卡「今日推进」含本地 Room 真实数据驱动的 7 日迷你柱状图；右卡「节律复盘」一键打开每日早报与晚间复盘弹窗（支持存为念头）。
-   - **「今日重点行动」极简清单卡**：点击圆环按 `待办 → 进行中 → 已完成` 推进状态，绝不因超时自动标成失败。
-3. **「日程」管理（拾念时间节奏 × 行动智能排槽）**
-   - 默认进入 **莫兰迪时间轴视图**（同时支持 **周视图 / 月视图** 切换与分类筛选：课程 / 考试 / 学习 / 个人事务 / 实践行动）。
-   - **时间节奏能量带**：实时呈现 `06:00–24:00` 全天莫兰迪色块占用比例与当日留白专注时长。
-   - **未排期行动池 · 智能找空一键排槽**：直接联动拾念待办行动，自动避开当日冲突扫描下一个无冲突 60 分钟空档（如 `09:00–10:00`），一点拉起预填面板直接排入日程。
-   - 采用莫兰迪低饱和四色竖条、连续垂直时间细轴与节点、已过去事件柔和降透明，并在今日自动插入 **`NOW HH:mm` 当前时刻横贯指示线**；内置本地与远端冲突二次确认及提前 10 分钟原生系统通知提醒。
+1. **「＋」快速记录（3 秒文字 / 语音 / 视觉速记）**
+   - 点击右下独立蓝色「＋」弹出 32dp 圆角原生底部面板，自动聚焦输入框。
+   - 支持 **文字速记 / 快速任务 / 快速日程 / 实践结果 / 保存链接** 五种记录模式，内置双引擎语音速记与 **拍照 / 相册选图视觉速记**（调用多模态大模型一键将白板、书页或课表截图提炼为念头或直接预填日程表单）。
+   - 同时注册了 Android 系统分享菜单（`ACTION_SEND` `text/plain` 与 `image/*`）：在其他浏览器、相册或 App 中点「分享 → 拾念」，直接拉起快速记录并自动载入文本、链接或待识别图片。
+2. **「今日」工作台（精简直出 + 心流专注）**
+   - 顶栏配备合并双按钮液态玻璃胶囊（AI 伙伴 / 刷新同步）与极简日期抬头；下方单行快捷胶囊条一键直达 **「专注 25/45/60/90m」心流计时器**（锁屏/通知栏前台保活倒计时 + 结束轻复盘并可自动勾选完成关联行动）、每日早报、晚间复盘与近 7 日节奏浮层。
+   - 去掉旧版重复方格与嵌套折叠抽屉，按「个性化」顺序直出纯净单层卡片：**「此刻」焦点卡**、**「今日行动」极简清单卡**（支持 `待办 → 进行中 → 已完成` 推进）、**「最近念头」无框手账卡**与紧凑三格节奏摘要。
+3. **「日程」管理（周历直出 + 轻浮层工具 + 莫兰迪时间轴）**
+   - 顶部常驻轻盈 **本周 7 天日历条**，点选日期即刻切换下方 **莫兰迪时间轴**（含左竖色条与 `NOW HH:mm` 当前时刻横贯线、冲突二次确认与提前 10 分钟通知提醒）。
+   - 辅助工具收敛为单行轻量胶囊，均以底部浮层 Sheet 按需唤出：**月历与全天节奏能量带**、**待排期行动池 · 智能找空一键排槽**、**7/14/30 天自主动态使用曲线** 与分类筛选。
 4. **「探索」原创四视角（脉络 / 星图 / 日记 / 沉淀）**
-   - **脉络**：顶部四阶演化漏斗（`念头 → 实践 → 经验 → 主题`）+ 独创「拾起一条沉睡念头」唤醒轻推卡（随机拾起尚未迈出第一步的念头并一键拆成行动）+ 全部念头与归档箱。
-   - **星图**：100% Jetpack Compose `Canvas` 绘制的原生交互式 **知识星图**，由真实主题、念头、经验及关联边实时渲染，支持点选星体、筛选「孤立念头」与一键连入主题星群。
+   - **脉络**：单行「拾起沉睡念头」微光轻推条 + 全部念头清单直达首屏 + 归档箱。
+   - **星图**：100% Jetpack Compose `Canvas` 绘制的原生交互式 **多维连线知识星图**，支持点选星体、筛选「孤立念头」与任意点对点手动连线。
    - **日记**：**拾念成长时间河**按日自动聚合念头、已完成实践与日程轨迹，支持一键补写今日成长日记。
    - **沉淀**：实践行动记录与结果反馈，支持一键将实践观察 **「沉淀为经验笔记」**（`kind = "experience"`）。
-5. **「我的」核心工作台、个性 DIY 与大模型 API 配置**
-   - 首屏直接突出 **「AI 成长伙伴」**（一键「开始对话」/「配置模型 API」）、**「个性与习惯 DIY」** 与 **「服务器连接与多端同步」** 三大核心卡片，下方紧凑呈现成长资产统计与外观/提醒/导出设置。
-   - **MBTI 与个人习惯 DIY 引擎**：支持 16 型 MBTI 速配与一键套用，并允许用户随时自由定制称呼/宣言、6 款克制专属主题强调色（全 App 实时换色）、作息节律与单次专注块时长（25/45/60/90m，实时联动日程智能找空排槽与问候语）、AI 伙伴性格与自定义指令、首页模块自由排序与开关、以及默认快记与探索视角。
-   - **自定义大模型 API 配置**：支持 **手机直连 API**（DeepSeek、OpenAI、通义千问、硅基流动、智谱 GLM、本地 Ollama 及任意 OpenAI 兼容中转站，支持自定义 API 网址、Keystore 加密 API Key、一键拉取模型列表、连接测试与本机成长上下文融合）与 **拾念服务端 AI** 双引擎自由切换；写入正式数据前必经可编辑确认弹窗。
+5. **「我的」极简分组设置与 AI 成长伙伴进阶**
+   - 主页收敛为顶部个人档案成长概览卡 + 三个简洁圆角分组入口：**「账户」**（工作区登录、一次性配对与 0.1.6 同步）、**「个性化」**（统一整合外观主题、三档液态玻璃质感、6 款专属强调色、16 型 MBTI 与习惯 DIY、首页模块排序与自由设定）、**「AI 成长伙伴」**、**「模型与语音」**与**「隐私与通用」**（指纹/面容隐私锁、日程提醒、桌面小组件与本机 JSON 备份）。
+   - **AI 成长伙伴进阶（Room v4 无损升级）**：支持**持久化多会话历史**（新建/切换/重命名/删除，联动服务端 `/api/conversations*`）、**自然语言日程规划确认流**（对话或「智能排今日」生成可编辑时段确认卡再写入日程）以及**个人长期记忆管理与待确认候选审阅**（含全局总开关与零静默写入约束）。
 
 ---
 
@@ -108,16 +111,15 @@ npm run serve
 4. 输入工作区管理员用户名与 12 位以上密码，点击 **「登录并连接工作区」**。
 5. 登录成功后，手机端将经 Android Keystore 加密保存会话，并实时拉取念头、实践、主题与日程；此后在手机端记录或修改念头/日程也会直连真实 API。
 
-### 步骤 3：配置独立设备同步令牌（双向增量同步，按需开启）
+### 步骤 3：使用一次性设备配对码绑定多端增量同步（拾念 0.1.6 推荐）
 
-1. 在电脑浏览器打开拾念 Web 端，进入 **「设置 → 联网与 Agent 接入」**。
-2. 新建一个 Agent Token（勾选 `read` 和 `write` 权限），复制生成的 `shn_...` 密钥。
-3. 在该令牌操作栏点击 **「配对为同步设备」**（授予独立的 `sync` 设备复制能力）。
-4. 回到手机端 **「电脑联动与多端同步」** 页面下方 **「2. 多端增量同步（独立设备令牌）」**：
-   - 粘贴 `shn_...` 令牌并点击 **「加密保存」**；
-   - 点击 **「测试令牌」**（调用 `/api/agent/v1/sync/status` 验证）；
-   - 按需打开 **「开启双向增量同步」**（支持 WorkManager 15 分钟联网增量同步）或手动点击 **「立即执行双向增量同步」**（调用 `/api/agent/v1/sync/pull` 与 `/api/agent/v1/sync/push`）。
-5. 若发生并发编辑冲突，引擎绝不静默覆盖，会自动采用云端最新版并将本机改动另存为 `[同步冲突副本]` 念头并展示在冲突列表中供人工核对。
+1. 在电脑浏览器登录同一台拾念 Web 工作空间，进入 **「设置 → 多端同步」** 生成 5 分钟有效的一次性设备配对码（如 `ABCD-EFGH-JKLM`）。
+2. 回到手机端 **「电脑联动与多端同步」** 页面下方 **「2. 一次性设备配对与双向同步」**：
+   - 输入本机设备名与一次性配对码，点击 **「兑换配对码并核验工作空间」**；
+   - 客户端会通过已登录主人会话单次调用 `POST /api/settings/sync/pairings/redeem`（不带 Agent Bearer、不记录配对码到 URL/日志/存储），随后使用无 Cookie 的独立通道向同一已确认服务调用 `GET /api/agent/v1/sync/status` 核验工作空间头/体一致性与 `canPush=true`，通过后经 Android Keystore 加密保存并绑定。
+   - 如需兼容旧版 `shn_...` 手动设备令牌，可展开同页折叠的 **「旧版手动设备令牌」** 入口（同样执行工作空间与写入权限主动核验）。
+3. 配对本身绝不自动开启同步或上传本机离线存量。首次打开 **「开启双向增量同步」** 或点击 **「立即增量同步」** 时，会弹出 **「确认首次同步与合并范围」** 对话框，明确列出本地存量与删除传播边界，经用户确认后执行。
+4. 同步引擎严格按 `itemResults[]` 逐条核对并匹配发送快照（`seq/op/revision`），防止请求在途再编辑丢字、旧服务缺逐条回执误清队或失败项阻塞后续记录；遇到 `401 / 403 / 409` 或工作空间响应头缺失/不匹配立即暂停自动同步并保留全部本地数据与游标；切换服务器、账号或工作空间时自动将旧草稿隔离归档并支持在页面底部一键取回。
 
 ---
 
@@ -149,6 +151,14 @@ npm run serve
 | 快速记录 · 原生麦克风实时听写与 12 柱动态声波面板 | OLED 纯黑深色 | [14b_quick_capture_voice.png](docs/screenshots/14b_quick_capture_voice.png) |
 | 我的 · 生物识别隐私锁与一键固定桌面小组件面板 | OLED 纯黑深色 | [15_mine_native_privacy.png](docs/screenshots/15_mine_native_privacy.png) |
 | 手机桌面实景 ·「拾念 · 今日聚焦 4×2」原生双主题桌面小组件 | 系统桌面实拍 | [15d_desktop_widget_live.png](docs/screenshots/15d_desktop_widget_live.png) |
+| **Apple Liquid Glass 液态玻璃 · 今日首页（AGSL 实时折射底栏与悬浮双按钮胶囊）** | OLED 纯黑深色 | [16_liquid_glass_today_dark.png](docs/screenshots/16_liquid_glass_today_dark.png) |
+| **Apple Liquid Glass 液态玻璃 ·「我的」三档玻璃质感切换与连续滑动水晶控件** | OLED 纯黑深色 | [16b_liquid_glass_mine_dark.png](docs/screenshots/16b_liquid_glass_mine_dark.png) |
+| **Apple Liquid Glass 液态玻璃 · 温润纸白清透水晶底栏与顶栏折射** | 温润纸白浅色 | [16c_liquid_glass_today_light.png](docs/screenshots/16c_liquid_glass_today_light.png) |
+| **v0.4.0 今日首页 · 2×2 紧凑小方框仪表格与可折叠小组件** | OLED 纯黑深色 | [17_today_bento_dark.png](docs/screenshots/17_today_bento_dark.png) |
+| **v0.4.0 日程 · 自主使用动态平滑曲线（7/14/30 天）与双小方框抽屉** | OLED 纯黑深色 | [17b_schedule_curve_dark.png](docs/screenshots/17b_schedule_curve_dark.png) |
+| **v0.4.0 探索 · 多维真实连线知识星图（手动连线 + 主题 + 语义虚线）** | OLED 纯黑深色 | [17c_star_graph_links_dark.png](docs/screenshots/17c_star_graph_links_dark.png) |
+| **v0.4.0 我的 · 2×2 核心功能小方框与一屏可折叠设置组件** | OLED 纯黑深色 | [17d_mine_bento_dark.png](docs/screenshots/17d_mine_bento_dark.png) |
+| **v0.4.0 念头详情 · 原生 Markdown 纯净阅读排版视图（一键切换编辑）** | OLED 纯黑深色 | [17e_capture_reader_dark.png](docs/screenshots/17e_capture_reader_dark.png) |
 
 ---
 
@@ -157,7 +167,15 @@ npm run serve
 ### 已完成（第一阶段 MVP + 部分第二/三阶段能力提前落地）
 - [x] 独立 `android/` 原生工程（Kotlin 2.0 + Jetpack Compose + Material 3 + Gradle Kotlin DSL）
 - [x] 完整双主题 Ink × 液态毛玻璃视觉设计系统（深色 OLED 纯黑 `#000000` + `#121212` 无框 24dp 卡片 / 浅色温润纸白 `#F3F2EE` + `#FFFFFF` / 拾念蓝 + 莫兰迪四色 + `tnum` 等宽数字排版 + 跟随系统/手动切换 + Edge-to-Edge 全面屏适配）
-- [x] iOS 26 悬浮液态毛玻璃底栏（左侧 4-Tab 磨砂胶囊 + 右侧独立 58dp 圆形拾念蓝「＋」+ 防重影渐变护底 + 触觉反馈）
+- [x] **v0.4.0 移动端核心体验四大重构**：
+  - **原生 Markdown 阅读排版引擎（`ShinianMarkdown.kt`）**：念头详情默认以纯净富文本排版打开（一键切换编辑原文），列表预览、早晚报弹窗、成长日记、经验笔记、AI 伙伴流式回复与桌面小组件全面清洗 `#`、`**`、`*`、`>`、`` ` `` 等原始语法符号
+  - **日程自主动态使用曲线（`ScheduleUsageCurveCard.kt`）**：支持 7 / 14 / 30 天平滑贝塞尔曲线流动描线、渐变压影与指尖滑选查看每日使用次数及自由留白，不强制每日打卡
+  - **多维连线知识星图（`KnowledgeStarGraphEngine.kt` + Room `v2` 无损迁移）**：新增持久化点对点手动连线表 `knowledge_links`，完整绘制手动连线 + 全量主题归属 + 实践脉络 + 真实中英文关键词共现虚线，加粗清晰微弧星轨与星体文字标注，支持星图内一键点选两颗星自由连线与解绑
+  - **紧凑 Bento 小方框与可折叠小组件（`ShinianBentoTile` / `ShinianCollapsibleWidget`）**：全面瘦身「今日」「日程」「探索」「我的」四大主页面，大幅压缩页面长度、按需丝滑展开
+- [x] **v0.3.1 Apple iOS 26 Liquid Glass 原生光学引擎**：
+  - Android 13+（API 33+）采用 `GraphicsLayer` 实时背景采集 + `RenderEffect` 链式管线 + 自研 AGSL `RuntimeShader`（圆角矩形 SDF 法线边缘透镜折射、极微色散、提鲜 Vibrancy、双焦点动态镜面高光刃），Android 8–12 自动无损降级
+  - 严格遵循 Apple HIG 分层与同心圆角（Concentricity）：仅作用于悬浮控制层（底部 4-Tab 液态玻璃底栏、支持手指拖曳切页的连续滑行水晶气泡、圆形液态「＋」钮、顶部悬浮双按钮胶囊、滑动水晶分段控件与快记面板），正文卡片保持纯净零叠玻璃
+  - 支持在「我的 → 外观与质感」中一键实时切换 **清透水晶 / 克制磨砂 / 经典纯净** 三档液态玻璃质感
 - [x] 今日首页（顶栏合并双按钮胶囊、Display 大字日期抬头、「此刻」Hero 卡、无框手账式最近念头、等高双列卡含 7 日真实迷你柱状图与每日早报/晚间复盘、极简圆环重点行动）
 - [x] 原生快速记录底部面板（自动聚焦输入框、文字速记、系统语音输入调用、快速任务、快速日程、实践结果、保存链接、主题关联、系统分享菜单接收）
 - [x] 念头全生命周期管理（新建、编辑 + `revision` 乐观锁、归档/恢复、删除二次确认、一键转为行动或日程）
@@ -178,16 +196,25 @@ npm run serve
   - 双引擎原生语音速记（内置 `SpeechRecognizer` 实时听写 + 16kHz WAV 录音云端 SenseVoice / Whisper 高精转写）
   - 16 型 MBTI × 个人习惯全链路 DIY 引擎 + 原生 Canvas 交互式知识星图
 
-### 后续阶段规划（未完成 / 持续演进项）
-- [ ] AI 伙伴进阶：持久化多会话列表（`/api/conversations*`）、自然语言日程规划确认流（`/api/ai/daily-plan/propose`）、长期记忆候选审阅与总开关
-- [ ] 发布工程化：Release 正式签名配置与 R8/ProGuard 混淆实测、CI 自动化构建
+- [x] **v0.5.0 移动端全链路体验与工程收口**：
+  - **AI 成长伙伴进阶（Room `v3 → v4` 无损迁移）**：持久化多会话列表（本地 + `/api/conversations*`）、自然语言今日时段规划确认流（`/api/ai/daily-plan/propose` + `/api/daily-plan/commit` 与直连 API 同构规划）、个人长期记忆管理与待确认候选审阅（`/api/memories*` + `/api/settings/memory`）
+  - **四大主页面极简减法重构**：「我的」收口为账户/个性化/AI/隐私分组，「今日」「日程」「探索」移除重复方格与重型折叠抽屉，统一为首屏直出 + 轻浮层交互
+  - **原生专注心流计时器（`FocusTimerEngine` + `FocusTimerService`）**：联动个性化专注时长、Android 14+ 合规前台服务通知栏保活倒计时、顶部悬浮迷你胶囊与结束轻复盘/自动完成关联行动闭环
+  - **拍照 / 截图视觉速记（`VisionCaptureEngine`）**：零三方图片库膨胀，支持相机拍摄、相册选图与系统 `image/*` 分享，通过多模态模型一键提炼为念头或直接识别预填日程表单
+  - **Release R8 瘦身与正式签名配置**：开启 `isMinifyEnabled = true` 与 `isShrinkResources = true`，完整补齐 Retrofit / Serialization / Room / WorkManager / Service 混淆规则，APK 体积由 20.55 MB 压缩至 **3.00 MB（-85.4%）**
+
+### 后续阶段规划（持续演进项）
+- [ ] CI 自动化发版流水线（GitHub Actions 自动运行单测并产出带签名 Release APK 与 SHA-256）
+- [ ] 桌面端与 Android 端联动多媒体附件查看（个人资料 PDF/图片轻量浏览）
 
 ---
 
 ## 六、实际测试结果与已知问题
 
 ### 实际测试结果
-1. **Gradle 编译与单元测试**：`gradle :app:testDebugUnitTest :app:assembleDebug` —— **BUILD SUCCESSFUL（0 错误，0 警告）**，7 个测试类共 **18/18 用例全部通过**（`DateTimeUtilsTest` 3/3、`ScheduleRecurrenceTest` 2/2、`ShinianApiContractTest` 1/1、`UrlAndSlotPlannerTest` 3/3、`PersonaProfileTest` 3/3、`VoiceCaptureEngineTest` 3/3、`BiometricLockHelperTest` 3/3）。最终 `v0.3.0` Debug APK 大小 **19.84 MB**（`20,806,065` bytes），SHA-256：`FB9D4A14D7285D26F1293E0F4540B892F8DC775A775D2AF568C64A26C7324102`。
+1. **Gradle 编译、单元测试与 R8 Release 实测**：
+   - 单元测试（`:app:testDebugUnitTest`）：**14 个测试类共 49/49 用例全部通过（0 失败，0 错误）**，覆盖 0.1.6 同步保护、Room `v1→v2→v3→v4` 无损迁移、一次性配对、AI 伙伴多会话/排程/记忆契约、专注计时状态与视觉识图日程解析。
+   - **R8 Release 瘦身包**（`:app:assembleRelease`）：**`BUILD SUCCESSFUL`**，产物 `app-release.apk` 体积仅 **3.00 MB**（`3,146,043` bytes，相较 Debug 包 `20.55 MB` 缩减 **85.4%**），SHA-256：`37F66505B384A37A6A2215E40166ED32C90458D6079634BEF9452988350D24EC`。
 2. **原有桌面端 / Web 端零回归验证**：`npm run typecheck:all`（Web/Server + Desktop + Core 三端严格类型检查）全部 **0 错误通过**。
 3. **模拟器真机安装与端到端联调（`cf36`, API 36, 1080×2400）**：
    - APK 安装、冷启动、切换 5 大主界面及二级详情页均 **0 崩溃、0 ANR**。

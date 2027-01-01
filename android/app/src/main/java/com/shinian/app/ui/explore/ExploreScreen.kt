@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Add
@@ -61,8 +62,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,38 +77,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shinian.app.core.time.DateTimeUtils
 import com.shinian.app.data.local.AttemptEntity
 import com.shinian.app.data.local.CaptureEntity
+import com.shinian.app.data.local.KnowledgeLinkEntity
 import com.shinian.app.data.local.TopicEntity
 import com.shinian.app.data.local.TopicMemberEntity
 import com.shinian.app.ui.components.ShinianCard
 import com.shinian.app.ui.components.ShinianCardHeader
+import com.shinian.app.ui.components.ShinianCollapsibleWidget
 import com.shinian.app.ui.components.ShinianDivider
 import com.shinian.app.ui.components.ShinianEmptyState
 import com.shinian.app.ui.components.ShinianPill
 import com.shinian.app.ui.components.ShinianSectionHeader
 import com.shinian.app.ui.components.ShinianSegmentedControl
+import com.shinian.app.ui.components.cleanMarkdownFirstLine
+import com.shinian.app.ui.components.cleanMarkdownPreview
 import com.shinian.app.ui.theme.ShinianTheme
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
-
-private enum class StarKind { TOPIC, THOUGHT, EXPERIENCE }
-
-private data class StarNode(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val kind: StarKind,
-    val normX: Float, // 0..1
-    val normY: Float, // 0..1
-    val radiusDp: Float,
-    val isOrphan: Boolean = false,
-)
-
-private data class StarEdge(
-    val fromId: String,
-    val toId: String,
-)
 
 @Composable
 fun ExploreScreen(
@@ -120,6 +108,7 @@ fun ExploreScreen(
     var promotingAttempt by remember { mutableStateOf<AttemptEntity?>(null) }
     var quickConvertCapture by remember { mutableStateOf<CaptureEntity?>(null) }
     var linkingCapture by remember { mutableStateOf<CaptureEntity?>(null) }
+    var manualLinkingNode by remember { mutableStateOf<StarNode?>(null) }
     var showJournalDialog by remember { mutableStateOf(false) }
     var selectedStarId by remember { mutableStateOf<String?>(null) }
 
@@ -240,28 +229,61 @@ fun ExploreScreen(
         when (uiState.segment) {
             // ==================== 视角 1：拾念演化脉络 ====================
             ExploreSegment.FLOW -> {
-                // 独创：念头 → 实践 → 经验 → 主题 四阶演化漏斗卡
-                item {
-                    GrowthFlowPipelineCard(
-                        thoughtCount = data.thoughts.size,
-                        attemptCount = data.attempts.size,
-                        experienceCount = data.experiences.size,
-                        topicCount = data.topics.size,
-                        onSelectStage = { seg -> viewModel.selectSegment(seg) },
-                    )
-                }
-
-                // 独创：「拾起一条沉睡念头」唤醒轻推卡（让想法自然走向行动）
+                // 精简单行沉睡念头轻推条（去除重复漏斗卡与重型折叠外框，让念头列表直达首屏）
                 if (data.dormantThoughts.isNotEmpty() && uiState.searchQuery.isBlank() && !uiState.showArchivedInFlow) {
-                    item {
+                    item(key = "dormant_spark_banner") {
                         val dormant = data.dormantThoughts[uiState.dormantIndex % data.dormantThoughts.size]
-                        DormantThoughtSparkCard(
-                            thought = dormant,
-                            dormantTotal = data.dormantThoughts.size,
-                            onShuffle = { viewModel.nextDormantThought() },
-                            onConvertAction = { quickConvertCapture = dormant },
-                            onOpenDetail = { onOpenCaptureDetail(dormant.id) },
-                        )
+                        ShinianCard(
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                            onClick = { onOpenCaptureDetail(dormant.id) },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.toneAmber.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Shuffle,
+                                        contentDescription = "换一条沉睡念头",
+                                        tint = colors.toneAmber,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { viewModel.nextDormantThought() },
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "拾起沉睡念头 · ${data.dormantThoughts.size} 条",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.toneAmber,
+                                    )
+                                    Text(
+                                        text = cleanMarkdownFirstLine(dormant.rawText, maxChars = 26),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accentSoft)
+                                        .clickable { quickConvertCapture = dormant }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text("拆一步", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -301,7 +323,7 @@ fun ExploreScreen(
                             contentPadding = PaddingValues(16.dp),
                         ) {
                             Text(
-                                text = item.rawText,
+                                text = cleanMarkdownPreview(item.rawText),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (uiState.showArchivedInFlow) colors.inkSecondary else colors.ink,
                                 maxLines = 4,
@@ -368,7 +390,7 @@ fun ExploreScreen(
                 }
             }
 
-            // ==================== 视角 2：原生交互式知识星图 ====================
+            // ==================== 视角 2：原生多维连线交互知识星图 ====================
             ExploreSegment.CONSTELLATION -> {
                 item {
                     KnowledgeConstellationCard(
@@ -376,12 +398,18 @@ fun ExploreScreen(
                         thoughts = data.thoughts,
                         experiences = data.experiences,
                         members = data.topicMembers,
+                        attempts = data.attempts,
+                        manualLinks = data.knowledgeLinks,
                         onlyOrphans = uiState.constellationOnlyOrphans,
+                        showSemanticLinks = uiState.showSemanticLinks,
                         selectedNodeId = selectedStarId,
                         onToggleOrphans = { viewModel.toggleConstellationOrphans(it) },
+                        onToggleSemanticLinks = { viewModel.toggleSemanticLinks(it) },
                         onSelectNode = { selectedStarId = it },
                         onOpenCaptureDetail = onOpenCaptureDetail,
                         onRequestLinkCapture = { cap -> linkingCapture = cap },
+                        onRequestManualLink = { node -> manualLinkingNode = node },
+                        onRemoveManualLink = { linkId -> viewModel.removeManualLink(linkId) },
                     )
                 }
 
@@ -542,7 +570,7 @@ fun ExploreScreen(
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = exp.rawText,
+                                text = cleanMarkdownPreview(exp.rawText),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.ink,
                                 maxLines = 4,
@@ -635,7 +663,7 @@ fun ExploreScreen(
 
     // 2. 沉睡念头快速拆一步行动
     quickConvertCapture?.let { cap ->
-        var stepText by remember(cap) { mutableStateOf(cap.rawText.lineSequence().firstOrNull()?.take(70).orEmpty()) }
+        var stepText by remember(cap) { mutableStateOf(cleanMarkdownFirstLine(cap.rawText, maxChars = 70)) }
         AlertDialog(
             onDismissRequest = { quickConvertCapture = null },
             containerColor = colors.surface,
@@ -644,7 +672,7 @@ fun ExploreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "原念头：${cap.rawText.take(90)}",
+                        text = "原念头：${cleanMarkdownPreview(cap.rawText).take(90)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkTertiary,
                     )
@@ -686,7 +714,7 @@ fun ExploreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = cap.rawText.take(80),
+                        text = cleanMarkdownPreview(cap.rawText).take(80),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                         maxLines = 2,
@@ -719,6 +747,96 @@ fun ExploreScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { linkingCapture = null }) { Text("关闭", color = colors.inkSecondary) }
+            },
+        )
+    }
+
+    // 3b. 星图任意点对点手动连线弹窗（可将任意念头、经验、主题直接相连并持久化）
+    manualLinkingNode?.let { sourceNode ->
+        val candidateTargets = remember(data.topics, data.thoughts, data.experiences, sourceNode) {
+            buildList {
+                data.topics.filter { it.id != sourceNode.id }.forEach {
+                    add(Triple(it.id, "主题 · ${it.title}", StarKind.TOPIC))
+                }
+                (data.thoughts + data.experiences)
+                    .distinctBy { it.id }
+                    .filter { it.id != sourceNode.id }
+                    .take(18)
+                    .forEach { cap ->
+                        val kind = if (cap.kind == "experience") StarKind.EXPERIENCE else StarKind.THOUGHT
+                        val prefix = if (kind == StarKind.EXPERIENCE) "经验 · " else "念头 · "
+                        add(Triple(cap.id, prefix + cleanMarkdownFirstLine(cap.rawText, maxChars = 28), kind))
+                    }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { manualLinkingNode = null },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("建立星图连线", color = colors.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "起点：${sourceNode.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (candidateTargets.isEmpty()) {
+                        Text("暂无其他可连接的星体，先多记一条念头或建一个主题吧。", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            candidateTargets.forEach { (targetId, label, kind) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.surfaceSecondary)
+                                        .clickable {
+                                            viewModel.linkNodesManually(sourceNode.id, targetId, label)
+                                            manualLinkingNode = null
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when (kind) {
+                                                    StarKind.TOPIC -> colors.accent
+                                                    StarKind.EXPERIENCE -> colors.toneAmber
+                                                    StarKind.THOUGHT -> colors.toneSage
+                                                }
+                                            ),
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { manualLinkingNode = null }) { Text("关闭", color = colors.inkSecondary) }
             },
         )
     }
@@ -969,67 +1087,32 @@ private fun PipelineStageCell(
 }
 
 /**
- * 拾念独创：「拾起一条沉睡念头」唤醒卡，让想法自然走向第一步行动。
+ * 拾念独创：「拾起一条沉睡念头」展开内容区（放在可折叠小组件内，清洗 Markdown 展示）。
  */
 @Composable
-private fun DormantThoughtSparkCard(
+private fun DormantThoughtSparkContent(
     thought: CaptureEntity,
-    dormantTotal: Int,
     onShuffle: () -> Unit,
     onConvertAction: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
     val colors = ShinianTheme.colors
-    ShinianCard(
-        contentPadding = PaddingValues(18.dp),
-        onClick = onOpenDetail,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceSecondary.copy(alpha = 0.65f))
+            .clickable(onClick = onOpenDetail)
+            .padding(14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.toneAmber),
-                )
-                Text(
-                    text = "拾起一条沉睡念头 · 待迈出第一步 ($dormantTotal)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.surfaceSecondary)
-                    .clickable(onClick = onShuffle)
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Outlined.Shuffle, contentDescription = "换一条", tint = colors.inkSecondary, modifier = Modifier.size(13.dp))
-                    Text("换一条", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
         Text(
-            text = thought.rawText,
+            text = cleanMarkdownPreview(thought.rawText),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.ink,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1040,24 +1123,35 @@ private fun DormantThoughtSparkCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.inkTertiary,
             )
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.solid)
-                    .clickable(onClick = onConvertAction)
-                    .padding(horizontal = 13.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(Icons.Outlined.TaskAlt, contentDescription = null, tint = colors.onSolid, modifier = Modifier.size(14.dp))
-                Text("拆成行动", style = MaterialTheme.typography.labelMedium, color = colors.onSolid)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.surface)
+                        .clickable(onClick = onShuffle)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("换一条", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.solid)
+                        .clickable(onClick = onConvertAction)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.TaskAlt, contentDescription = null, tint = colors.onSolid, modifier = Modifier.size(13.dp))
+                    Text("拆成行动", style = MaterialTheme.typography.labelSmall, color = colors.onSolid)
+                }
             }
         }
     }
 }
 
 /**
- * 拾念独创：纯原生 Jetpack Compose Canvas 交互式「知识星图」（100% 真实 Room 关联数据）。
+ * 拾念独创：纯原生 Jetpack Compose Canvas 多维连线「知识星图」（手动连线 + 主题归属 + 实践链 + 真实关键词共现）。
  */
 @Composable
 private fun KnowledgeConstellationCard(
@@ -1065,92 +1159,42 @@ private fun KnowledgeConstellationCard(
     thoughts: List<CaptureEntity>,
     experiences: List<CaptureEntity>,
     members: List<TopicMemberEntity>,
+    attempts: List<AttemptEntity>,
+    manualLinks: List<KnowledgeLinkEntity>,
     onlyOrphans: Boolean,
+    showSemanticLinks: Boolean,
     selectedNodeId: String?,
     onToggleOrphans: (Boolean) -> Unit,
+    onToggleSemanticLinks: (Boolean) -> Unit,
     onSelectNode: (String?) -> Unit,
     onOpenCaptureDetail: (String) -> Unit,
     onRequestLinkCapture: (CaptureEntity) -> Unit,
+    onRequestManualLink: (StarNode) -> Unit,
+    onRemoveManualLink: (String) -> Unit,
 ) {
     val colors = ShinianTheme.colors
 
-    // 基于真实数据库实体计算星图节点与连线坐标（确定性几何布局，无随机闪烁）
-    val linkedCaptureIds = remember(members) { members.map { it.captureId }.toSet() }
-    val allCaptures = remember(thoughts, experiences) { (thoughts + experiences).take(18) }
-
-    val (nodes, edges) = remember(topics, allCaptures, members, onlyOrphans) {
-        val nodeList = mutableListOf<StarNode>()
-        val edgeList = mutableListOf<StarEdge>()
-
-        val visibleTopics = if (onlyOrphans) emptyList() else topics.take(6)
-        val topicCenters = mutableMapOf<String, Pair<Float, Float>>()
-
-        visibleTopics.forEachIndexed { idx, topic ->
-            val angle = (2.0 * PI * idx / visibleTopics.size.coerceAtLeast(1)) - PI / 2
-            val ringR = if (visibleTopics.size == 1) 0f else 0.23f
-            val cx = (0.5f + ringR * cos(angle).toFloat()).coerceIn(0.18f, 0.82f)
-            val cy = (0.48f + ringR * sin(angle).toFloat()).coerceIn(0.22f, 0.78f)
-            topicCenters[topic.id] = cx to cy
-            nodeList.add(
-                StarNode(
-                    id = topic.id,
-                    title = topic.title,
-                    subtitle = topic.description?.take(60) ?: "主题星群 · 点选查看关联念头",
-                    kind = StarKind.TOPIC,
-                    normX = cx,
-                    normY = cy,
-                    radiusDp = 12f,
-                )
-            )
-        }
-
-        val membersByCapture = members.groupBy { it.captureId }
-        val filteredCaptures = if (onlyOrphans) {
-            allCaptures.filter { it.id !in linkedCaptureIds }
-        } else {
-            allCaptures
-        }
-
-        var orphanIdx = 0
-        filteredCaptures.forEachIndexed { i, cap ->
-            val attachedTopicId = membersByCapture[cap.id]?.firstOrNull { it.topicId in topicCenters }?.topicId
-            val isOrphan = cap.id !in linkedCaptureIds
-            val (nx, ny) = if (attachedTopicId != null && !onlyOrphans) {
-                val (tcx, tcy) = topicCenters[attachedTopicId]!!
-                val a = (i * 1.45) + 0.4
-                val r = 0.14f + (i % 2) * 0.045f
-                (tcx + r * cos(a).toFloat()).coerceIn(0.09f, 0.91f) to
-                    (tcy + r * sin(a).toFloat()).coerceIn(0.12f, 0.88f)
-            } else {
-                val count = filteredCaptures.size.coerceAtLeast(1)
-                val a = (2.0 * PI * orphanIdx / count) + 0.35
-                orphanIdx++
-                val r = if (visibleTopics.isEmpty()) 0.30f else 0.39f
-                (0.5f + r * cos(a).toFloat()).coerceIn(0.1f, 0.9f) to
-                    (0.5f + r * sin(a).toFloat()).coerceIn(0.14f, 0.86f)
-            }
-
-            nodeList.add(
-                StarNode(
-                    id = cap.id,
-                    title = cap.rawText.lineSequence().firstOrNull()?.take(28).orEmpty(),
-                    subtitle = cap.rawText,
-                    kind = if (cap.kind == "experience") StarKind.EXPERIENCE else StarKind.THOUGHT,
-                    normX = nx,
-                    normY = ny,
-                    radiusDp = if (cap.kind == "experience") 8.5f else 7f,
-                    isOrphan = isOrphan,
-                )
-            )
-            if (attachedTopicId != null && !onlyOrphans) {
-                edgeList.add(StarEdge(attachedTopicId, cap.id))
-            }
-        }
-        nodeList to edgeList
+    val graph = remember(topics, thoughts, experiences, members, attempts, manualLinks, onlyOrphans, showSemanticLinks) {
+        KnowledgeStarGraphEngine.build(
+            topics = topics,
+            thoughts = thoughts,
+            experiences = experiences,
+            members = members,
+            attempts = attempts,
+            manualLinks = manualLinks,
+            onlyOrphans = onlyOrphans,
+            showSemanticLinks = showSemanticLinks,
+        )
     }
-
+    val nodes = graph.nodes
+    val edges = graph.edges
     val selectedNode = nodes.firstOrNull { it.id == selectedNodeId } ?: nodes.firstOrNull()
-    val captureById = remember(allCaptures) { allCaptures.associateBy { it.id } }
+    val allCaptures = remember(thoughts, experiences) { (thoughts + experiences).associateBy { it.id } }
+    val nodeById = remember(nodes) { nodes.associateBy { it.id } }
+    val selectedEdges = remember(selectedNode, edges) {
+        if (selectedNode == null) emptyList()
+        else edges.filter { it.fromId == selectedNode.id || it.toId == selectedNode.id }
+    }
 
     ShinianCard(contentPadding = PaddingValues(18.dp)) {
         Row(
@@ -1163,32 +1207,47 @@ private fun KnowledgeConstellationCard(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Icon(Icons.Outlined.Hub, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                Text("知识星图", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Column {
+                    Text("知识星图", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                    Text(
+                        text = "${nodes.size} 颗星 · ${edges.size} 条真实连线",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkTertiary,
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StarFilterPill("全部星域", !onlyOrphans) { onToggleOrphans(false) }
-                StarFilterPill("孤立念头", onlyOrphans) { onToggleOrphans(true) }
+                StarFilterPill("语义线", showSemanticLinks && !onlyOrphans) {
+                    if (onlyOrphans) onToggleOrphans(false)
+                    onToggleSemanticLinks(!showSemanticLinks)
+                }
+                StarFilterPill("孤立星", onlyOrphans) { onToggleOrphans(!onlyOrphans) }
             }
         }
         Spacer(Modifier.height(10.dp))
 
-        // 交互式星图画布
+        // 交互式多维连线星图画布
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
+                .height(280.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(if (colors.isDark) Color(0xFF07080A) else colors.backgroundElevated),
+                .background(if (colors.isDark) Color(0xFF07090D) else colors.backgroundElevated),
         ) {
             if (nodes.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (onlyOrphans) "太棒了，所有念头都已连入主题星群" else "记录念头或创建主题后，星图将自动生长",
+                        text = if (onlyOrphans) "太棒了，所有星体都已连入知识网络" else "记录念头或创建主题后，星图与连线将自动生长",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkTertiary,
                     )
                 }
             } else {
+                val labelPaint = remember(colors.isDark) {
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        textAlign = android.graphics.Paint.Align.CENTER
+                    }
+                }
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1201,7 +1260,7 @@ private fun KnowledgeConstellationCard(
                                 }
                                 if (hit != null) {
                                     val dist = hypot(tapOffset.x - hit.normX * w, tapOffset.y - hit.normY * h)
-                                    if (dist <= 90f) {
+                                    if (dist <= 96f) {
                                         onSelectNode(hit.id)
                                     }
                                 }
@@ -1210,39 +1269,83 @@ private fun KnowledgeConstellationCard(
                 ) {
                     val w = size.width
                     val h = size.height
-                    val nodeMap = nodes.associateBy { it.id }
-
-                    // 背景微弱同心星轨
                     val center = Offset(w * 0.5f, h * 0.5f)
-                    listOf(0.22f, 0.39f).forEach { frac ->
+
+                    // 1. 背景微弱同心星轨
+                    listOf(0.22f, 0.40f).forEach { frac ->
                         drawCircle(
                             color = colors.border,
                             radius = minOf(w, h) * frac,
                             center = center,
                             style = Stroke(
-                                width = 1f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 8f), 0f),
+                                width = 0.8.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 9f), 0f),
                             ),
                         )
                     }
 
-                    // 真实关联连线
+                    // 2. 清晰优雅的微弧多维连线（修复旧版 1.2px 过细过淡问题，肉眼一目了然）
+                    val semanticDash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
                     edges.forEach { e ->
-                        val a = nodeMap[e.fromId] ?: return@forEach
-                        val b = nodeMap[e.toId] ?: return@forEach
+                        val a = nodeById[e.fromId] ?: return@forEach
+                        val b = nodeById[e.toId] ?: return@forEach
+                        val start = Offset(a.normX * w, a.normY * h)
+                        val end = Offset(b.normX * w, b.normY * h)
                         val highlighted = selectedNode?.id == e.fromId || selectedNode?.id == e.toId
-                        drawLine(
-                            color = if (highlighted) colors.accent.copy(alpha = 0.72f) else colors.borderStrong,
-                            start = Offset(a.normX * w, a.normY * h),
-                            end = Offset(b.normX * w, b.normY * h),
-                            strokeWidth = if (highlighted) 2.5f else 1.2f,
+
+                        // 计算微弧控制点，让星体之间的连线自带天体星轨质感且减少交叉遮挡
+                        val mid = Offset((start.x + end.x) * 0.5f, (start.y + end.y) * 0.5f)
+                        val dx = end.x - start.x
+                        val dy = end.y - start.y
+                        val dist = hypot(dx, dy).coerceAtLeast(1f)
+                        val bendSign = if ((e.fromId.hashCode() xor e.toId.hashCode()) and 1 == 0) 1f else -1f
+                        val curveOffset = (dist * 0.10f).coerceAtMost(24.dp.toPx()) * bendSign
+                        val ctrl = Offset(mid.x - (dy / dist) * curveOffset, mid.y + (dx / dist) * curveOffset)
+                        val edgePath = Path().apply {
+                            moveTo(start.x, start.y)
+                            quadraticTo(ctrl.x, ctrl.y, end.x, end.y)
+                        }
+
+                        val baseColor = when (e.kind) {
+                            StarEdgeKind.MANUAL -> colors.accent
+                            StarEdgeKind.TOPIC_MEMBER -> colors.toneSage
+                            StarEdgeKind.PRACTICE_CHAIN -> colors.toneAmber
+                            StarEdgeKind.SEMANTIC_KEYWORD -> colors.toneSlate
+                        }
+                        val lineAlpha = when {
+                            highlighted -> 0.92f
+                            e.kind == StarEdgeKind.MANUAL -> 0.72f
+                            e.kind == StarEdgeKind.TOPIC_MEMBER -> 0.62f
+                            else -> if (colors.isDark) 0.46f else 0.42f
+                        }
+                        val strokeWidthPx = if (highlighted) 2.4.dp.toPx() else 1.45.dp.toPx()
+
+                        if (highlighted) {
+                            drawPath(
+                                path = edgePath,
+                                color = baseColor.copy(alpha = 0.24f),
+                                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
+                        drawPath(
+                            path = edgePath,
+                            color = baseColor.copy(alpha = lineAlpha),
+                            style = Stroke(
+                                width = strokeWidthPx,
+                                cap = StrokeCap.Round,
+                                pathEffect = if (e.kind == StarEdgeKind.SEMANTIC_KEYWORD) semanticDash else null,
+                            ),
                         )
                     }
 
-                    // 绘制每个真实节点
+                    // 3. 绘制星体与名称微标签
+                    val connectedToSelected = selectedEdges.flatMap { listOf(it.fromId, it.toId) }.toSet()
+                    labelPaint.textSize = 10.5.sp.toPx()
+
                     nodes.forEach { node ->
                         val pos = Offset(node.normX * w, node.normY * h)
                         val isSelected = selectedNode?.id == node.id
+                        val isNeighbor = node.id in connectedToSelected
                         val nodeColor = when (node.kind) {
                             StarKind.TOPIC -> colors.accent
                             StarKind.EXPERIENCE -> colors.toneAmber
@@ -1250,93 +1353,191 @@ private fun KnowledgeConstellationCard(
                         }
                         val baseR = node.radiusDp.dp.toPx()
 
-                        if (isSelected || node.kind == StarKind.TOPIC) {
+                        if (isSelected || node.kind == StarKind.TOPIC || isNeighbor) {
                             drawCircle(
-                                color = nodeColor.copy(alpha = if (isSelected) 0.26f else 0.14f),
-                                radius = baseR * if (isSelected) 2.1f else 1.65f,
+                                color = nodeColor.copy(alpha = if (isSelected) 0.30f else 0.16f),
+                                radius = baseR * if (isSelected) 2.2f else 1.65f,
                                 center = pos,
                             )
                         }
                         drawCircle(
                             color = nodeColor,
-                            radius = if (isSelected) baseR * 1.2f else baseR,
+                            radius = if (isSelected) baseR * 1.22f else baseR,
                             center = pos,
                         )
                         if (isSelected) {
                             drawCircle(
-                                color = colors.onAccent.copy(alpha = 0.85f),
+                                color = colors.onAccent.copy(alpha = 0.90f),
                                 radius = baseR * 0.42f,
                                 center = pos,
+                            )
+                        }
+
+                        // 为主题主星、选中节点及邻接节点绘制极简星体名，避免满屏无名盲点
+                        if (isSelected || isNeighbor || node.kind == StarKind.TOPIC || nodes.size <= 8) {
+                            val shortTitle = node.title.take(8)
+                            labelPaint.color = if (isSelected) colors.ink.toArgb() else colors.inkSecondary.toArgb()
+                            drawContext.canvas.nativeCanvas.drawText(
+                                shortTitle,
+                                pos.x,
+                                (pos.y + baseR + 13.dp.toPx()).coerceAtMost(h - 24.dp.toPx()),
+                                labelPaint,
                             )
                         }
                     }
                 }
 
-                // 星图左下角极简图例
+                // 星图左下角极简图例（实线关联 / 虚线语义共现）
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LegendDot("主题", colors.accent)
-                    LegendDot("已关联", colors.toneSage)
+                    LegendDot("念头", colors.toneSage)
                     LegendDot("经验", colors.toneAmber)
-                    LegendDot("孤立", colors.inkSecondary)
+                    LegendDot("语义虚线", colors.toneSlate)
                 }
             }
         }
 
-        // 选中星体节点的交互信息浮条
+        // 选中星体的交互详情、连线依据列表与一键手动连线按钮
         if (selectedNode != null) {
             Spacer(Modifier.height(12.dp))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(colors.surfaceSecondary)
-                    .clickable {
-                        if (selectedNode.kind != StarKind.TOPIC) {
-                            onOpenCaptureDetail(selectedNode.id)
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (selectedNode.kind != StarKind.TOPIC) {
+                                onOpenCaptureDetail(selectedNode.id)
+                            }
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (selectedNode.kind) {
+                                StarKind.TOPIC -> "主题主星 · ${selectedNode.title}"
+                                StarKind.EXPERIENCE -> "经验星体 · ${selectedNode.title}"
+                                StarKind.THOUGHT -> selectedNode.title
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = selectedNode.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkTertiary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // 该星体已连接的边与关联依据
+                if (selectedEdges.isNotEmpty()) {
+                    ShinianDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        selectedEdges.take(4).forEach { edge ->
+                            val otherId = if (edge.fromId == selectedNode.id) edge.toId else edge.fromId
+                            val otherNode = nodeById[otherId]
+                            if (otherNode != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.surface)
+                                        .clickable { onSelectNode(otherNode.id) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.accent, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "${otherNode.title} · ${edge.reason}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (edge.manualLinkId != null) {
+                                        Text(
+                                            text = "解绑",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.danger,
+                                            modifier = Modifier
+                                                .clickable { onRemoveManualLink(edge.manualLinkId) }
+                                                .padding(start = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when (selectedNode.kind) {
-                            StarKind.TOPIC -> "主题主星 · ${selectedNode.title}"
-                            StarKind.EXPERIENCE -> "经验星体 · ${selectedNode.title}"
-                            StarKind.THOUGHT -> selectedNode.title
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = selectedNode.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkTertiary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                val capObj = captureById[selectedNode.id]
-                if (capObj != null && topics.isNotEmpty() && selectedNode.isOrphan) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
+
+                // 操作按钮行：手动连到任意另一颗星 + 归入主题 / 查看正文
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(999.dp))
                             .background(colors.accent)
-                            .clickable { onRequestLinkCapture(capObj) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .clickable { onRequestManualLink(selectedNode) }
+                            .padding(vertical = 8.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("连主题", style = MaterialTheme.typography.labelSmall, color = colors.onAccent)
+                        Icon(Icons.Outlined.Link, contentDescription = null, tint = colors.onAccent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("连到另一颗星", style = MaterialTheme.typography.labelMedium, color = colors.onAccent)
+                    }
+                    val capObj = allCaptures[selectedNode.id]
+                    if (capObj != null) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.surface)
+                                .clickable {
+                                    if (topics.isNotEmpty() && selectedNode.isOrphan) {
+                                        onRequestLinkCapture(capObj)
+                                    } else {
+                                        onOpenCaptureDetail(capObj.id)
+                                    }
+                                }
+                                .padding(vertical = 8.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (topics.isNotEmpty() && selectedNode.isOrphan) "连入主题" else "打开阅读",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.ink,
+                            )
+                        }
                     }
                 }
             }
@@ -1427,7 +1628,7 @@ private fun DailyGrowthRiverCard(
             Spacer(Modifier.height(6.dp))
             entry.thoughts.take(3).forEachIndexed { idx, cap ->
                 Text(
-                    text = cap.rawText,
+                    text = cleanMarkdownPreview(cap.rawText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkSecondary,
                     maxLines = 2,
@@ -1495,7 +1696,7 @@ private fun AttemptCard(
         if (!attempt.resultText.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = attempt.resultText.orEmpty(),
+                text = cleanMarkdownPreview(attempt.resultText.orEmpty()),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
                 maxLines = 3,

@@ -67,7 +67,7 @@ export interface RuntimeConfig {
   runtimeMode: RuntimeMode;
   /** 缺省 '127.0.0.1'。 */
   host?: string;
-  /** 0 = 由 OS 动态分配（createApp 负责回报实际端口）。 */
+  /** 0 = 动态分配，回环监听使用浏览器可用的高端口。createApp 回报实际端口。 */
   port?: number;
   /** 静态站点目录；`null` = 不注册静态路由（桌面模式通常为 null 或由壳层自带站点）。 */
   clientDir?: string | null;

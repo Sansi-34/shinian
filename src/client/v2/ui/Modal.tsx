@@ -1,6 +1,6 @@
 // V2 弹层：portal 到 .v2-root（避免被模块 overflow 裁切，同时保住颜色 token），
 // 支持 Esc / 点遮罩关闭、键盘 Tab 焦点循环（Focus Trap）与关闭后焦点自动返还。
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import styles from './Modal.module.css';
 import { v2PortalHost } from './portalHost';
@@ -25,6 +25,7 @@ export default function Modal({
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const closeFromKeyboard = useEffectEvent(onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -32,7 +33,7 @@ export default function Modal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        closeFromKeyboard();
         return;
       }
       if (e.key === 'Tab' && panelRef.current) {
@@ -62,7 +63,7 @@ export default function Modal({
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const focusTimer = window.setTimeout(() => {
-      if (!panelRef.current) return;
+      if (!panelRef.current || panelRef.current.contains(document.activeElement)) return;
       const auto = panelRef.current.querySelector<HTMLElement>('[autofocus], input, textarea, select');
       (auto ?? panelRef.current).focus();
     }, 0);
@@ -74,7 +75,7 @@ export default function Modal({
         opener.focus();
       }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

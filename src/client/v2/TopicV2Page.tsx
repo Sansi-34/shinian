@@ -205,12 +205,12 @@ export default function TopicV2Page() {
           id: p.id,
           step: p.step,
           question: p.openQuestions?.trim() || p.problems?.trim() || '',
-          kind: p.openQuestions?.trim() ? '尚未解决的问题' : '实践遇到的问题',
+          kind: p.openQuestions?.trim() ? '尚未解决的问题' : '行动遇到的问题',
           updatedAt: p.updatedAt,
         })),
     [topicPractices]
   );
-  // 合并独立实践（无 captureId 挂在主题下）与成员尝试，避免漏显首页快速记录的主题实践
+  // 合并独立行动（无 captureId 挂在主题下）与成员行动，避免漏显首页快速记录的主题行动
   const mergedPracticeHistory = useMemo(() => {
     const seen = new Set(attempts.map((a) => a.id));
     const extras = topicPractices.filter((p) => !seen.has(p.id));
@@ -218,7 +218,7 @@ export default function TopicV2Page() {
   }, [attempts, topicPractices]);
   const openAttempts = useMemo(() => attempts.filter((a) => a.state === 'todo' || a.state === 'in_progress'), [attempts]);
   const doneAttempts = useMemo(() => attempts.filter((a) => Boolean(a.resultText?.trim()) || a.state === 'done'), [attempts]);
-  // 契约规定：「下次继续」只能固定已有的未完成尝试（todo / in_progress）
+  // 契约规定：「下次继续」只能固定已有的未完成行动（todo / in_progress）
   const selectableAttempts = useMemo(
     () => attempts.filter((a) => a.state === 'todo' || a.state === 'in_progress'),
     [attempts]
@@ -626,7 +626,7 @@ export default function TopicV2Page() {
       }
       statusLeft={
         topic
-          ? `${members.length} 条记录 · ${plans.length} 份计划 · ${attempts.length} 次尝试${topic.lastAttemptAt ? ' · 上次 ' + dayLabel(topic.lastAttemptAt, tz, todayDateKey(tz)) : ''}`
+          ? `${members.length} 条记录 · ${plans.length} 份计划 · ${attempts.length} 次行动${topic.lastAttemptAt ? ' · 上次 ' + dayLabel(topic.lastAttemptAt, tz, todayDateKey(tz)) : ''}`
           : '加载中'
       }
       statusRight={<span>{topic?.archivedAt ? '已归档' : '进行中'}</span>}
@@ -783,7 +783,7 @@ export default function TopicV2Page() {
               {(
                 [
                   ['all', '全部视图'],
-                  ['practice', `实践与成败 (${openAttempts.length + doneAttempts.length + mergedPracticeHistory.length})`],
+                  ['practice', `行动与成败 (${openAttempts.length + doneAttempts.length + mergedPracticeHistory.length})`],
                   ['plan', `规划与下一步 (${plans.length + drafts.length})`],
                   ['knowledge', `经验、问题与资料 (${experienceMembers.length + openQuestionItems.length + linkedResources.length})`],
                 ] as const
@@ -958,8 +958,8 @@ export default function TopicV2Page() {
           )}
 
           {(topicView === 'all' || topicView === 'practice') && (
-          <Module title="进行中的尝试" count={openAttempts.length}>
-            {openAttempts.length === 0 && <p className="v2-state">主题成员下没有进行中的尝试。</p>}
+          <Module title="进行中的行动" count={openAttempts.length}>
+            {openAttempts.length === 0 && <p className="v2-state">主题成员下没有进行中的行动。</p>}
             {openAttempts.map((a, i) => (
               <Row
                 key={a.id}
@@ -975,9 +975,9 @@ export default function TopicV2Page() {
           )}
 
           {(topicView === 'all' || topicView === 'practice') && (
-          <Module title="有结果的尝试" count={doneAttempts.length + mergedPracticeHistory.length} defaultOpen={doneAttempts.length + mergedPracticeHistory.length > 0}>
+          <Module title="有结果的行动" count={doneAttempts.length + mergedPracticeHistory.length} defaultOpen={doneAttempts.length + mergedPracticeHistory.length > 0}>
             {doneAttempts.length === 0 && mergedPracticeHistory.length === 0 && (
-              <p className="v2-state">还没有记录结果的实践。在首页「记录实践」关联此主题，或推进计划步骤即可自然沉淀。</p>
+              <p className="v2-state">还没有记录结果的行动。在首页「记录行动」关联此主题，或推进计划步骤即可自然沉淀。</p>
             )}
             {mergedPracticeHistory.map((p, i) => (
               <Row
@@ -986,8 +986,8 @@ export default function TopicV2Page() {
                 time={dayLabel(p.updatedAt, tz, todayDateKey(tz))}
                 to={topicAwareHref('/attempt/' + p.id, currentTopicNav)}
                 title={p.resultText || p.step}
-                sub={`实践：${p.step.slice(0, 36)}`}
-                side={<Pill kind="done">已记录实践</Pill>}
+                sub={`行动：${p.step.slice(0, 36)}`}
+                side={<Pill kind="done">已记录行动</Pill>}
               />
             ))}
             {doneAttempts.map((a, i) => (
@@ -997,7 +997,7 @@ export default function TopicV2Page() {
                 time={a.observedAt ? dayLabel(a.observedAt, tz, todayDateKey(tz)) : '—'}
                 to={topicAwareHref('/attempt/' + a.id, currentTopicNav)}
                 title={a.resultText || a.step}
-                sub={'尝试：' + a.step.slice(0, 36)}
+                sub={'行动：' + a.step.slice(0, 36)}
                 side={<Pill kind={attemptStatus(a).kind}>{attemptStatus(a).label}</Pill>}
               />
             ))}
@@ -1007,7 +1007,7 @@ export default function TopicV2Page() {
           {(topicView === 'all' || topicView === 'knowledge') && (
           <Module title="已沉淀经验" count={experienceMembers.length} defaultOpen={experienceMembers.length > 0}>
             {experienceMembers.length === 0 ? (
-              <p className="v2-state">还没有归入本主题的经验笔记。可从实践详情整理经验，或用右栏「+ 收一条记录」归入。</p>
+              <p className="v2-state">还没有归入本主题的经验笔记。可从行动详情整理经验，或用右栏「+ 收一条记录」归入。</p>
             ) : (
               experienceMembers.map((m, i) => (
                 <Row
@@ -1197,7 +1197,7 @@ export default function TopicV2Page() {
       {/* 固定下次继续 */}
       <Modal
         open={modal === 'next'}
-        title="固定下次继续的尝试"
+        title="固定下次继续的行动"
         onClose={() => setModal(null)}
         width={560}
       >
@@ -1206,11 +1206,11 @@ export default function TopicV2Page() {
             {modalError}
           </p>
         )}
-        <p className="v2-groupNote">固定的尝试会显示在主题顶部和首页；它被取消或删除时会自动清空。</p>
+        <p className="v2-groupNote">固定的行动会显示在主题顶部和首页；它被取消或删除时会自动清空。</p>
         <Button onClick={() => void setNext(null)} disabled={busy || !next}>
           取消固定
         </Button>
-        {selectableAttempts.length === 0 && <p className="v2-groupNote">这个主题下还没有可选的尝试。</p>}
+        {selectableAttempts.length === 0 && <p className="v2-groupNote">这个主题下还没有可选的行动。</p>}
         {selectableAttempts.map((a) => (
           <div key={a.id} className="v2-candRow">
             <span className="v2-candText">
@@ -1241,12 +1241,12 @@ export default function TopicV2Page() {
             {modalError}
           </p>
         )}
-        <p>删除主题只删除这层归类，里面的记录和尝试都会保留。</p>
+        <p>删除主题只删除这层归类，里面的记录和行动都会保留。</p>
         <ul className="v2-conflictList">
           <li>成员记录 {deletePreview?.memberCount ?? '…'} 条</li>
           <li>念头 {deletePreview?.thoughtCount ?? '…'} 条</li>
           <li>经验 {deletePreview?.experienceCount ?? '…'} 份</li>
-          <li>这些成员的尝试 {deletePreview?.attemptCount ?? '…'} 次</li>
+          <li>这些成员的行动 {deletePreview?.attemptCount ?? '…'} 次</li>
         </ul>
       </Modal>
 

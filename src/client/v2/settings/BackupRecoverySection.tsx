@@ -7,7 +7,7 @@
  *  - 恢复密钥仅保护主密钥信封（用于换机/重装恢复加密凭据），绝不宣称「数据库静态加密」；
  *  - 主密钥明文永远不经 IPC 返回渲染进程；口令在提交后立即从组件状态清空。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   OfflineBackupSummaryItem,
   OfflineRestoreResult,
@@ -27,7 +27,6 @@ import Pill from '../ui/Pill';
 import styles from '../SettingsV2Page.module.css';
 
 const PASSPHRASE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const LAST_RESTORE_STORAGE_KEY = 'shinian.desktop.lastRestoreResult.v1';
 
 function generateClientRecoveryPassphrase(): string {
   const bytes = new Uint8Array(24);
@@ -81,20 +80,12 @@ export default function BackupRecoverySection() {
 
   // 备份清单与恢复状态
   const [backups, setBackups] = useState<OfflineBackupSummaryItem[]>([]);
+  const listRequest = useRef(0);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [confirmBundlePath, setConfirmBundlePath] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const [lastRestoreResult, setLastRestoreResult] = useState<OfflineRestoreResult | null>(() => {
-    try {
-      const raw = sessionStorage.getItem(LAST_RESTORE_STORAGE_KEY);
-      if (!raw) return null;
-      sessionStorage.removeItem(LAST_RESTORE_STORAGE_KEY);
-      return JSON.parse(raw) as OfflineRestoreResult;
-    } catch {
-      return null;
-    }
-  });
+  const [lastRestoreResult, setLastRestoreResult] = useState<OfflineRestoreResult | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
   // 恢复密钥导出状态
@@ -113,13 +104,23 @@ export default function BackupRecoverySection() {
   const [importResult, setImportResult] = useState<RecoveryKeyImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const receipt = workspace.lastMaintenance;
+    setLastRestoreResult(receipt?.kind === 'restore' ? receipt.result : null);
+    setRestoreError(null);
+  }, [workspace.generation, workspace.lastMaintenance]);
+
   const refreshBackups = useCallback(async () => {
     if (!isDesktop) return;
+    const requestId = ++listRequest.current;
+    setConfirmBundlePath(null);
     setLoadingBackups(true);
     setListError(null);
     const res = await listOfflineBackupsDesktop();
+    if (requestId !== listRequest.current) return;
     setLoadingBackups(false);
     if (!res.ok) {
+      setBackups([]);
       setListError(describeDesktopError(res.error).headline);
       return;
     }
@@ -129,19 +130,21 @@ export default function BackupRecoverySection() {
   useEffect(() => {
     if (!isDesktop) return;
     void refreshBackups();
-  }, [isDesktop, refreshBackups, lastBackupResult]);
+    return () => { listRequest.current += 1; };
+  }, [isDesktop, refreshBackups, lastBackupResult, workspace.generation, workspace.vault?.vaultPath]);
 
   const handleTriggerBackup = async () => {
     await triggerOfflineBackup();
     await refreshBackups();
   };
 
-  const handleConfirmRestore = async (bundlePath: string) => {
-    if (restoring || backupRunning || workspaceTransitionBusy) return;
+  const handleConfirmRestore = async (item: OfflineBackupSummaryItem) => {
+    if (restoring || loadingBackups || backupRunning || workspaceTransitionBusy ||
+        !item.restorable || !item.manifestSha256 || confirmBundlePath !== item.bundlePath) return;
     setRestoring(true);
     setRestoreError(null);
     setLastRestoreResult(null);
-    const res = await restoreOfflineBackupDesktop(bundlePath);
+    const res = await restoreOfflineBackupDesktop(item.bundlePath, item.manifestSha256);
     setRestoring(false);
     setConfirmBundlePath(null);
     if (!res.ok) {
@@ -152,14 +155,9 @@ export default function BackupRecoverySection() {
     }
     setLastRestoreResult(res.value);
     if (!res.value.ok) {
-      setRestoreError(res.value.message);
       pushNotice('warn', res.value.message);
+      await refreshBackups();
       return;
-    }
-    try {
-      sessionStorage.setItem(LAST_RESTORE_STORAGE_KEY, JSON.stringify(res.value));
-    } catch {
-      /* ignore */
     }
     pushNotice('ok', '停机恢复已完成，正在重新加载工作空间数据…');
     await refreshBackups();
@@ -274,7 +272,7 @@ export default function BackupRecoverySection() {
             {lastBackupResult && (
               <div className={styles.backupMeta}>
                 <p>
-                  状态：<strong>{lastBackupResult.ok ? '成功' : '未完成'}</strong>
+                  上次备份：<strong>{lastBackupResult.ok ? '成功' : '未完成'}</strong>
                   {lastBackupResult.mode ? ` · 模式：${lastBackupResult.mode}` : ''}
                   {typeof lastBackupResult.fileCount === 'number'
                     ? ` · 文件数：${lastBackupResult.fileCount}（含附件 ${lastBackupResult.attachmentCount ?? 0} 个 · ${formatBytes(lastBackupResult.totalBytes ?? 0)}）`
@@ -310,11 +308,19 @@ export default function BackupRecoverySection() {
             <Pill kind={backups.length > 0 ? 'active' : 'idle'}>共 {backups.length} 份</Pill>
           </div>
           <p className={styles.note}>
-            恢复前会先对备份包执行全量逐文件 SHA-256 校验，并自动将当前数据备份为一份 <code>pre-restore-*</code> 安全回滚点；如遇异常会自动回滚，绝不留下半截损坏库。
+            列表会检查文件是否齐全、大小和工作空间身份。恢复前会逐文件核对 SHA-256，并将当前数据另存为 <code>pre-restore-*</code> 安全回滚点。若自动回滚未完成，请保留原件和回滚点。
           </p>
 
           {listError && <p className={styles.warnBox}>{listError}</p>}
           {restoreError && <p className={styles.errBox}>{restoreError}</p>}
+          {lastRestoreResult && !lastRestoreResult.ok && (
+            <div className={styles.errBox} role="alert">
+              <p><strong>上次恢复未完成。</strong>{lastRestoreResult.message}</p>
+              {lastRestoreResult.safetyBackupPath && (
+                <p className={styles.mono}>恢复前安全回滚点：{lastRestoreResult.safetyBackupPath}</p>
+              )}
+            </div>
+          )}
           {lastRestoreResult && lastRestoreResult.ok && (
             <div className={styles.okBox}>
               <p>
@@ -332,7 +338,7 @@ export default function BackupRecoverySection() {
           ) : (
             <div className={styles.backupList}>
               {backups.map((item) => {
-                const confirming = confirmBundlePath === item.bundlePath;
+                const confirming = item.restorable && confirmBundlePath === item.bundlePath;
                 return (
                   <div key={item.bundlePath} className={styles.backupItem}>
                     <div className={styles.rowBetween}>
@@ -345,13 +351,13 @@ export default function BackupRecoverySection() {
                       {item.restorable ? (
                         <Button
                           variant="ghost"
-                          disabled={busy}
+                          disabled={busy || loadingBackups}
                           onClick={() => setConfirmBundlePath(confirming ? null : item.bundlePath)}
                         >
                           {confirming ? '取消' : '恢复到此版本'}
                         </Button>
                       ) : (
-                        <span className={styles.mutedTag}>仅留档</span>
+                        <span className={styles.mutedTag}>{item.kind === 'pre-migration' ? '仅留档' : '无法恢复'}</span>
                       )}
                     </div>
                     <p className={styles.note}>
@@ -373,10 +379,10 @@ export default function BackupRecoverySection() {
                         <div className={styles.actions}>
                           <Button
                             variant="primary"
-                            disabled={busy}
-                            onClick={() => void handleConfirmRestore(item.bundlePath)}
+                            disabled={busy || loadingBackups}
+                            onClick={() => void handleConfirmRestore(item)}
                           >
-                            {restoring ? '正在验签并停机恢复…' : '确认停机恢复'}
+                            {restoring ? '正在校验备份并恢复…' : '确认停机恢复'}
                           </Button>
                           <Button variant="ghost" disabled={restoring} onClick={() => setConfirmBundlePath(null)}>
                             取消

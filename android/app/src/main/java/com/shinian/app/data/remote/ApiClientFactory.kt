@@ -96,6 +96,8 @@ class PersistentSessionCookieJar(
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         // 同步/Agent 路径绝不覆盖或写入普通会话 Cookie
         if (url.encodedPath.contains("/api/agent/v1/")) return
+        val allowedHost = preferences.getLatestServerUrlSync().toHttpUrlOrNull()?.host
+        if (allowedHost != null && !url.host.equals(allowedHost, ignoreCase = true)) return
         val sessionCookie = cookies.firstOrNull { it.name == SESSION_COOKIE_NAME } ?: return
         if (sessionCookie.value.isBlank() || sessionCookie.expiresAt <= System.currentTimeMillis()) {
             cachedSessionToken = null
@@ -110,6 +112,10 @@ class PersistentSessionCookieJar(
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         if (url.encodedPath.contains("/api/agent/v1/")) {
+            return emptyList()
+        }
+        val allowedHost = preferences.getLatestServerUrlSync().toHttpUrlOrNull()?.host
+        if (allowedHost != null && !url.host.equals(allowedHost, ignoreCase = true)) {
             return emptyList()
         }
         ensureLoaded()
@@ -148,6 +154,26 @@ object ApiClientFactory {
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * 创建完全隔离的临时 OkHttpClient：
+     * - 绑定固定目标 serverUrl，不读取/修改全局 AppPreferences；
+     * - 使用 CookieJar.NO_COOKIES，严禁携带或保存旧会话 Cookie；
+     * - 适用于：候选新地址连通性探测、配对后单独校验 /api/agent/v1/sync/status、以及绑定工作空间定向同步通道。
+     */
+    fun createIsolatedClient(serverUrl: String): OkHttpClient {
+        return OkHttpClient.Builder()
+            .addInterceptor(DynamicBaseUrlInterceptor { serverUrl })
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun createIsolatedService(serverUrl: String): ShinianApiService {
+        return createService(createIsolatedClient(serverUrl))
     }
 
     fun createService(okHttpClient: OkHttpClient, placeholderBaseUrl: String = "http://localhost/"): ShinianApiService {

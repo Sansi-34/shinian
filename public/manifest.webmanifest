@@ -1,0 +1,47 @@
+{
+  "name": "拾念 SHINIAN · 多端 AI 个人成长工作台",
+  "short_name": "拾念",
+  "description": "拾念连接手机、电脑与自托管云端。随手记下想法，排进日程，随时补上结果，再和 AI 伙伴一起回顾。支持离线记录与按需同步，后续计划接入 Personal Agent。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#19191b",
+  "theme_color": "#19191b",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "首页对话与今日清单",
+      "short_name": "首页",
+      "url": "/"
+    },
+    {
+      "name": "成长日记",
+      "short_name": "日记",
+      "url": "/diary"
+    },
+    {
+      "name": "多端同步设置",
+      "short_name": "同步",
+      "url": "/settings?section=sync"
+    }
+  ]
+}

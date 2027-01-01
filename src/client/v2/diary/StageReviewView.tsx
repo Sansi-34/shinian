@@ -34,6 +34,7 @@ interface StageReviewViewProps {
   initialReviewId?: string | null;
   onReviewsChanged: () => void;
   onInspectReview: (review: ReviewPublic | null) => void;
+  aiReady?: boolean;
 }
 
 function recordHref(rec: ReviewRecord): string {
@@ -57,6 +58,7 @@ export default function StageReviewView({
   initialReviewId,
   onReviewsChanged,
   onInspectReview,
+  aiReady,
 }: StageReviewViewProps) {
   const [preset, setPreset] = useState<ReviewPreset>('7d');
   const [customFromDate, setCustomFromDate] = useState(() => shiftDateKey(todayKey, -13));
@@ -303,7 +305,7 @@ export default function StageReviewView({
         </div>
 
         <Link to="/review" className={styles.textAction}>
-          打开完整回顾页 →
+          经典回顾页（兼容） →
         </Link>
       </div>
 
@@ -365,7 +367,7 @@ export default function StageReviewView({
           </div>
         ) : !rangeData || rangeData.records.length === 0 ? (
           <p className={styles.quietEmpty}>
-            {computedRange.startKey} 至 {computedRange.endKey} 期间还没有已保存的念头、实践或引用记录。
+            {computedRange.startKey} 至 {computedRange.endKey} 期间还没有已保存的念头、行动或引用记录。
           </p>
         ) : (
           <>
@@ -373,7 +375,7 @@ export default function StageReviewView({
             <div className={styles.quietMetricsRow}>
               <span>念头 {rangeData.stats.capturesCreated}</span>
               <span>·</span>
-              <span>实践尝试 {rangeData.stats.attemptsStarted}</span>
+              <span>行动 {rangeData.stats.attemptsStarted}</span>
               <span>·</span>
               <span>观察结果 {rangeData.stats.resultsRecorded}</span>
               <span>·</span>
@@ -391,7 +393,7 @@ export default function StageReviewView({
                 [
                   ['all', `全部 (${rangeData.records.length})`],
                   ['capture', '念头'],
-                  ['attempt', '实践与结果'],
+                  ['attempt', '行动与结果'],
                   ['reference', '引用'],
                 ] as const
               ).map(([k, label]) => (
@@ -414,7 +416,7 @@ export default function StageReviewView({
                       {rec.type === 'capture'
                         ? '念头'
                         : rec.type === 'attempt'
-                          ? '实践'
+                          ? '行动'
                           : '引用'}
                     </span>
                     <Link to={recordHref(rec)} className={styles.recordTitleLink}>
@@ -447,9 +449,20 @@ export default function StageReviewView({
                   若只需要自行阅读上方记录，完全不必点击。生成前会先展示将要发送给模型的记录范围，由你确认。
                 </p>
               </div>
-              <Button disabled={previewLoading || generating} onClick={() => void handlePreviewAi()}>
-                {previewLoading ? '正在统计范围…' : '预览 AI 总结范围'}
-              </Button>
+              <div className={styles.inlineBtnRow}>
+                <Button
+                  disabled={previewLoading || generating || aiReady === false}
+                  title={aiReady === false ? '尚未配置或启用 AI 模型，或当前处于离线模式' : undefined}
+                  onClick={() => void handlePreviewAi()}
+                >
+                  {previewLoading ? '正在统计范围…' : '预览 AI 总结范围'}
+                </Button>
+                {aiReady === false && (
+                  <span className={styles.mutedCount}>
+                    未配置 AI · <Link to="/settings?section=ai" className={styles.textAction}>去设置</Link>
+                  </span>
+                )}
+              </div>
             </div>
 
             {preview && (
@@ -572,7 +585,7 @@ export default function StageReviewView({
               {(
                 [
                   ['真实观察', activeReview.content.observations],
-                  ['实践与尝试', activeReview.content.attempts],
+                  ['行动与结果', activeReview.content.attempts],
                   ['线索联系', activeReview.content.connections],
                   ['可参考经验', activeReview.content.experiences],
                 ] as const

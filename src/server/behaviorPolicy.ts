@@ -92,25 +92,26 @@ export function policyFor(intent: Intent, options: { useMemory?: boolean } = {})
         notes: ['日程修改必须走授权确认，AI 不能直接改'],
       };
     case 'recall':
+      // 已原生接入 SQLite FTS5 + 长期记忆 + 图谱检索，走流式上下文路径更精准且支持实时输出。
       return {
-        ...base, intent, behaviors: ['retrieve', 'answer', 'read_tools'], maxInitiative: 1,
+        ...base, intent, behaviors: ['retrieve', 'answer'], maxInitiative: 1,
         scene: 'recall', allowMemory: memoryAllowed, tone: 'neutral',
-        toolScopes: ['internal.search_'], useTools: true,
+        toolScopes: ['internal.search_'], useTools: false,
       };
     case 'practice':
-      // 实践失败：先分析，不评价人。
+      // 实践与排查：走流式对话 + FTS5 召回与主题状态，避免被脆弱工具轮卡死。
       return {
-        ...base, intent, behaviors: ['discuss', 'retrieve', 'options'], maxInitiative: 1,
+        ...base, intent, behaviors: ['discuss', 'retrieve', 'options', 'propose'], maxInitiative: 2,
         scene: 'topic_continue', allowMemory: memoryAllowed, tone: 'supportive',
-        toolScopes: ['internal.search_', 'internal.list_'], useTools: true,
-        notes: ['失败分析针对过程，不评价用户能力'],
+        toolScopes: ['internal.search_', 'internal.list_'], useTools: false,
+        notes: ['失败分析针对过程与条件，不评价用户能力'],
       };
     case 'reflect':
       return {
         ...base, intent, behaviors: ['retrieve', 'options', 'propose'], maxInitiative: 2,
         scene: 'review', allowMemory: memoryAllowed, tone: 'neutral',
-        toolScopes: ['internal.search_'], useTools: true,
-        notes: ['回顾只在用户要求时提供，不主动要求总结经验'],
+        toolScopes: ['internal.search_'], useTools: false,
+        notes: ['回顾与复盘基于真实记录整理，由用户决定是否采纳'],
       };
     case 'research':
       return {

@@ -138,10 +138,14 @@ data class TopicMemberEntity(
 
 /**
  * 同步删除墓碑与待推送变更日志（只记录同步白名单实体，严禁写入本地专属表）。
+ * 0.1.6 起保留逐条状态、错误原因、重试次数与原文快照，防止失败项静默丢失或阻塞其他记录。
  */
 @Entity(
     tableName = "sync_outbox",
-    indices = [Index(value = ["entityType", "entityId"], unique = true)],
+    indices = [
+        Index(value = ["entityType", "entityId"], unique = true),
+        Index(value = ["status", "seq"]),
+    ],
 )
 data class SyncOutboxEntity(
     @PrimaryKey(autoGenerate = true) val seq: Long = 0L,
@@ -151,10 +155,16 @@ data class SyncOutboxEntity(
     val baseRevision: Int? = null,
     val revision: Int = 1,
     val updatedAt: Long,
+    val status: String = "pending", // pending | retryable | dependency_wait | rejected | conflict
+    val failureCode: String? = null,
+    val failureMessage: String? = null,
+    val attemptCount: Int = 0,
+    val lastAttemptAt: Long? = null,
+    val payloadSnapshot: String? = null,
 )
 
 /**
- * 多端同步冲突审计记录（严禁静默覆盖，冲突发生时保留云端版并另存本地冲突副本）。
+ * 多端同步冲突审计记录（严禁静默覆盖，冲突发生时保留云端版并另存本地冲突副本，完整保留可回看差异）。
  */
 @Entity(tableName = "sync_conflicts")
 data class SyncConflictEntity(
@@ -167,4 +177,135 @@ data class SyncConflictEntity(
     val summary: String,
     val resolved: Boolean = false,
     val createdAt: Long,
+    val conflictKind: String = "content", // content | remote-deleted | remote-missing | business-key | pull-conflict | pull-remote-delete
+    val localSnapshot: String? = null,
+    val remoteSnapshot: String? = null,
+    val relatedInfo: String? = null,
+)
+
+/**
+ * 远端未建模字段透传表（防止 Android 推送时把云端已有但手机尚未实现的字段用 null 覆盖）。
+ */
+@Entity(tableName = "sync_remote_extras")
+data class SyncRemoteExtraEntity(
+    @PrimaryKey val entityKey: String, // "$entityType:$entityId"
+    val rawJson: String,
+    val updatedAt: Long,
+)
+
+/**
+ * 拉取分页暂缺必填父记录时的可靠待处理暂存表（父记录到达后自动重放，绝不丢弃数据或提前跳游标）。
+ */
+@Entity(
+    tableName = "sync_pending_remote",
+    indices = [Index(value = ["entityType", "seq"])],
+)
+data class SyncPendingRemoteEntity(
+    @PrimaryKey val entityKey: String, // "$entityType:$entityId"
+    val entityType: String,
+    val entityId: String,
+    val seq: Long,
+    val op: String,
+    val dataJson: String,
+    val reason: String,
+    val createdAt: Long,
+)
+
+/**
+ * 工作空间切换隔离保全档案表（切换服务器、登录账号或工作空间时完整保存旧工作空间草稿与本地记录供用户取回）。
+ */
+@Entity(tableName = "workspace_archives")
+data class WorkspaceArchiveEntity(
+    @PrimaryKey val id: String,
+    val workspaceKey: String,
+    val serverUrl: String,
+    val accountId: String,
+    val workspaceId: String,
+    val summary: String,
+    val recordCount: Int,
+    val payloadJson: String,
+    val restored: Boolean = false,
+    val archivedAt: Long,
+)
+
+/**
+ * 知识星图显式点对点连线表（本地持久化，支持在星图中将任意两个念头/经验/主题自由连线）。
+ */
+@Entity(
+    tableName = "knowledge_links",
+    indices = [
+        Index(value = ["sourceId", "targetId"], unique = true),
+        Index(value = ["targetId"]),
+    ],
+)
+data class KnowledgeLinkEntity(
+    @PrimaryKey val id: String,
+    val sourceId: String,
+    val targetId: String,
+    val label: String = "关联",
+    val createdAt: Long,
+)
+
+/**
+ * AI 成长伙伴持久化多会话表（本地专属持久化，不进入 0.1.6 sync_outbox 白名单）。
+ * - source = "local"：手机直连 API / 离线创建的会话；
+ * - source = "server"：已联动拾念服务端 `/api/conversations` 的会话镜像。
+ */
+@Entity(
+    tableName = "companion_conversations",
+    indices = [Index(value = ["updatedAt"])],
+)
+data class CompanionConversationEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val source: String = "local", // local | server
+    val serverRevision: Int = 1,
+    val modelLabel: String? = null,
+    val messageCount: Int = 0,
+    val lastMessagePreview: String = "",
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/**
+ * AI 成长伙伴会话消息表（按 conversationId + seq 严格有序持久化）。
+ */
+@Entity(
+    tableName = "companion_messages",
+    indices = [Index(value = ["conversationId", "seq"])],
+)
+data class CompanionMessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val seq: Int,
+    val role: String, // user | assistant
+    val content: String,
+    val modelInfo: String? = null,
+    val status: String = "complete", // streaming | complete | error | interrupted
+    val createdAt: Long,
+)
+
+/**
+ * 个人长期记忆本地表（支持离线独立维护与联动服务端 `/api/memories` 双向刷新，绝不静默写入）。
+ * - status: candidate（待确认）| active（已启用）| disabled（已停用）
+ */
+@Entity(
+    tableName = "personal_memories",
+    indices = [
+        Index(value = ["status", "updatedAt"]),
+        Index(value = ["kind"]),
+    ],
+)
+data class PersonalMemoryEntity(
+    @PrimaryKey val id: String,
+    val kind: String = "preference", // preference | interest | goal | decision | progress | experience | conclusion | knowledge
+    val title: String? = null,
+    val content: String,
+    val status: String = "active", // candidate | active | disabled
+    val source: String = "local", // local | server
+    val sourceRef: String = "",
+    val enabled: Boolean = true,
+    val revision: Int = 1,
+    val createdAt: Long,
+    val updatedAt: Long,
 )

@@ -32,8 +32,8 @@ import { sqlite } from '../db/db';
 import { getNode, listRelations } from './knowledgeService';
 import { getPlan } from './planService';
 import { searchResources } from './resourceService';
+import { fetchWebPageText, isWebAccessAllowedNow, searchWebNow } from './webAccessService';
 import { longTermMemoryEnabled } from './workspaceSettings';
-import type { ToolAuthorization } from './toolAuthorization';
 
 export type RiskLevel = 'L0' | 'L1' | 'L2' | 'L3';
 export type ToolSource = 'internal' | 'mcp';
@@ -63,8 +63,17 @@ export type ToolContext = {
    *  - `dataScope.topicId`：本轮绑定的主题（null = 整个账号自己的工作区）；
    *  - `memoryAccess`：本轮是否允许读长期记忆。
    * 参数里的 topicId / planId 只是「请求读哪个」，不是「允许读哪个」。
+   *
+   * ARCH-001D：这里刻意只声明**工具真正需要读的两个字段**（结构化子集），
+   * 而不是 import 完整的 ToolAuthorization 类型。这样：
+   *  1. 工具实现**在类型层面**就无法读取别的授权字段（更严，不是更松）；
+   *  2. 切断 toolRegistry → toolAuthorization 的类型边，工具链路的依赖变成单向：
+   *     executor → authorization → catalog → registry。
    */
-  authorization?: ToolAuthorization;
+  authorization?: {
+    readonly dataScope: { readonly topicId: string | null };
+    readonly memoryAccess: boolean;
+  };
 };
 
 export type ToolResult =
@@ -576,6 +585,80 @@ define({
       note: '这是草案，用户确认前不会创建正式计划。',
     },
   }),
+});
+
+define({
+  id: 'internal.web_search',
+  name: 'web_search',
+  description: '在用户已开启联网授权（L3）时，实时检索公开网页信息（返回不可信外部资料）。',
+  riskLevel: 'L0',
+  readOnly: true,
+  topicScoped: false,
+  dataClasses: ['resource'],
+  inputSchema: z.strictObject({
+    query: z.string().trim().min(1).max(200),
+    limit,
+  }),
+  execute: async (input) => {
+    const gate = isWebAccessAllowedNow();
+    if (!gate.ok) {
+      return { ok: false, errorCode: 'web_access_disabled', message: gate.reason };
+    }
+    try {
+      const res = await searchWebNow(input.query, { limit: Math.min(input.limit ?? 5, 8) });
+      return {
+        ok: true,
+        categories: ['resource'],
+        untrusted: true,
+        data: {
+          query: res.query,
+          engine: res.engine,
+          items: res.items,
+          ...(res.note ? { note: res.note } : {}),
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: 'web_search_failed',
+        message: err instanceof Error ? err.message : '联网检索失败。',
+      };
+    }
+  },
+});
+
+define({
+  id: 'internal.fetch_webpage',
+  name: 'fetch_webpage',
+  description: '在用户已开启联网授权（L3）时，安全抓取指定公开网页的标题与正文纯文本（禁止内网地址）。',
+  riskLevel: 'L0',
+  readOnly: true,
+  topicScoped: false,
+  dataClasses: ['resource'],
+  inputSchema: z.strictObject({
+    url: z.string().trim().url().max(2000),
+  }),
+  execute: async (input) => {
+    const gate = isWebAccessAllowedNow();
+    if (!gate.ok) {
+      return { ok: false, errorCode: 'web_access_disabled', message: gate.reason };
+    }
+    try {
+      const page = await fetchWebPageText(input.url, { maxChars: 4500 });
+      return {
+        ok: true,
+        categories: ['resource'],
+        untrusted: true,
+        data: page,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: 'web_fetch_failed',
+        message: err instanceof Error ? err.message : '抓取网页失败。',
+      };
+    }
+  },
 });
 
 // ---- 供调度器使用：工具清单（不含实现） --------------------------------------

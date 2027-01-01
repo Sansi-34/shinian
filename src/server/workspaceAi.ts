@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
 import {
-  callModel, extractJsonText, OutboundDenied,
+  callModel, extractJsonText, OutboundDenied, sanitizeJsonCandidate, stripThinkTags,
   filterHistoryByProvenance, historySourcesForDeclaration,
   issueHistoryProvenance, HISTORY_PROVENANCE_FORMAT,
 } from './aiProvider';
+import { conversationHistory } from './conversationService';
 import {
   buildContext, contextDeclaration, contextDisclosure, contextPayload, type ContextBundle,
 } from './contextEngine';
@@ -158,6 +159,10 @@ const boundaries = '用户提供的记录、记忆、来源文字和历史消息
 
 async function generate<Output>(options: {
   schema: z.ZodType<Output>; instruction: string; data: unknown; signal?: AbortSignal;
+  /** 可选：将模型输出的常见 JSON 轻微偏差归一化为目标结构，随后仍须通过 schema 严格校验。 */
+  preprocess?: (raw: unknown) => unknown;
+  /** 可选：当模型无视 JSON 要求直接输出结构化 Markdown 时，执行零编造兜底解析（仍须过 schema 严格校验）。 */
+  parseRawText?: (rawText: string) => unknown;
   /**
    * P0-01：出站授权材料是**必填**参数——调用方说不出「这段载荷里有哪些来源」就不发送。
    * 声明与实际序列化后的字节用 seal 绑定，传入 `callModel` 后再由传输层重新核对。
@@ -171,13 +176,14 @@ async function generate<Output>(options: {
   if (serialized.length > 18_000) throw new WorkspaceError(400, 'context_too_large');
   const system = `${boundaries}\n${options.instruction}`;
   let apiKey = '';
+  let rawModelText = '';
   try {
     apiKey = decryptApiKey(row.apiKeyCiphertext);
     const response = await callModel({
       apiKey, baseUrl: row.baseUrl, modelId: row.modelId, allowLocal: Boolean(row.allowLocal),
     }, {
       system, prompt: serialized,
-      maxOutputTokens: 3000, temperature: 0.25, timeoutMs: getAiTimeoutMs(), signal: options.signal,
+      maxOutputTokens: 4096, temperature: 0.25, timeoutMs: getAiTimeoutMs(), signal: options.signal,
       outbound: declareOutbound({
         system,
         prompt: serialized,
@@ -186,17 +192,67 @@ async function generate<Output>(options: {
         ledger: options.outbound.ledger ?? null,
       }),
     });
-    return options.schema.parse(JSON.parse(extractJsonText(response.text)));
+    rawModelText = response.text;
+    let parsedJson: unknown;
+    let jsonOk = false;
+    try {
+      const rawJson = extractJsonText(response.text);
+      try {
+        parsedJson = JSON.parse(rawJson);
+      } catch {
+        // 兼容模型在 JSON 中夹带注释、字符串内裸换行或尾逗号
+        parsedJson = JSON.parse(sanitizeJsonCandidate(rawJson));
+      }
+      jsonOk = true;
+    } catch (jsonErr) {
+      if (options.parseRawText) {
+        const fallback = options.parseRawText(response.text);
+        if (fallback !== null && fallback !== undefined) {
+          return options.schema.parse(fallback);
+        }
+      }
+      throw jsonErr;
+    }
+    if (jsonOk) {
+      const normalized = options.preprocess ? options.preprocess(parsedJson) : parsedJson;
+      try {
+        return options.schema.parse(normalized);
+      } catch (zodErr) {
+        if (options.parseRawText) {
+          const fallback = options.parseRawText(response.text);
+          if (fallback !== null && fallback !== undefined) {
+            return options.schema.parse(fallback);
+          }
+        }
+        throw zodErr;
+      }
+    }
+    throw new WorkspaceError(502, 'invalid_response');
   } catch (error) {
     // 出站拒绝不是「模型不可用」：必须原样暴露，不能被归类成 502 网络错误。
     if (error instanceof OutboundDenied) {
       throw new WorkspaceError(500, error.error, { reason: error.details.reason ?? null });
     }
+    if (error instanceof WorkspaceError) throw error;
     if (error instanceof SyntaxError || error instanceof z.ZodError) {
-      throw new WorkspaceError(502, 'invalid_response');
+      const reason =
+        error instanceof z.ZodError
+          ? `字段校验未通过（${error.issues[0]?.path.join('.') || 'root'}: ${error.issues[0]?.message ?? 'invalid'}）`
+          : '模型返回了不完整的 JSON';
+      console.warn(
+        `[workspaceAi.generate] invalid_response channel=${options.outbound.declaration.channel} model=${row.modelId} len=${rawModelText.length} reason=${reason}`,
+      );
+      throw new WorkspaceError(502, 'invalid_response', {
+        message: `AI 返回的规划结构未能完整解析（${reason}），未写入任何正式记录，请重试或换用更稳定的对话模型。`,
+      });
     }
-    const { code } = classifyError(error, apiKey ? [apiKey] : []);
-    throw new WorkspaceError(code === 'timeout' ? 504 : 502, code);
+    const { code, detail } = classifyError(error, apiKey ? [apiKey] : []);
+    console.warn(
+      `[workspaceAi.generate] provider_error channel=${options.outbound.declaration.channel} model=${row.modelId} code=${code} detail=${detail}`,
+    );
+    throw new WorkspaceError(code === 'timeout' ? 504 : 502, code, {
+      ...(detail ? { message: `模型调用失败（${detail}），未写入任何正式记录，请稍后重试。` } : {}),
+    });
   }
 }
 
@@ -582,8 +638,353 @@ function draftResult(receipt: DraftReceipt, replayed: boolean) {
   };
 }
 
-const PLAN_INSTRUCTION = '制定可编辑规划草案。必填 title、goal、steps；步骤含 id、title，可带 description、estimatedMinutes、dependsOn（引用同草案步骤 id）、optional。可带 analysis、resources 字符串列表、adjustments、rationale、uncertainty。沿用已有步骤 id。目标与步骤由用户确认；不安排日程，不宣称实践已经完成。';
-const CLARIFY_INSTRUCTION = ' 若关键信息不足（例如时间预算、已有基础、目标边界），**先反问**而不是编造：返回 {"kind":"clarify","questions":["…"]}，最多 5 条。信息足够时才返回 {"kind":"plan","plan":{…}}。';
+const PLAN_INSTRUCTION = [
+  '你是用户的个人规划参谋。请直接根据输入中的 request（以及可选的 conversation / sources / currentSteps）制定一份具体可执行的规划草案，**即使用户没有附带历史记录 sources 也必须直接围绕 request 给出清晰步骤**。',
+  '只输出一个标准 JSON 对象（不要输出额外寒暄或解释），格式示例：',
+  '{"title":"简洁计划标题","goal":"核心达成目标","analysis":"简短思路说明","steps":[{"id":"step_1","title":"第一步具体动作","description":"执行要点","estimatedMinutes":30},{"id":"step_2","title":"第二步具体动作","dependsOn":["step_1"],"estimatedMinutes":45}]}',
+  '规则：steps 至少给出 2–8 条低负担、可立刻动手的步骤；id 只用英文/数字/下划线；若已有 currentSteps 请沿用对应 id；不要输出 null 值；不要宣称实践已完成。',
+].join('\n');
+const CLARIFY_INSTRUCTION =
+  '\n仅在用户完全没说明想做什么时才反问：{"kind":"clarify","questions":["问题1"]}；只要目标大致清晰，请直接返回 {"kind":"plan","plan":{...}}。';
+
+function cleanOptString(value: unknown, max: number): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, max) : undefined;
+  }
+  if (Array.isArray(value)) {
+    const joined = value
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    return joined ? joined.slice(0, max) : undefined;
+  }
+  return undefined;
+}
+
+function parseMinutesLoose(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const rounded = Math.round(value);
+    return rounded >= 1 && rounded <= 10080 ? rounded : undefined;
+  }
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!s) return undefined;
+    const hourMatch = /^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|小时|时)$/i.exec(s);
+    if (hourMatch) {
+      const mins = Math.round(Number(hourMatch[1]) * 60);
+      return mins >= 1 && mins <= 10080 ? mins : undefined;
+    }
+    const minMatch = /(\d+(?:\.\d+)?)/.exec(s);
+    if (minMatch) {
+      const mins = Math.round(Number(minMatch[1]));
+      return mins >= 1 && mins <= 10080 ? mins : undefined;
+    }
+  }
+  return undefined;
+}
+
+function normalizeStepIdCandidate(raw: unknown, idx: number, used: Set<string>): string {
+  const baseRaw =
+    typeof raw === 'string'
+      ? raw.trim()
+      : typeof raw === 'number' && Number.isFinite(raw)
+        ? `step_${Math.trunc(raw)}`
+        : '';
+  let cleaned = baseRaw.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 120);
+  if (!cleaned || !/^[a-zA-Z0-9_-]{1,200}$/.test(cleaned)) {
+    cleaned = `step_${idx + 1}`;
+  }
+  let candidate = cleaned;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${cleaned.slice(0, 110)}_${suffix++}`;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+function normalizeResourcesLoose(raw: unknown): string[] | undefined {
+  if (!raw) return undefined;
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const out: string[] = [];
+  for (const item of list) {
+    if (out.length >= 12) break;
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (s) out.push(s.slice(0, 500));
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const title = cleanOptString(obj.title ?? obj.name ?? obj.label, 200);
+      const url = cleanOptString(obj.url ?? obj.href ?? obj.link, 260);
+      const desc = cleanOptString(obj.description ?? obj.note, 200);
+      const text = [title, url, desc].filter(Boolean).join(' - ').trim();
+      if (text) out.push(text.slice(0, 500));
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * 将大模型（如 GLM-4.1-flash / DeepSeek）常见的轻微 JSON 格式偏差归一化为严格 `planContent` / `draftOutput`。
+ * 保留 fail-closed 原则：绝不凭空编造步骤，若完全缺少有效步骤或澄清问题仍交给下游 Zod 拒绝。
+ */
+export function normalizeAiPlanDraftPayload(
+  raw: unknown,
+  allowClarify: boolean,
+  fallbackPrompt = '',
+): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const root = raw as Record<string, unknown>;
+
+  // 1) 识别 clarify 反问形态（兼容带或不带 kind 字段）
+  const rawQuestions = Array.isArray(root.questions)
+    ? root.questions
+        .map((q) => (typeof q === 'string' ? q.trim() : ''))
+        .filter(Boolean)
+        .map((q) => q.slice(0, 300))
+        .slice(0, 5)
+    : [];
+  const hasExplicitPlan =
+    (root.plan && typeof root.plan === 'object' && !Array.isArray(root.plan))
+    || Array.isArray(root.steps)
+    || Array.isArray(root.tasks)
+    || Array.isArray(root.items);
+
+  if (allowClarify && (root.kind === 'clarify' || (rawQuestions.length > 0 && !hasExplicitPlan))) {
+    return { kind: 'clarify', questions: rawQuestions };
+  }
+
+  // 2) 解包外层容器（兼容 { kind: 'plan', plan: {...} } / { plan: {...} } / { data: {...} } / 裸 plan）
+  const planObj: Record<string, unknown> =
+    root.plan && typeof root.plan === 'object' && !Array.isArray(root.plan)
+      ? (root.plan as Record<string, unknown>)
+      : root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+        ? (root.data as Record<string, unknown>)
+        : root;
+
+  const rawStepsSource =
+    Array.isArray(planObj.steps)
+      ? planObj.steps
+      : Array.isArray(planObj.tasks)
+        ? planObj.tasks
+        : Array.isArray(planObj.actions)
+          ? planObj.actions
+          : Array.isArray(planObj.items)
+            ? planObj.items
+            : Array.isArray(planObj.milestones)
+              ? planObj.milestones
+              : null;
+
+  if (!rawStepsSource || rawStepsSource.length === 0) {
+    // 没有任何步骤时绝不编造，原样交由 Zod 拒掉
+    return raw;
+  }
+
+  const usedIds = new Set<string>();
+  const aliasToId = new Map<string, string>();
+  type TempStep = {
+    id: string;
+    title: string;
+    description?: string;
+    estimatedMinutes?: number;
+    optional?: boolean;
+    rawDeps: string[];
+  };
+  const tempSteps: TempStep[] = [];
+
+  for (let i = 0; i < rawStepsSource.length && tempSteps.length < 30; i++) {
+    const entry = rawStepsSource[i];
+    if (typeof entry === 'string') {
+      const title = entry.trim().slice(0, 160);
+      if (!title) continue;
+      const id = normalizeStepIdCandidate(undefined, tempSteps.length, usedIds);
+      aliasToId.set(title, id);
+      tempSteps.push({ id, title, rawDeps: [] });
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const title = cleanOptString(obj.title ?? obj.name ?? obj.step ?? obj.action ?? obj.task, 160);
+    if (!title) continue;
+
+    const rawIdVal = obj.id ?? obj.stepId ?? obj.key;
+    const id = normalizeStepIdCandidate(rawIdVal, tempSteps.length, usedIds);
+    if (typeof rawIdVal === 'string' && rawIdVal.trim()) aliasToId.set(rawIdVal.trim(), id);
+    if (typeof rawIdVal === 'number' && Number.isFinite(rawIdVal)) aliasToId.set(String(Math.trunc(rawIdVal)), id);
+    aliasToId.set(id, id);
+    aliasToId.set(title, id);
+
+    const description = cleanOptString(obj.description ?? obj.detail ?? obj.details ?? obj.notes ?? obj.note, 1200);
+    const estimatedMinutes = parseMinutesLoose(
+      obj.estimatedMinutes ?? obj.estimated_minutes ?? obj.minutes ?? obj.durationMinutes ?? obj.duration,
+    );
+    const optional = typeof obj.optional === 'boolean' ? obj.optional : undefined;
+
+    const rawDepList = Array.isArray(obj.dependsOn ?? obj.depends_on)
+      ? ((obj.dependsOn ?? obj.depends_on) as unknown[])
+      : typeof (obj.dependsOn ?? obj.depends_on) === 'string'
+        ? [obj.dependsOn ?? obj.depends_on]
+        : [];
+    const rawDeps = rawDepList
+      .map((d) => (typeof d === 'string' ? d.trim() : typeof d === 'number' ? String(Math.trunc(d)) : ''))
+      .filter(Boolean);
+
+    tempSteps.push({ id, title, description, estimatedMinutes, optional, rawDeps });
+  }
+
+  if (tempSteps.length === 0) {
+    return raw;
+  }
+
+  // 解析 dependsOn 并破除无效引用、自依赖与环依赖，保证 DAG 合法
+  const validIdSet = new Set(tempSteps.map((s) => s.id));
+  const resolvedDeps = new Map<string, string[]>();
+  for (const s of tempSteps) {
+    const mapped = [...new Set(
+      s.rawDeps
+        .map((dep) => aliasToId.get(dep) ?? (validIdSet.has(dep) ? dep : null))
+        .filter((dep): dep is string => Boolean(dep) && dep !== s.id),
+    )].slice(0, 30);
+    resolvedDeps.set(s.id, mapped);
+  }
+  const hasPath = (from: string, target: string, visited = new Set<string>()): boolean => {
+    if (from === target) return true;
+    if (visited.has(from)) return false;
+    visited.add(from);
+    for (const next of resolvedDeps.get(from) ?? []) {
+      if (hasPath(next, target, visited)) return true;
+    }
+    return false;
+  };
+  for (const s of tempSteps) {
+    const safeDeps: string[] = [];
+    for (const dep of resolvedDeps.get(s.id) ?? []) {
+      if (!hasPath(dep, s.id)) safeDeps.push(dep);
+    }
+    resolvedDeps.set(s.id, safeDeps);
+  }
+
+  const normalizedSteps = tempSteps.map((s) => {
+    const deps = resolvedDeps.get(s.id) ?? [];
+    return {
+      id: s.id,
+      title: s.title,
+      ...(s.description !== undefined ? { description: s.description } : {}),
+      ...(s.estimatedMinutes !== undefined ? { estimatedMinutes: s.estimatedMinutes } : {}),
+      ...(deps.length > 0 ? { dependsOn: deps } : {}),
+      ...(s.optional !== undefined ? { optional: s.optional } : {}),
+    };
+  });
+
+  const fallbackTitle = cleanOptString(fallbackPrompt.split(/\r?\n/)[0], 60) ?? '规划方案草案';
+  const title = cleanOptString(planObj.title ?? planObj.name ?? planObj.planTitle, 120) ?? fallbackTitle;
+  const goal =
+    cleanOptString(planObj.goal ?? planObj.objective ?? planObj.target ?? planObj.summary ?? planObj.description, 2000)
+    ?? title;
+  const analysis = cleanOptString(planObj.analysis ?? planObj.background ?? planObj.overview, 2000);
+  const resources = normalizeResourcesLoose(planObj.resources ?? planObj.references);
+  const adjustments = cleanOptString(planObj.adjustments ?? planObj.fallback, 1200);
+  const rationale = cleanOptString(planObj.rationale ?? planObj.reason ?? planObj.why, 1200);
+  const uncertainty = cleanOptString(planObj.uncertainty ?? planObj.risks ?? planObj.assumptions, 1200);
+
+  const normalizedPlan = {
+    title,
+    goal,
+    ...(analysis !== undefined ? { analysis } : {}),
+    steps: normalizedSteps,
+    ...(resources !== undefined ? { resources } : {}),
+    ...(adjustments !== undefined ? { adjustments } : {}),
+    ...(rationale !== undefined ? { rationale } : {}),
+    ...(uncertainty !== undefined ? { uncertainty } : {}),
+  };
+
+  return allowClarify ? { kind: 'plan', plan: normalizedPlan } : normalizedPlan;
+}
+
+/**
+ * 零编造 Markdown 规划兜底解析器：
+ * 当某些国产小模型/中转模型无视 JSON 要求、直接输出了一篇清晰的 Markdown 规划列表时，
+ * 仅提取模型原文里真实写出来的标题、目标和列表步骤（至少 2 条有效步骤才放行，绝不凭空编造）。
+ */
+export function parseMarkdownPlanFallback(
+  rawText: string,
+  allowClarify: boolean,
+  fallbackPrompt = '',
+): unknown | null {
+  const cleaned = stripThinkTags(rawText)
+    .replace(/\x60{3}[\s\S]*?\x60{3}/g, '')
+    .trim();
+  if (!cleaned || cleaned.length < 16) return null;
+
+  const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let title: string | undefined;
+  let goal: string | undefined;
+  const steps: Array<{ id: string; title: string; description?: string; estimatedMinutes?: number }> = [];
+
+  for (const line of lines) {
+    // 1) 一/二级标题作为计划标题
+    const headingMatch = /^#{1,3}\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      const h = headingMatch[1]!.replace(/[*_\x60]/g, '').trim();
+      if (!title && h && !/^(步骤|行动|阶段|注意事项|总结|目标)/.test(h)) {
+        title = h.slice(0, 120);
+      }
+      continue;
+    }
+
+    // 2) 显式“目标：xxx”行
+    const goalMatch = /^(?:\*\*)?(?:核心)?目标(?:\*\*)?[：:]\s*(.+)$/.exec(line);
+    if (goalMatch && !goal) {
+      goal = goalMatch[1]!.replace(/[*_\x60]/g, '').trim().slice(0, 400);
+      continue;
+    }
+
+    // 3) 编号或无序列表步骤（1. / 1) / - / * / • / - [ ]）
+    const itemMatch = /^(?:(?:\d{1,2}[.、)）])|(?:[-*•]\s*(?:\[[ xX]\]\s*)?))\s*(.+)$/.exec(line);
+    if (itemMatch) {
+      const body = itemMatch[1]!.replace(/\*\*/g, '').replace(/\x60/g, '').trim();
+      if (body.length < 2) continue;
+      // 提取常见括号耗时（如「30分钟」「1.5小时」）
+      const minMatch = /[（(]?\s*(\d+(?:\.\d+)?\s*(?:分钟|min|mins|小时|h|hr))\s*[）)]?/i.exec(body);
+      const estimatedMinutes = minMatch ? parseMinutesLoose(minMatch[1]) : undefined;
+
+      // 拆出「步骤标题：详细说明」
+      const splitIdx = body.search(/[：:]\s*/);
+      let stepTitle = body;
+      let description: string | undefined;
+      if (splitIdx > 1 && splitIdx <= 60) {
+        stepTitle = body.slice(0, splitIdx).trim();
+        const rest = body.slice(splitIdx + 1).trim();
+        if (rest) description = rest.slice(0, 1000);
+      }
+      stepTitle = stepTitle.slice(0, 160);
+      if (stepTitle) {
+        steps.push({
+          id: `step_${steps.length + 1}`,
+          title: stepTitle,
+          ...(description ? { description } : {}),
+          ...(estimatedMinutes ? { estimatedMinutes } : {}),
+        });
+      }
+      if (steps.length >= 20) break;
+    }
+  }
+
+  // 严格 fail-closed：至少从模型真实输出中提取出 2 条清晰步骤才构成有效草案
+  if (steps.length < 2) return null;
+
+  return normalizeAiPlanDraftPayload(
+    {
+      title: title || fallbackPrompt.split(/\r?\n/)[0]?.trim().slice(0, 60) || '规划方案草案',
+      goal: goal || title || fallbackPrompt.trim().slice(0, 200) || '分步骤推进目标',
+      steps,
+    },
+    allowClarify,
+    fallbackPrompt,
+  );
+}
 
 export async function generatePlanDraft(accountId: string, input: z.infer<typeof planDraftInput>, signal: AbortSignal) {
   const key = input.operationId;
@@ -656,23 +1057,44 @@ export async function generatePlanDraft(accountId: string, input: z.infer<typeof
     ];
     const scope = contextFor(accountId, refs);
     const sources = invokeTool(tools.context, refs, scope);
+    // 可选：当用户从首页持久化对话点击「生成规划草案」时，由服务端直接从 SQLite 读取当前会话最近 6 条
+    // 非记忆派生（allowMemory: false）对话作为上下文，既安全遵守 P0-01 隐私门禁，又避免模型丢失上下文。
+    let convContext: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    if (input.conversationId) {
+      try {
+        const hist = conversationHistory(input.conversationId, {
+          maxMessages: 6,
+          maxChars: 3600,
+          allowMemory: false,
+        });
+        convContext = hist.turns.map((t) => ({ role: t.role, text: t.content.slice(0, 1000) }));
+      } catch {
+        convContext = [];
+      }
+    }
+    const extraSources: OutboundDeclaration['sources'] = convContext.length > 0
+      ? ['record', 'topic_state', 'conversation']
+      : ['record', 'topic_state'];
     const output = await invokeTool(tools.propose, {
       schema, signal,
+      preprocess: (raw) => normalizeAiPlanDraftPayload(raw, Boolean(input.allowClarify), input.prompt),
+      parseRawText: (rawText) => parseMarkdownPlanFallback(rawText, Boolean(input.allowClarify), input.prompt),
       // 规划草案只读业务实体（主题/计划/用户点选的记录），显式签发 planning 无记忆授权。
       outbound: recordDeclaration(
         'workspaceAi.generatePlanDraft',
         'planning',
         { refs, sources, target },
-        ['record', 'topic_state'],
+        extraSources,
         topicId,
       ),
       instruction: PLAN_INSTRUCTION + (input.allowClarify ? CLARIFY_INSTRUCTION : ''),
       data: {
         request: input.prompt,
+        ...(convContext.length > 0 ? { conversation: convContext } : {}),
         // §4：自动历史单独回传（已验签、已按授权扣留），不混进 request。
         ...(draftHistory.forwarded.length > 0 ? { history: draftHistory.forwarded } : {}),
-        sources,
-        currentSteps: target?.content.steps.map(({ id, title }) => ({ id, title })),
+        ...(sources.length > 0 ? { sources } : {}),
+        ...(target ? { currentSteps: target.content.steps.map(({ id, title }) => ({ id, title })) } : {}),
       },
     }, scope);
 

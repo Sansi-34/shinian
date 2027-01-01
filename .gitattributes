@@ -1,0 +1,74 @@
+# 拾念 SHINIAN · Git 换行与字节保真契约（ARCH-001H）
+# Git 按「后匹配覆盖先匹配」生效；严禁删除已发布历史迁移的 -text -eol 规则。
+
+# 1. 未来新增数据库迁移与元数据默认统一强制 LF（跨 Windows / Linux 一致，不受 core.autocrlf 影响）
+drizzle/migrations/*.sql text eol=lf
+drizzle/control-migrations/*.sql text eol=lf
+drizzle/migrations/meta/*.json text eol=lf
+drizzle/control-migrations/meta/*.json text eol=lf
+drizzle/expected-migration-resources.json text eol=lf
+docs/architecture/approved-migrations.json text eol=lf
+
+# 2. 跨平台执行脚本、架构基线、共享契约与二进制资源
+.gitattributes text eol=lf
+*.sh text eol=lf
+src/contracts/*.json text eol=lf
+docs/architecture/baseline/*.json text eol=lf
+ci/source-snapshot-whitelist.json text eol=lf
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+
+# 3. ARCH-001G 新增且经审核的迁移显式保留 LF 约束
+drizzle/migrations/0034_attempt_plan_reference.sql text eol=lf
+drizzle/migrations/0035_fts_projection.sql text eol=lf
+
+# 4. 已发布历史迁移与元数据（36 份 SQL + 4 份 meta JSON）：
+#    冻结于 docs/architecture/baseline/migrations.json 与 drizzle/expected-migration-resources.json。
+#    使用 -text -eol 禁止 Git 任何换行过滤（保留文本 diff 可读性），确保 Windows/Linux 所有 autocrlf 下逐字节复现。
+#    其中 0014 / 0015 / 0016 / 0018 冻结原始字节在文件末尾含 1 个 CRLF，严禁规范化为 LF；
+#    仅对这 4 条精确路径启用 whitespace=trailing-space,space-before-tab,cr-at-eol，
+#    豁免冻结行尾 CR 的 diff --check 提示，同时严格保留普通 trailing-space 与 space-before-tab 空白检查。
+drizzle/migrations/0000_fancy_captain_cross.sql -text -eol
+drizzle/migrations/0001_plain_frog_thor.sql -text -eol
+drizzle/migrations/0002_acoustic_mandarin.sql -text -eol
+drizzle/migrations/0003_ai.sql -text -eol
+drizzle/migrations/0004_experience.sql -text -eol
+drizzle/migrations/0005_review.sql -text -eol
+drizzle/migrations/0006_schedules.sql -text -eol
+drizzle/migrations/0007_next_actions.sql -text -eol
+drizzle/migrations/0008_research.sql -text -eol
+drizzle/migrations/0009_ask.sql -text -eol
+drizzle/migrations/0009_sessions.sql -text -eol
+drizzle/migrations/0010_capture_links.sql -text -eol
+drizzle/migrations/0011_experience_notes.sql -text -eol
+drizzle/migrations/0012_topics.sql -text -eol
+drizzle/migrations/0013_ai_assist_logs.sql -text -eol
+drizzle/migrations/0014_workspace_owner.sql -text -eol whitespace=trailing-space,space-before-tab,cr-at-eol
+drizzle/migrations/0015_planning.sql -text -eol whitespace=trailing-space,space-before-tab,cr-at-eol
+drizzle/migrations/0016_practice.sql -text -eol whitespace=trailing-space,space-before-tab,cr-at-eol
+drizzle/migrations/0017_memory_relations.sql -text -eol
+drizzle/migrations/0018_topic_metadata.sql -text -eol whitespace=trailing-space,space-before-tab,cr-at-eol
+drizzle/migrations/0019_plan_provenance.sql -text -eol
+drizzle/migrations/0020_schedule_general.sql -text -eol
+drizzle/migrations/0021_experience_drafts.sql -text -eol
+drizzle/migrations/0022_memory_model.sql -text -eol
+drizzle/migrations/0023_resources.sql -text -eol
+drizzle/migrations/0024_research_explores.sql -text -eol
+drizzle/migrations/0025_mcp_tools.sql -text -eol
+drizzle/migrations/0026_workspace_settings.sql -text -eol
+drizzle/migrations/0027_conversations.sql -text -eol
+drizzle/migrations/0028_growth_diaries.sql -text -eol
+drizzle/migrations/0029_fts5_search.sql -text -eol
+drizzle/migrations/0030_agent_tokens.sql -text -eol
+drizzle/migrations/0031_sync_engine.sql -text -eol
+drizzle/migrations/0032_diary_derived_privacy_scrub.sql -text -eol
+drizzle/migrations/0033_sync_pending_refs.sql -text -eol
+drizzle/control-migrations/0001_control.sql -text -eol
+drizzle/migrations/meta/0000_snapshot.json -text -eol
+drizzle/migrations/meta/0001_snapshot.json -text -eol
+drizzle/migrations/meta/0002_snapshot.json -text -eol
+drizzle/migrations/meta/_journal.json -text -eol

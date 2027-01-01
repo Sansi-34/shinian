@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.shinian.app.core.focus.FocusTimerService
 import com.shinian.app.core.notification.ScheduleReminderScheduler
 import com.shinian.app.core.preferences.AppPreferences
+import com.shinian.app.core.vision.VisionCaptureEngine
 import com.shinian.app.core.voice.VoiceCaptureEngine
 import com.shinian.app.data.local.ShinianDatabase
 import com.shinian.app.data.remote.ApiClientFactory
@@ -14,6 +16,7 @@ import com.shinian.app.data.remote.ShinianApiService
 import com.shinian.app.data.repository.AuthRepository
 import com.shinian.app.data.repository.CaptureRepository
 import com.shinian.app.data.repository.CompanionRepository
+import com.shinian.app.data.repository.MemoryRepository
 import com.shinian.app.data.repository.ScheduleRepository
 import com.shinian.app.data.repository.TodayRepository
 import com.shinian.app.data.sync.SyncEngine
@@ -48,7 +51,11 @@ class AppContainer(application: Application) {
 
     val apiService: ShinianApiService = ApiClientFactory.createService(okHttpClient)
 
-    val syncEngine = SyncEngine(database, preferences, apiService)
+    val syncEngine = SyncEngine(
+        context = application,
+        database = database,
+        preferences = preferences,
+    )
 
     val authRepository = AuthRepository(
         context = application,
@@ -79,6 +86,12 @@ class AppContainer(application: Application) {
         scheduleRepository = scheduleRepository,
     )
 
+    val memoryRepository = MemoryRepository(
+        database = database,
+        preferences = preferences,
+        api = apiService,
+    )
+
     val companionRepository = CompanionRepository(
         database = database,
         preferences = preferences,
@@ -92,6 +105,12 @@ class AppContainer(application: Application) {
         preferences = preferences,
         directHttpClient = directAiHttpClient,
     )
+
+    val visionCaptureEngine = VisionCaptureEngine(
+        context = application,
+        preferences = preferences,
+        directAiHttpClient = directAiHttpClient,
+    )
 }
 
 class ShinianApp : Application() {
@@ -103,6 +122,7 @@ class ShinianApp : Application() {
         ShinianWidgetManager.init(this)
         container = AppContainer(this)
         ScheduleReminderScheduler.ensureChannel(this)
+        FocusTimerService.ensureChannels(this)
         registerDynamicAppShortcuts()
     }
 

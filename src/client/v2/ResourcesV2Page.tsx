@@ -1,5 +1,5 @@
 // 拾念 V2 · 轻量个人资料空间（/resources）
-// 产品定位：收藏有价值的外部资料并自然融入 AI 讨论、主题探索与知识网络，不是网盘或企业文档后台。
+// 产品定位：收藏有价值的资料并自然融入 AI 讨论、主题探索与知识大脑，不是网盘或企业文档后台。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import api, { ApiError } from '../api';
@@ -225,7 +225,7 @@ export default function ResourcesV2Page() {
           <div>
             <h3 className="v2-groupTitle">边界说明</h3>
             <p className="v2-groupNote">
-              外部资料始终与你的个人实践、长期记忆分开标注。AI 讨论只依据可核对原文，不会自动代表你已掌握该知识。
+              资料始终与你的个人行动、个人记忆分开标注。AI 讨论只依据可核对原文，不会自动代表你已掌握该知识。
             </p>
           </div>
         </>
@@ -259,7 +259,7 @@ export default function ResourcesV2Page() {
             onImported={({ resource, duplicate, linkedTopicId }) => {
               setNotice({
                 text: duplicate
-                  ? `资料库已有相同内容的《${resource.title}》，未重复创建。`
+                  ? `个人资料已有相同内容的《${resource.title}》，未重复创建。`
                   : resource.extractionStatus === 'completed'
                     ? `已保存并提取《${resource.title}》原文${linkedTopicId ? '（已关联主题）' : ''}。`
                     : `已保存《${resource.title}》（${resourceExtractionReasonText(
@@ -378,7 +378,7 @@ export default function ResourcesV2Page() {
         {isEmpty && (
           <div className={styles.emptyWrap} data-testid="resources-empty">
             <h2 className={styles.emptyTitle}>
-              {query.trim() || typeFilter !== 'all' ? '没有匹配的资料' : '还没有收藏的外部资料'}
+              {query.trim() || typeFilter !== 'all' ? '没有匹配的资料' : '还没有收藏的资料'}
             </h2>
             <p className={styles.emptyDesc}>
               {query.trim() || typeFilter !== 'all'

@@ -41,6 +41,8 @@ export function toolHumanLabel(toolId: string): string {
   }
   if (toolId === 'internal.list_schedules') return '分析可用日程时间';
   if (toolId === 'internal.search_resources') return '查找外部资料原文';
+  if (toolId === 'internal.web_search') return '实时联网搜索公开资料';
+  if (toolId === 'internal.fetch_webpage') return '抓取并读取网页正文';
   if (toolId === 'internal.propose_memory') return '整理候选记忆建议（待你确认）';
   if (toolId === 'internal.propose_plan') return '整理规划草案建议（待你确认）';
   if (toolId.startsWith('mcp.')) {

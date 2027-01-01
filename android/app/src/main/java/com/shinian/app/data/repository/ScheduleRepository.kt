@@ -1,6 +1,7 @@
 package com.shinian.app.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.shinian.app.core.notification.ScheduleReminderScheduler
 import com.shinian.app.core.preferences.AppMode
 import com.shinian.app.core.preferences.AppPreferences
@@ -69,13 +70,21 @@ class ScheduleRepository(
 ) {
     fun observeAllActive(): Flow<List<ScheduleEntity>> = database.scheduleDao().observeAllActive()
 
-    private suspend fun canUseSessionApi(): Boolean {
+    /**
+     * 区分「普通在线直写」与「设备增量同步」：开启多端增量同步后，写入统一走本地 Room + outbox 原子事务。
+     */
+    private suspend fun canUseOnlineBusinessWrite(): Boolean {
+        val s = preferences.getSettingsSnapshot()
+        return s.appMode == AppMode.LINKED && s.serverUrl.isNotBlank() && s.isLoggedIn && !s.syncEnabled
+    }
+
+    private suspend fun canUseSessionRead(): Boolean {
         val s = preferences.getSettingsSnapshot()
         return s.appMode == AppMode.LINKED && s.serverUrl.isNotBlank() && s.isLoggedIn
     }
 
     suspend fun refreshRangeFromRemote(fromDate: LocalDate, toDate: LocalDate): Result<Unit> {
-        if (!canUseSessionApi()) return Result.success(Unit)
+        if (!canUseSessionRead()) return Result.success(Unit)
         return runCatching {
             val tz = DateTimeUtils.systemTimezoneId()
             val res = api.listSchedules(
@@ -100,8 +109,24 @@ class ScheduleRepository(
                 mergedById[e.id] = e
             }
             if (mergedById.isNotEmpty()) {
-                database.scheduleDao().upsertAll(mergedById.values.toList())
-                scheduleRemindersIfEnabled(mergedById.values.toList())
+                val applied = mutableListOf<ScheduleEntity>()
+                database.withTransaction {
+                    val pendingKeys = database.syncDao().getAllOutboxOnce()
+                        .map { "${it.entityType}:${it.entityId}" }
+                        .toSet()
+                    val safeSchedules = mergedById.values.filter { incoming ->
+                        val existing = database.scheduleDao().getById(incoming.id)
+                        val isLocalDirty = existing?.syncPending == true || "schedule:${incoming.id}" in pendingKeys
+                        !isLocalDirty
+                    }
+                    if (safeSchedules.isNotEmpty()) {
+                        database.scheduleDao().upsertAll(safeSchedules)
+                        applied.addAll(safeSchedules)
+                    }
+                }
+                if (applied.isNotEmpty()) {
+                    scheduleRemindersIfEnabled(applied)
+                }
             }
         }
     }
@@ -170,7 +195,7 @@ class ScheduleRepository(
             existingOperationId ?: "mob-sch-${UUID.randomUUID()}"
         }
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.createStandaloneSchedule(
                     CreateStandaloneScheduleRequest(
@@ -196,7 +221,10 @@ class ScheduleRepository(
                     val dto = res.body()?.schedule
                     if (dto != null) {
                         val saved = dto.toEntity()
-                        database.scheduleDao().upsert(saved)
+                        database.withTransaction {
+                            database.scheduleDao().upsert(saved)
+                            database.syncDao().removeOutbox("schedule", saved.id)
+                        }
                         scheduleRemindersIfEnabled(listOf(saved))
                         ShinianWidgetManager.refreshAll(context)
                         return Result.success(saved)
@@ -238,8 +266,17 @@ class ScheduleRepository(
             baseRevision = null,
             syncPending = true,
         )
-        database.scheduleDao().upsert(entity)
-        enqueueOutbox(entity.id, "upsert", null, 1, now)
+        database.withTransaction {
+            database.scheduleDao().upsert(entity)
+            enqueueOutbox(
+                entityId = entity.id,
+                op = "upsert",
+                baseRevision = null,
+                revision = 1,
+                updatedAt = now,
+                payloadSnapshot = scheduleSnapshotText(entity),
+            )
+        }
         scheduleRemindersIfEnabled(listOf(entity))
         ShinianWidgetManager.refreshAll(context)
         return Result.success(entity)
@@ -285,7 +322,7 @@ class ScheduleRepository(
         // 注意：/api/captures/:captureId/schedules 的 conflictToken 绑定了 operationId，重试必须复用同一个 operationId
         val opId = existingOperationId ?: "mob-capsch-${UUID.randomUUID()}"
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.createCaptureSchedule(
                     captureId = captureId,
@@ -309,7 +346,10 @@ class ScheduleRepository(
                     val dto = res.body()?.schedule
                     if (dto != null) {
                         val entity = dto.toEntity().copy(title = cleanStep, category = ScheduleCategory.PRACTICE.key)
-                        database.scheduleDao().upsert(entity)
+                        database.withTransaction {
+                            database.scheduleDao().upsert(entity)
+                            database.syncDao().removeOutbox("schedule", entity.id)
+                        }
                         scheduleRemindersIfEnabled(listOf(entity))
                         return Result.success(entity)
                     }
@@ -329,22 +369,6 @@ class ScheduleRepository(
         val now = System.currentTimeMillis()
         val attemptId = "att-$now-${UUID.randomUUID().toString().replace("-", "").take(6)}"
         val capture = database.captureDao().getById(captureId)
-        database.attemptDao().upsert(
-            com.shinian.app.data.local.AttemptEntity(
-                id = attemptId,
-                captureId = captureId,
-                step = cleanStep,
-                state = "todo",
-                revision = 1,
-                createdAt = now,
-                updatedAt = now,
-                syncPending = true,
-            )
-        )
-        database.syncDao().enqueueOutbox(
-            SyncOutboxEntity(entityType = "attempt", entityId = attemptId, op = "upsert", baseRevision = null, revision = 1, updatedAt = now)
-        )
-
         val schId = "sch-$now-${UUID.randomUUID().toString().replace("-", "").take(6)}"
         val entity = ScheduleEntity(
             id = schId,
@@ -363,8 +387,41 @@ class ScheduleRepository(
             capturePreview = capture?.rawText?.take(80),
             syncPending = true,
         )
-        database.scheduleDao().upsert(entity)
-        enqueueOutbox(entity.id, "upsert", null, 1, now)
+        database.withTransaction {
+            database.attemptDao().upsert(
+                com.shinian.app.data.local.AttemptEntity(
+                    id = attemptId,
+                    captureId = captureId,
+                    step = cleanStep,
+                    state = "todo",
+                    revision = 1,
+                    createdAt = now,
+                    updatedAt = now,
+                    syncPending = true,
+                )
+            )
+            database.syncDao().enqueueOutbox(
+                SyncOutboxEntity(
+                    entityType = "attempt",
+                    entityId = attemptId,
+                    op = "upsert",
+                    baseRevision = null,
+                    revision = 1,
+                    updatedAt = now,
+                    status = "pending",
+                    payloadSnapshot = cleanStep.take(200),
+                )
+            )
+            database.scheduleDao().upsert(entity)
+            enqueueOutbox(
+                entityId = entity.id,
+                op = "upsert",
+                baseRevision = null,
+                revision = 1,
+                updatedAt = now,
+                payloadSnapshot = scheduleSnapshotText(entity),
+            )
+        }
         scheduleRemindersIfEnabled(listOf(entity))
         ShinianWidgetManager.refreshAll(context)
         return Result.success(entity)
@@ -401,7 +458,7 @@ class ScheduleRepository(
             }
         }
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.updateSchedule(
                     id = id,
@@ -433,7 +490,10 @@ class ScheduleRepository(
                             baseRevision = dto.revision,
                             syncPending = false,
                         )
-                        database.scheduleDao().upsert(updated)
+                        database.withTransaction {
+                            database.scheduleDao().upsert(updated)
+                            database.syncDao().removeOutbox("schedule", updated.id)
+                        }
                         scheduleRemindersIfEnabled(listOf(updated))
                         return Result.success(updated)
                     }
@@ -463,8 +523,17 @@ class ScheduleRepository(
             updatedAt = now,
             syncPending = true,
         )
-        database.scheduleDao().upsert(updated)
-        enqueueOutbox(updated.id, "upsert", current.baseRevision, updated.revision, now)
+        database.withTransaction {
+            database.scheduleDao().upsert(updated)
+            enqueueOutbox(
+                entityId = updated.id,
+                op = "upsert",
+                baseRevision = current.baseRevision,
+                revision = updated.revision,
+                updatedAt = now,
+                payloadSnapshot = scheduleSnapshotText(updated),
+            )
+        }
         scheduleRemindersIfEnabled(listOf(updated))
         return Result.success(updated)
     }
@@ -474,7 +543,7 @@ class ScheduleRepository(
             ?: return Result.failure(IllegalStateException("日程不存在"))
         val now = System.currentTimeMillis()
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.cancelSchedule(id, CancelScheduleRequest(revision = current.revision))
             }.getOrNull()
@@ -489,7 +558,10 @@ class ScheduleRepository(
                         baseRevision = dto.revision,
                         syncPending = false,
                     )
-                    database.scheduleDao().upsert(cancelled)
+                    database.withTransaction {
+                        database.scheduleDao().upsert(cancelled)
+                        database.syncDao().removeOutbox("schedule", cancelled.id)
+                    }
                     ScheduleReminderScheduler.cancelReminder(context, id)
                     return Result.success(cancelled)
                 }
@@ -503,8 +575,17 @@ class ScheduleRepository(
             updatedAt = now,
             syncPending = true,
         )
-        database.scheduleDao().upsert(cancelled)
-        enqueueOutbox(cancelled.id, "upsert", current.baseRevision, cancelled.revision, now)
+        database.withTransaction {
+            database.scheduleDao().upsert(cancelled)
+            enqueueOutbox(
+                entityId = cancelled.id,
+                op = "upsert",
+                baseRevision = current.baseRevision,
+                revision = cancelled.revision,
+                updatedAt = now,
+                payloadSnapshot = "${cancelled.title}（已取消）",
+            )
+        }
         ScheduleReminderScheduler.cancelReminder(context, id)
         return Result.success(cancelled)
     }
@@ -536,12 +617,18 @@ class ScheduleRepository(
         }
     }
 
+    private fun scheduleSnapshotText(entity: ScheduleEntity): String {
+        val range = if (entity.allDay) "全天" else "${DateTimeUtils.formatHm(entity.startsAt)}-${DateTimeUtils.formatHm(entity.endsAt)}"
+        return "${entity.title} ($range)".take(200)
+    }
+
     private suspend fun enqueueOutbox(
         entityId: String,
         op: String,
         baseRevision: Int?,
         revision: Int,
         updatedAt: Long,
+        payloadSnapshot: String? = null,
     ) {
         database.syncDao().enqueueOutbox(
             SyncOutboxEntity(
@@ -551,6 +638,12 @@ class ScheduleRepository(
                 baseRevision = baseRevision,
                 revision = revision,
                 updatedAt = updatedAt,
+                status = "pending",
+                failureCode = null,
+                failureMessage = null,
+                attemptCount = 0,
+                lastAttemptAt = null,
+                payloadSnapshot = payloadSnapshot,
             )
         )
     }

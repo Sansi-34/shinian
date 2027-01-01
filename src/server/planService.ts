@@ -64,6 +64,8 @@ export const draftRequest = z.strictObject({
   prompt: z.string().trim().min(1).max(4000),
   topicId: resourceId.nullable().optional(),
   targetPlanId: resourceId.optional(),
+  /** 可选：来自当前持久化会话时传入，由服务端安全读取非记忆派生对话作为上下文。 */
+  conversationId: resourceId.optional(),
   operationId,
   /** 允许模型在信息不足时先反问，而不是硬凑一份计划。默认关闭，保持既有行为。 */
   allowClarify: z.boolean().optional(),

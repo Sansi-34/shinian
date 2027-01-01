@@ -8,6 +8,7 @@
  *  4. 长期记忆样本仅以 `status='candidate', enabled=0`（待确认候选）落库，严格遵守不自动激活红线；
  *  5. 一键清除严格按样本 ID 清单精确物理删除，绝不误伤用户自己创建的任何一条真实记录。
  */
+import { insertAttempt } from '../db/attemptWrites';
 import { z } from 'zod';
 import { sqlite } from '../db/db';
 
@@ -238,55 +239,48 @@ export function installSampleSeed(rawTimezone?: string): SampleSeedInstallResult
     ).changes;
 
     // 5. 三条实践（1 完成成功 / 1 进行中 / 1 完成待观察）
-    const insAttempt = sqlite.prepare(
-      `INSERT OR IGNORE INTO attempts (
-        id, capture_id, step, state, result_text, outcome, observed_at,
-        revision, created_at, updated_at, origin, action_description,
-        estimated_minutes, topic_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'manual', ?, ?, ?)`,
-    );
-    insertedCount += insAttempt.run(
-      'sample_v1_att_1',
-      'sample_v1_cap_1',
-      '【示例实践】计时 25 分钟只写最小可运行草稿，中途关闭聊天与网页',
-      'done',
-      '真实观察：前 4 分钟仍有想切窗口的冲动，但因为告诉自己“写丑也没关系”，第 6 分钟进入状态，25 分钟内跑通了第一版骨架，且之后自然续写了 40 分钟。',
-      'success',
-      dayAgo,
-      twoDaysAgo + 3600_000,
-      dayAgo,
-      '打开编辑器新建草稿文件，写完能跑的最小结构再回头重构。',
-      25,
-      'sample_v1_topic_focus',
-    ).changes;
-    insertedCount += insAttempt.run(
-      'sample_v1_att_2',
-      'sample_v1_cap_3',
-      '【示例实践】连续 3 晚只用 3 行观察写成长日记，不强制写大道理',
-      'in_progress',
-      null,
-      null,
-      null,
-      threeHoursAgo,
-      threeHoursAgo,
-      '每晚在「成长日记」写下 3 行真实发生的动作与感受，观察第 3 天是否还会抗拒。',
-      10,
-      'sample_v1_topic_focus',
-    ).changes;
-    insertedCount += insAttempt.run(
-      'sample_v1_att_3',
-      'sample_v1_cap_2',
-      '【示例实践】读完一章后合上书，写下 1 个本周可验证的问题',
-      'done',
-      '真实观察：提炼问题本身花了 12 分钟，比直接摘抄慢，但第二天回想该章核心逻辑时能直接讲出来；长期效果还需再观察两周。',
-      'undetermined',
-      threeHoursAgo,
-      dayAgo + 7200_000,
-      threeHoursAgo,
-      '不看目录复述核心主张，并转成 1 个可上手验证的小实验。',
-      20,
-      'sample_v1_topic_reading',
-    ).changes;
+    if (insertAttempt({
+      id: 'sample_v1_att_1',
+      captureId: 'sample_v1_cap_1',
+      step: '【示例实践】计时 25 分钟只写最小可运行草稿，中途关闭聊天与网页',
+      state: 'done',
+      resultText: '真实观察：前 4 分钟仍有想切窗口的冲动，但因为告诉自己“写丑也没关系”，第 6 分钟进入状态，25 分钟内跑通了第一版骨架，且之后自然续写了 40 分钟。',
+      outcome: 'success',
+      observedAt: dayAgo,
+      createdAt: twoDaysAgo + 3600_000,
+      updatedAt: dayAgo,
+      actionDescription: '打开编辑器新建草稿文件，写完能跑的最小结构再回头重构。',
+      estimatedMinutes: 25,
+      topicId: 'sample_v1_topic_focus',
+    }, 'if-absent')) insertedCount++;
+    if (insertAttempt({
+      id: 'sample_v1_att_2',
+      captureId: 'sample_v1_cap_3',
+      step: '【示例实践】连续 3 晚只用 3 行观察写成长日记，不强制写大道理',
+      state: 'in_progress',
+      resultText: null,
+      outcome: null,
+      observedAt: null,
+      createdAt: threeHoursAgo,
+      updatedAt: threeHoursAgo,
+      actionDescription: '每晚在「成长日记」写下 3 行真实发生的动作与感受，观察第 3 天是否还会抗拒。',
+      estimatedMinutes: 10,
+      topicId: 'sample_v1_topic_focus',
+    }, 'if-absent')) insertedCount++;
+    if (insertAttempt({
+      id: 'sample_v1_att_3',
+      captureId: 'sample_v1_cap_2',
+      step: '【示例实践】读完一章后合上书，写下 1 个本周可验证的问题',
+      state: 'done',
+      resultText: '真实观察：提炼问题本身花了 12 分钟，比直接摘抄慢，但第二天回想该章核心逻辑时能直接讲出来；长期效果还需再观察两周。',
+      outcome: 'undetermined',
+      observedAt: threeHoursAgo,
+      createdAt: dayAgo + 7200_000,
+      updatedAt: threeHoursAgo,
+      actionDescription: '不看目录复述核心主张，并转成 1 个可上手验证的小实验。',
+      estimatedMinutes: 20,
+      topicId: 'sample_v1_topic_reading',
+    }, 'if-absent')) insertedCount++;
 
     // 6. 经验笔记元信息与来源绑定
     if (tableExists('experience_notes') && tableExists('experience_sources')) {

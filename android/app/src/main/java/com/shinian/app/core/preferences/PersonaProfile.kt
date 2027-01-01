@@ -91,6 +91,21 @@ enum class AccentColorPreset(
     }
 }
 
+enum class LiquidGlassStyle(
+    val key: String,
+    val label: String,
+    val shortDesc: String,
+) {
+    CLEAR("clear", "清透水晶", "高通透透镜折射 · 苹果 iOS 26 原生质感"),
+    FROSTED("frosted", "克制磨砂", "柔和磨砂折射 · 对比度更高更护眼"),
+    PURE("pure", "经典纯净", "关闭实时折射着色器 · 轻盈省电");
+
+    companion object {
+        fun fromKey(raw: String?): LiquidGlassStyle =
+            entries.firstOrNull { it.key == raw } ?: CLEAR
+    }
+}
+
 enum class Chronotype(
     val key: String,
     val label: String,
@@ -414,6 +429,7 @@ data class PersonaProfile(
     val replyVerbosity: ReplyVerbosity = ReplyVerbosity.BALANCED,
     val customAiRule: String = "", // 用户手写的专属 AI 交互要求
     val accentPreset: AccentColorPreset = AccentColorPreset.SHINIAN_BLUE,
+    val liquidGlassStyle: LiquidGlassStyle = LiquidGlassStyle.CLEAR,
     val todayModulesOrder: List<TodayModuleKey> = TodayModuleKey.DEFAULT_ORDER,
     val hiddenTodayModules: Set<TodayModuleKey> = emptySet(),
     val defaultCaptureKey: String = "thought", // thought | task | schedule | practice | link

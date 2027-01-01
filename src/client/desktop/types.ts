@@ -187,6 +187,11 @@ export interface DesktopWorkspaceRejection {
 
 /** 一次性拉取的完整桌面状态（`getDesktopState()` / `shinian:desktop:state`）。 */
 export interface DesktopState {
+  /** 只保留当前工作空间会话的最近一次结果。旧桌面主进程可能不提供此字段。 */
+  readonly lastMaintenance?:
+    | { readonly kind: 'backup'; readonly result: OfflineBackupResult }
+    | { readonly kind: 'restore'; readonly result: OfflineRestoreResult }
+    | null;
   readonly runtimeMode: 'desktop';
   readonly offlineOnly: boolean;
   readonly appVersion: string;
@@ -390,7 +395,7 @@ export interface ShinianDesktopApiV2 extends ShinianDesktopApiV1 {
 /** 阶段三新增 4 个方法（内置停机备份列表/恢复 + 恢复密钥导出/导入）。 */
 export interface ShinianDesktopApiV3 extends ShinianDesktopApiV2 {
   listOfflineBackups(): Promise<OfflineBackupSummaryItem[]>;
-  restoreOfflineBackup(options: { bundlePath: string }): Promise<OfflineRestoreResult>;
+  restoreOfflineBackup(options: { bundlePath: string; expectedManifestSha256?: string }): Promise<OfflineRestoreResult>;
   exportRecoveryKey(options: { passphrase: string }): Promise<RecoveryKeyExportResult>;
   importRecoveryKey(options: { passphrase: string; allowOtherVault?: boolean }): Promise<RecoveryKeyImportResult>;
 }

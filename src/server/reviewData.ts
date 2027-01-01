@@ -6,8 +6,9 @@
 // /api/review/preview、取消）由 reviewAi.ts 负责。
 
 import crypto from 'node:crypto';
+import { isAttemptState } from '../core/attemptState';
 import type { FastifyInstance } from 'fastify';
-import { sqlite } from '../db/db';
+import { prepareRead, sqlite } from '../db/db';
 import { type StageReview } from '../db/schema';
 import { errorMessageForCode, getSettingsRow, type AiErrorCode } from './aiSettings';
 import {
@@ -73,12 +74,7 @@ function normalizeOutcome(value: string | null): ReviewOutcome | null {
 }
 
 function normalizeAttemptState(value: string | null): ReviewAttemptState | null {
-  return value === 'todo' ||
-    value === 'in_progress' ||
-    value === 'done' ||
-    value === 'cancelled'
-    ? value
-    : null;
+  return isAttemptState(value) ? value : null;
 }
 
 // ---------- 范围解析 ----------
@@ -1331,7 +1327,7 @@ function collectReviewDailyData(range: ReviewRange) {
   ];
 
   for (const { sql, field } of aiTables) {
-    const rows = sqlite.prepare(sql).all(range.from, range.to) as Array<{
+    const rows = prepareRead(sql).all(range.from, range.to) as Array<{
       createdAt: number;
       usageJson: string | null;
     }>;

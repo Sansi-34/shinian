@@ -54,6 +54,7 @@ export const conversationCreate = z.strictObject({
   /** 是否同时设为当前 Vault 活跃会话（默认 true）。 */
   setActive: z.boolean().optional(),
 });
+export const cancelQuery = z.strictObject({ operationId: text(200).optional() });
 export const conversationList = z.strictObject({
   ...pageInput,
   status: conversationStatusName.optional(),
@@ -239,25 +240,20 @@ export function deriveTitle(firstUserMessage: string): string {
  * 完整保留已经增量写入 SQLite 的真实文本，绝不伪装成 complete 也不清空已保存部分内容。
  */
 export function recoverInterruptedTurns(): { recovered: number; messageIds: string[] } {
-  return sqlite.transaction(() => {
-    const rows = sqlite.prepare(`SELECT id, conversation_id AS conversationId, content
-      FROM conversation_messages
-      WHERE role = 'assistant' AND status IN ('pending', 'streaming')`).all() as Array<{
-        id: string; conversationId: string; content: string;
-      }>;
-    if (rows.length === 0) return { recovered: 0, messageIds: [] };
-    const now = Date.now();
-    const update = sqlite.prepare(`UPDATE conversation_messages
-      SET status = 'interrupted',
-          degraded = COALESCE(degraded, 'interrupted'),
-          error_code = COALESCE(error_code, 'interrupted_by_restart'),
-          updated_at = ?
-      WHERE id = ? AND status IN ('pending', 'streaming')`);
-    for (const row of rows) {
-      update.run(now, row.id);
-    }
-    return { recovered: rows.length, messageIds: rows.map((row) => row.id) };
-  }).immediate();
+  const messageIds = interruptPendingMessages('interrupted_by_restart');
+  return { recovered: messageIds.length, messageIds };
+}
+
+/** 单次更新只处理未完成的助手消息。取消旧请求时按操作编号限定范围。 */
+function interruptPendingMessages(reason: string, conversationId?: string, operationId?: string): string[] {
+  const rows = sqlite.prepare(`UPDATE conversation_messages
+    SET status = 'interrupted', degraded = COALESCE(degraded, 'interrupted'),
+        error_code = COALESCE(error_code, ?), updated_at = ?
+    WHERE role = 'assistant' AND status IN ('pending', 'streaming')
+      AND (? IS NULL OR conversation_id = ?) AND (? IS NULL OR request_id = ?)
+    RETURNING id`).all(reason, Date.now(), conversationId ?? null, conversationId ?? null,
+      operationId ?? null, operationId ?? null) as Array<{ id: string }>;
+  return rows.map(row => row.id);
 }
 
 /**
@@ -379,10 +375,8 @@ export function editConversation(id: string, input: z.infer<typeof conversationE
   }).immediate();
 }
 
-/** 删除会话：先中止在途生成，再连带删除消息（外键 CASCADE）、摘要、幂等映射与主来源记忆。 */
+/** 同步事务提交后才中止在途生成，避免版本冲突或回滚打断仍然有效的回复。 */
 export function deleteConversation(id: string, expectedRevision: number): void {
-  // 1) 立即取消该会话上正在进行的生成任务，防止迟到回调继续写库
-  cancelTurn(id);
   sqlite.transaction(() => {
     const current = conversationRow(id);
     assertRevision(current.revision, expectedRevision);
@@ -394,6 +388,7 @@ export function deleteConversation(id: string, expectedRevision: number): void {
       deleteSetting(ACTIVE_CONVERSATION_KEY);
     }
   }).immediate();
+  inflight.get(id)?.controller.abort();
 }
 
 export function listMessages(conversationId: string, input: z.infer<typeof messageList>) {
@@ -803,29 +798,22 @@ export function inflightTurn(conversationId: string): { messageId: string; start
   return turn ? { messageId: turn.messageId, startedAt: turn.startedAt } : null;
 }
 
-/**
- * 用户主动中断或删除会话：只有真的在跑的那一轮能被中断。
- * 返回被中断的消息 id，后台 catch 分支会把已保存的部分内容保留下来并落成 interrupted。
- */
-export function cancelTurn(conversationId: string): { cancelled: boolean; messageId: string | null } {
+/** 旧客户端可取消当前会话。带有操作编号时仅允许停止对应轮次。 */
+export function cancelTurn(conversationId: string, operationId?: string): { cancelled: boolean; messageId: string | null } {
   const turn = inflight.get(conversationId);
-  if (!turn) return { cancelled: false, messageId: null };
-  turn.controller.abort();
-  return { cancelled: true, messageId: turn.messageId };
+  if (turn && (operationId === undefined || turn.operationId === operationId)) {
+    turn.controller.abort();
+    return { cancelled: true, messageId: turn.messageId };
+  }
+  if (!turn) interruptPendingMessages('cancelled', conversationId, operationId);
+  return { cancelled: false, messageId: null };
 }
 
-/** 停机前安全中止全部在途生成任务，并将已保存内容立即标记为 interrupted。 */
 export function cancelAllTurns(): number {
   let count = 0;
   for (const [conversationId, turn] of [...inflight.entries()]) {
-    count += 1;
-    turn.controller.abort();
-    patchAssistantMessageIfExists(turn.messageId, {
-      status: 'interrupted',
-      ...(turn.partialContent ? { content: turn.partialContent } : {}),
-      degraded: 'interrupted',
-      errorCode: 'interrupted_by_shutdown',
-    });
+    count += 1; turn.controller.abort();
+    patchAssistantMessageIfExists(turn.messageId, { status: 'interrupted', ...(turn.partialContent ? { content: turn.partialContent } : {}), degraded: 'interrupted', errorCode: 'interrupted_by_shutdown' });
     releaseTurn(conversationId, turn.messageId);
   }
   return count;

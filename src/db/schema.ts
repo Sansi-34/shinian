@@ -35,7 +35,7 @@ export const attempts = sqliteTable(
     id: text('id').primaryKey(),
     captureId: text('capture_id').references(() => captures.id, { onDelete: 'cascade' }),
     step: text('step').notNull(),
-    state: text('state').notNull().default('todo'), // todo | in_progress | done | cancelled
+    state: text('state').notNull().default('todo'), // 五态与转换规则见 src/core/attemptState.ts
     resultText: text('result_text'), // 用户填写的观察（选填）
     outcome: text('outcome'), // success | failure | undetermined
     sourceUrl: text('source_url'),

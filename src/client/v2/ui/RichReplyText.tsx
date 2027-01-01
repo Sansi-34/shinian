@@ -1,129 +1,89 @@
 // 安全无第三方依赖的 AI 回复富文本排版组件（仅使用 React JSX，不拼接原始 HTML）
-import { Fragment, useState, type ReactNode } from 'react';
+// 支持：围栏代码块（带复制）、标题、GFM 表格、引用块、分割线、有序/无序/任务列表、
+// 以及递归嵌套的行内代码、安全外链、加粗、斜体与删除线。
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
+import {
+  parseInlineTokens,
+  parseMarkdownBlocks,
+  type InlineToken,
+  type TableAlign,
+} from './markdownParser';
 import styles from './RichReplyText.module.css';
 
-type Block =
-  | { type: 'code'; lang: string; content: string }
-  | { type: 'heading'; level: number; text: string }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
-  | { type: 'paragraph'; text: string };
-
-/** 解析行内 **加粗** 与 `行内代码` */
-function renderInline(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+?\*\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+function renderTokens(tokens: InlineToken[], keyPrefix = 't'): ReactNode[] {
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case 'text':
+        return <Fragment key={key}>{tok.text}</Fragment>;
+      case 'code':
+        return (
+          <code key={key} className={styles.inlineCode}>
+            {tok.content}
+          </code>
+        );
+      case 'strong':
+        return (
+          <strong key={key} className={styles.strong}>
+            {renderTokens(tok.children, key)}
+          </strong>
+        );
+      case 'em':
+        return (
+          <em key={key} className={styles.em}>
+            {renderTokens(tok.children, key)}
+          </em>
+        );
+      case 'del':
+        return (
+          <del key={key} className={styles.del}>
+            {renderTokens(tok.children, key)}
+          </del>
+        );
+      case 'link':
+        return (
+          <a
+            key={key}
+            href={tok.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.link}
+          >
+            {renderTokens(tok.children, key)}
+          </a>
+        );
     }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code key={`c-${key++}`} className={styles.inlineCode}>
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(
-        <strong key={`b-${key++}`} className={styles.strong}>
-          {token.slice(2, -2)}
-        </strong>
-      );
-    }
-    lastIndex = pattern.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
+  });
 }
 
-function parseBlocks(source: string): Block[] {
-  const lines = source.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let i = 0;
+function renderInline(text: string): ReactNode[] {
+  return renderTokens(parseInlineTokens(text));
+}
 
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    // 围栏代码块
-    const fence = trimmed.match(/^```([a-zA-Z0-9_-]*)\s*$/);
-    if (fence) {
-      const lang = fence[1] || '';
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) i += 1;
-      blocks.push({ type: 'code', lang, content: codeLines.join('\n') });
-      continue;
-    }
-
-    // 标题 # / ## / ###
-    const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (heading) {
-      blocks.push({ type: 'heading', level: heading[1].length, text: heading[2].trim() });
-      i += 1;
-      continue;
-    }
-
-    // 无序列表
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-
-    // 有序列表
-    if (/^\d+[.)]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ol', items });
-      continue;
-    }
-
-    // 普通段落：持续收集直到空行或下一个块级语法起点
-    const paraLines: string[] = [line];
-    i += 1;
-    while (i < lines.length) {
-      const next = lines[i].trim();
-      if (
-        !next ||
-        next.startsWith('```') ||
-        /^#{1,4}\s+/.test(next) ||
-        /^[-*•]\s+/.test(next) ||
-        /^\d+[.)]\s+/.test(next)
-      ) {
-        break;
-      }
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    blocks.push({ type: 'paragraph', text: paraLines.join('\n') });
+function renderListItem(rawItem: string): ReactNode {
+  const checked = /^\[[xX]\]\s+(.*)$/.exec(rawItem);
+  if (checked) {
+    return (
+      <>
+        <span className={styles.taskCheck} aria-label="已完成">☑</span>
+        {renderInline(checked[1] ?? '')}
+      </>
+    );
   }
+  const unchecked = /^\[\s?\]\s+(.*)$/.exec(rawItem);
+  if (unchecked) {
+    return (
+      <>
+        <span className={styles.taskCheck} aria-label="待完成">☐</span>
+        {renderInline(unchecked[1] ?? '')}
+      </>
+    );
+  }
+  return renderInline(rawItem);
+}
 
-  return blocks;
+function alignStyle(align: TableAlign): { textAlign?: 'left' | 'center' | 'right' } | undefined {
+  return align ? { textAlign: align } : undefined;
 }
 
 function CodeBlock({ lang, content }: { lang: string; content: string }) {
@@ -154,8 +114,8 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
   );
 }
 
-export default function RichReplyText({ text }: { text: string }) {
-  const blocks = parseBlocks(text);
+function RichReplyTextInner({ text }: { text: string }) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   if (blocks.length === 0) return null;
 
   return (
@@ -171,11 +131,56 @@ export default function RichReplyText({ text }: { text: string }) {
             </h4>
           );
         }
+        if (block.type === 'hr') {
+          return <hr key={idx} className={styles.hr} />;
+        }
+        if (block.type === 'blockquote') {
+          return (
+            <blockquote key={idx} className={styles.blockquote}>
+              {block.lines.map((ln, lineIdx) => (
+                <Fragment key={lineIdx}>
+                  {lineIdx > 0 && <br />}
+                  {renderInline(ln)}
+                </Fragment>
+              ))}
+            </blockquote>
+          );
+        }
+        if (block.type === 'table') {
+          return (
+            <div key={idx} className={styles.tableWrap}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    {block.headers.map((header, colIdx) => (
+                      <th key={colIdx} style={alignStyle(block.alignments[colIdx] ?? null)}>
+                        {renderInline(header)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                {block.rows.length > 0 && (
+                  <tbody>
+                    {block.rows.map((row, rowIdx) => (
+                      <tr key={rowIdx}>
+                        {row.map((cell, colIdx) => (
+                          <td key={colIdx} style={alignStyle(block.alignments[colIdx] ?? null)}>
+                            {renderInline(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          );
+        }
         if (block.type === 'ul') {
           return (
             <ul key={idx} className={styles.list}>
               {block.items.map((item, k) => (
-                <li key={k}>{renderInline(item)}</li>
+                <li key={k}>{renderListItem(item)}</li>
               ))}
             </ul>
           );
@@ -184,7 +189,7 @@ export default function RichReplyText({ text }: { text: string }) {
           return (
             <ol key={idx} className={styles.list}>
               {block.items.map((item, k) => (
-                <li key={k}>{renderInline(item)}</li>
+                <li key={k}>{renderListItem(item)}</li>
               ))}
             </ol>
           );
@@ -204,3 +209,6 @@ export default function RichReplyText({ text }: { text: string }) {
     </div>
   );
 }
+
+const RichReplyText = memo(RichReplyTextInner);
+export default RichReplyText;

@@ -39,11 +39,11 @@ export type IntentResolution = {
 
 type Rule = { intent: Intent; pattern: RegExp; weight: number };
 
-// 关键词规则：只放高命中率的模式，避免过度分类。
+// 关键词规则：覆盖常见自然表达（含日常需求拆解、优先级清单与时段规划）。
 const RULES: Rule[] = [
   { intent: 'capture', pattern: /^(记下|记录一下|帮我记|存一下)/, weight: 60 },
-  { intent: 'plan', pattern: /(计划|规划|拆分步骤|怎么安排.*步骤|路线图)/, weight: 55 },
-  { intent: 'schedule', pattern: /(日程|排期|什么时候有空|安排时间|调一下时间|改到.*点)/, weight: 55 },
+  { intent: 'plan', pattern: /(计划|规划|需求|拆解|拆一下|优先级|待办|清单|拆分步骤|怎么安排|怎么做|思路|方案|路线图|今天干嘛|今天做什么|安排一下今天)/, weight: 55 },
+  { intent: 'schedule', pattern: /(日程|排期|时段|上午|下午|晚上|什么时候有空|安排时间|规划时间|时间规划|调一下时间|改到.*点)/, weight: 55 },
   { intent: 'recall', pattern: /(我上次|之前那次|以前试过|我说过|我记录过|翻一下.*记录)/, weight: 55 },
   { intent: 'practice', pattern: /(实验|调试|没成功|失败|跑不通|报错|效果不好|做不出来)/, weight: 45 },
   { intent: 'reflect', pattern: /(复盘|回顾|总结一下|这段时间|学到了什么)/, weight: 50 },
@@ -51,7 +51,7 @@ const RULES: Rule[] = [
   { intent: 'knowledge', pattern: /(有什么关系|关联|之间的联系|串起来)/, weight: 45 },
   { intent: 'memory', pattern: /(记住|我的偏好|长期目标|以后都)/, weight: 50 },
   { intent: 'explore', pattern: /(探索|随便聊聊.*方向|还有哪些可能)/, weight: 35 },
-  { intent: 'discuss', pattern: /(你觉得|你怎么看|帮我想|一起想想)/, weight: 25 },
+  { intent: 'discuss', pattern: /(你觉得|你怎么看|帮我想|一起想想|帮我分析|帮我看|帮我整理|理一下|头绪|怎么办|建议|对比|选哪个|优化|改进|梳理)/, weight: 30 },
 ];
 
 /** 页面 → 意图的确定性映射（前端给的 page 只作提示，不作权限）。 */
@@ -128,8 +128,8 @@ export function resolveIntent(input: ResolveInput): IntentResolution {
     };
   }
 
-  // 3. 说「继续」但没有指定对象 → 有歧义就要问，绝不擅自选
-  if (CONTINUE.test(text) && !input.topicId && !input.planId) {
+  // 3. 仅在用户输入很短的纯「继续」口令且未指定对象时才追问，避免截胡带具体新需求的长句
+  if (CONTINUE.test(text) && text.length <= 16 && !/[：:\n]/.test(text) && !input.topicId && !input.planId) {
     const topics = sqlite.prepare(`SELECT id, title FROM topics
       WHERE archived_at IS NULL ORDER BY updated_at DESC LIMIT 5`)
       .all() as Array<{ id: string; title: string }>;

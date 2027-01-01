@@ -601,6 +601,12 @@ export type AiSettingsResponse = {
   limits: { maxCaptureChars: number; maxConstraintChars: number; timeoutMs: number };
 };
 
+/** 登记新会话轮次时同步读取模型标识，不读取凭据，也不在占用检查和登记之间让出执行权。 */
+export function getConfiguredModelId(): string | null {
+  return db.select({ modelId: aiSettings.modelId }).from(aiSettings)
+    .where(eq(aiSettings.id, AI_SETTINGS_ID)).get()?.modelId ?? null;
+}
+
 export async function getSettingsRow(): Promise<AiSettings | undefined> {
   const rows = await db
     .select()

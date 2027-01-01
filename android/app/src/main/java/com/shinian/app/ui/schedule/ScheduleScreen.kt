@@ -1,5 +1,10 @@
 package com.shinian.app.ui.schedule
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,14 +33,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventBusy
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Schedule
@@ -79,6 +87,7 @@ import com.shinian.app.data.local.ScheduleEntity
 import com.shinian.app.data.repository.RecurrenceType
 import com.shinian.app.data.repository.ScheduleCategory
 import com.shinian.app.data.repository.ScheduleOccurrence
+import com.shinian.app.ui.components.ShinianBentoTile
 import com.shinian.app.ui.components.ShinianCard
 import com.shinian.app.ui.components.ShinianEmptyState
 import com.shinian.app.ui.components.ShinianPill
@@ -99,6 +108,12 @@ fun ScheduleScreen(
     val today = remember { DateTimeUtils.todayDate() }
     val isViewingToday = uiState.selectedDate == today
     val nowMs = System.currentTimeMillis()
+
+    // 轻浮层开关：主屏保持「周历条 + 轻量工具胶囊 + 当日时间轴」极简结构，辅助面板统一用 BottomSheet 按需唤出
+    var showMonthSheet by remember { mutableStateOf(false) }
+    var showActionPoolSheet by remember { mutableStateOf(false) }
+    var showCurveSheet by remember { mutableStateOf(false) }
+    var showFilterRow by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -169,96 +184,99 @@ fun ScheduleScreen(
             }
         }
 
-        // 视图模式切换：时间轴 / 周视图 / 月视图
-        item {
-            ShinianSegmentedControl(
-                options = ScheduleViewMode.entries.map { it to it.label },
-                selected = uiState.viewMode,
-                onSelect = { viewModel.setViewMode(it) },
-                modifier = Modifier.fillMaxWidth(),
+        // 1. 常驻轻盈周日历条：点选任意日期即刻切时间轴，无需展开抽屉
+        item(key = "schedule_week_strip") {
+            WeekStripCard(
+                selectedDate = uiState.selectedDate,
+                today = today,
+                datesWithEvents = data.datesWithEvents,
+                onSelectDate = { viewModel.selectDate(it) },
+                onPrevWeek = { viewModel.shiftWeek(-1) },
+                onNextWeek = { viewModel.shiftWeek(1) },
             )
         }
 
-        // 莫兰迪分类筛选（无硬描边柔和胶囊）
-        item {
+        // 2. 单行轻量工具胶囊条：月视图、待排行动池、动态曲线与分类筛选全部按需唤出，不把时间轴顶飞
+        item(key = "schedule_tool_strip") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                CategoryFilterChip(
-                    label = "全部",
-                    dotColor = null,
-                    selected = uiState.selectedCategory == null,
-                    onClick = { viewModel.selectCategory(null) },
+                ScheduleToolChip(
+                    icon = Icons.Outlined.CalendarMonth,
+                    label = "月历与节奏",
+                    tint = colors.accent,
+                    highlighted = false,
+                    onClick = { showMonthSheet = true },
                 )
-                listOf(
-                    ScheduleCategory.COURSE,
-                    ScheduleCategory.EXAM,
-                    ScheduleCategory.STUDY,
-                    ScheduleCategory.PERSONAL,
-                    ScheduleCategory.PRACTICE,
-                ).forEach { cat ->
+                ScheduleToolChip(
+                    icon = Icons.Outlined.Bolt,
+                    label = if (data.unscheduledActions.isNotEmpty()) {
+                        "待排行动 (${data.unscheduledActions.size})"
+                    } else "智能排槽",
+                    tint = colors.toneAmber,
+                    highlighted = data.unscheduledActions.isNotEmpty(),
+                    onClick = {
+                        if (data.unscheduledActions.isNotEmpty()) {
+                            showActionPoolSheet = true
+                        } else {
+                            viewModel.openNewEditor()
+                        }
+                    },
+                )
+                ScheduleToolChip(
+                    icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                    label = "动态曲线",
+                    tint = colors.toneSlate,
+                    highlighted = false,
+                    onClick = { showCurveSheet = true },
+                )
+                ScheduleToolChip(
+                    icon = Icons.Outlined.FilterList,
+                    label = uiState.selectedCategory?.label ?: "筛选",
+                    tint = uiState.selectedCategory?.let { categoryToneColor(it, colors) } ?: colors.inkSecondary,
+                    highlighted = uiState.selectedCategory != null || showFilterRow,
+                    onClick = { showFilterRow = !showFilterRow },
+                )
+            }
+        }
+
+        // 仅在点击「筛选」或存在激活分类时轻展一行分类标签
+        if (showFilterRow || uiState.selectedCategory != null) {
+            item(key = "schedule_category_filter_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     CategoryFilterChip(
-                        label = cat.label,
-                        dotColor = categoryToneColor(cat, colors),
-                        selected = uiState.selectedCategory == cat,
-                        onClick = { viewModel.selectCategory(cat) },
+                        label = "全部",
+                        dotColor = null,
+                        selected = uiState.selectedCategory == null,
+                        onClick = {
+                            viewModel.selectCategory(null)
+                            showFilterRow = false
+                        },
                     )
+                    listOf(
+                        ScheduleCategory.COURSE,
+                        ScheduleCategory.EXAM,
+                        ScheduleCategory.STUDY,
+                        ScheduleCategory.PERSONAL,
+                        ScheduleCategory.PRACTICE,
+                    ).forEach { cat ->
+                        CategoryFilterChip(
+                            label = cat.label,
+                            dotColor = categoryToneColor(cat, colors),
+                            selected = uiState.selectedCategory == cat,
+                            onClick = { viewModel.selectCategory(cat) },
+                        )
+                    }
                 }
-            }
-        }
-
-        // 周视图或月视图无框 24dp 日历卡片
-        when (uiState.viewMode) {
-            ScheduleViewMode.WEEK, ScheduleViewMode.TIMELINE -> {
-                item {
-                    WeekStripCard(
-                        selectedDate = uiState.selectedDate,
-                        today = today,
-                        datesWithEvents = data.datesWithEvents,
-                        onSelectDate = { viewModel.selectDate(it) },
-                        onPrevWeek = { viewModel.shiftWeek(-1) },
-                        onNextWeek = { viewModel.shiftWeek(1) },
-                    )
-                }
-            }
-            ScheduleViewMode.MONTH -> {
-                item {
-                    MonthGridCard(
-                        displayedMonth = uiState.displayedMonth,
-                        selectedDate = uiState.selectedDate,
-                        today = today,
-                        datesWithEvents = data.datesWithEvents,
-                        onSelectDate = { viewModel.selectDate(it) },
-                        onPrevMonth = { viewModel.shiftMonth(-1) },
-                        onNextMonth = { viewModel.shiftMonth(1) },
-                    )
-                }
-            }
-        }
-
-        // 拾念独创：全天时间节奏能量带（06:00 - 24:00 占用概览 + 自由专注空间）
-        item {
-            DayRhythmEnergyStripCard(
-                selectedDate = uiState.selectedDate,
-                isToday = isViewingToday,
-                occurrences = data.selectedDayOccurrences,
-                scheduledMinutes = data.scheduledMinutes,
-                nowMs = nowMs,
-            )
-        }
-
-        // 拾念独创：未排期行动池 · 智能找空一键排槽
-        if (data.unscheduledActions.isNotEmpty()) {
-            item {
-                UnscheduledActionsPoolCard(
-                    actions = data.unscheduledActions,
-                    suggestedSlot = data.suggestedSlot,
-                    focusDurationMinutes = data.focusDurationMinutes,
-                    onSmartSchedule = { action -> viewModel.openSmartScheduleForAction(action) },
-                )
             }
         }
 
@@ -280,7 +298,7 @@ fun ScheduleScreen(
             }
         }
 
-        // 当日莫兰迪时间轴 / 日程列表
+        // 3. 当日莫兰迪时间轴（主角位直出）
         val occurrences = data.selectedDayOccurrences
         if (occurrences.isEmpty()) {
             item {
@@ -295,8 +313,7 @@ fun ScheduleScreen(
                 }
             }
         } else {
-            val showTimelineRail = uiState.viewMode == ScheduleViewMode.TIMELINE
-            // 计算今日 NOW 当前时刻横贯线的插入索引
+            val showTimelineRail = true
             val nowInsertIndex = if (isViewingToday && showTimelineRail) {
                 val firstNotEnded = occurrences.indexOfFirst { it.endsAt > nowMs }
                 if (firstNotEnded == -1) occurrences.size else firstNotEnded
@@ -331,6 +348,107 @@ fun ScheduleScreen(
                 item(key = "now_indicator_end") {
                     TimelineNowIndicator(nowMs = nowMs)
                 }
+            }
+        }
+    }
+
+    // 浮层 A：月历网格 + 全天时间节奏能量带
+    if (showMonthSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMonthSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.background,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("月历与时间节奏", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                MonthGridCard(
+                    displayedMonth = uiState.displayedMonth,
+                    selectedDate = uiState.selectedDate,
+                    today = today,
+                    datesWithEvents = data.datesWithEvents,
+                    onSelectDate = {
+                        viewModel.selectDate(it)
+                        showMonthSheet = false
+                    },
+                    onPrevMonth = { viewModel.shiftMonth(-1) },
+                    onNextMonth = { viewModel.shiftMonth(1) },
+                )
+                DayRhythmEnergyStripCard(
+                    selectedDate = uiState.selectedDate,
+                    isToday = isViewingToday,
+                    occurrences = data.selectedDayOccurrences,
+                    scheduledMinutes = data.scheduledMinutes,
+                    nowMs = nowMs,
+                )
+            }
+        }
+    }
+
+    // 浮层 B：未排期行动池 · 智能找空一键排槽
+    if (showActionPoolSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showActionPoolSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.background,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                UnscheduledActionsPoolCard(
+                    actions = data.unscheduledActions,
+                    suggestedSlot = data.suggestedSlot,
+                    focusDurationMinutes = data.focusDurationMinutes,
+                    onSmartSchedule = { action ->
+                        showActionPoolSheet = false
+                        viewModel.openSmartScheduleForAction(action)
+                    },
+                )
+            }
+        }
+    }
+
+    // 浮层 C：7 / 14 / 30 天自主动态使用曲线
+    if (showCurveSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCurveSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.background,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                ScheduleUsageCurveCard(
+                    curve = data.usageCurve,
+                    selectedDate = uiState.selectedDate,
+                    expanded = true,
+                    onToggleExpanded = { showCurveSheet = false },
+                    onSelectRange = { viewModel.setCurveRange(it) },
+                    onSelectDate = {
+                        viewModel.selectDate(it)
+                        showCurveSheet = false
+                    },
+                )
             }
         }
     }
@@ -433,6 +551,34 @@ private fun categoryToneColor(category: ScheduleCategory, colors: ShinianColors)
     ScheduleCategory.PRACTICE -> colors.toneSage
     ScheduleCategory.PERSONAL, ScheduleCategory.MEETING -> colors.toneAmber
     ScheduleCategory.REST -> colors.toneSage
+}
+
+@Composable
+private fun ScheduleToolChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = ShinianTheme.colors
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (highlighted) tint.copy(alpha = if (colors.isDark) 0.20f else 0.12f) else colors.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (highlighted) tint else colors.inkSecondary,
+        )
+    }
 }
 
 @Composable

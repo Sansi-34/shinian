@@ -1,9 +1,11 @@
 package com.shinian.app.data.repository
 
+import androidx.room.withTransaction
 import com.shinian.app.core.preferences.AppMode
 import com.shinian.app.core.preferences.AppPreferences
 import com.shinian.app.data.local.AttemptEntity
 import com.shinian.app.data.local.CaptureEntity
+import com.shinian.app.data.local.KnowledgeLinkEntity
 import com.shinian.app.data.local.ShinianDatabase
 import com.shinian.app.data.local.SyncOutboxEntity
 import com.shinian.app.data.local.TopicEntity
@@ -45,34 +47,55 @@ class CaptureRepository(
 
     fun observeAllTopicMembers(): Flow<List<TopicMemberEntity>> = database.topicDao().observeAllMembers()
 
+    fun observeAllKnowledgeLinks(): Flow<List<KnowledgeLinkEntity>> = database.knowledgeLinkDao().observeAll()
+
     fun searchCaptures(query: String): Flow<List<CaptureEntity>> = database.captureDao().search(query)
 
     fun searchAttempts(query: String): Flow<List<AttemptEntity>> = database.attemptDao().search(query)
 
-    private suspend fun canUseSessionApi(): Boolean {
+    /**
+     * 显式区分「在线业务直写」与「设备增量同步」：
+     * - 仅当处于联动模式、已登录有效主人会话，且未开启独立设备增量同步（syncEnabled=false）时走普通在线业务直写；
+     * - 开启设备同步后，全部写操作统一走本地 Room + sync_outbox 原子事务，交由带工作空间绑定与逐条回执的 SyncEngine 交换。
+     */
+    private suspend fun canUseOnlineBusinessWrite(): Boolean {
+        val s = preferences.getSettingsSnapshot()
+        return s.appMode == AppMode.LINKED && s.serverUrl.isNotBlank() && s.isLoggedIn && !s.syncEnabled
+    }
+
+    private suspend fun canUseSessionRead(): Boolean {
         val s = preferences.getSettingsSnapshot()
         return s.appMode == AppMode.LINKED && s.serverUrl.isNotBlank() && s.isLoggedIn
     }
 
     /**
-     * 从拾念服务端拉取最新念头与实践列表并写入本地 Room（联机模式有效）。
+     * 从拾念服务端拉取最新念头与实践列表并写入本地 Room（普通会话刷新绝不覆盖本地待同步修改！）。
      */
     suspend fun refreshFromRemote(): Result<Unit> {
-        if (!canUseSessionApi()) return Result.success(Unit)
+        if (!canUseSessionRead()) return Result.success(Unit)
         return runCatching {
             val activeRes = api.listCaptures(archived = null)
-            if (activeRes.isSuccessful) {
-                val list = activeRes.body()?.captures.orEmpty().map { it.toEntity() }
-                if (list.isNotEmpty()) database.captureDao().upsertAll(list)
-            }
+            val activeDtos = if (activeRes.isSuccessful) activeRes.body()?.captures.orEmpty() else emptyList()
             val archivedRes = api.listCaptures(archived = "1")
-            if (archivedRes.isSuccessful) {
-                val list = archivedRes.body()?.captures.orEmpty().map { it.toEntity() }
-                if (list.isNotEmpty()) database.captureDao().upsertAll(list)
-            }
+            val archivedDtos = if (archivedRes.isSuccessful) archivedRes.body()?.captures.orEmpty() else emptyList()
             val attemptsRes = api.listAttempts(limit = 80)
-            if (attemptsRes.isSuccessful) {
-                val list = attemptsRes.body()?.items.orEmpty().map { dto ->
+            val attemptDtos = if (attemptsRes.isSuccessful) attemptsRes.body()?.items.orEmpty() else emptyList()
+            val topicsRes = api.listTopics()
+            val topicDtos = if (topicsRes.isSuccessful) topicsRes.body()?.topics.orEmpty() else emptyList()
+
+            database.withTransaction {
+                val pendingKeys = database.syncDao().getAllOutboxOnce()
+                    .map { "${it.entityType}:${it.entityId}" }
+                    .toSet()
+
+                val safeCaptures = (activeDtos + archivedDtos).map { it.toEntity() }.filter { incoming ->
+                    val existing = database.captureDao().getById(incoming.id)
+                    val isLocalDirty = existing?.syncPending == true || "capture:${incoming.id}" in pendingKeys
+                    !isLocalDirty
+                }
+                if (safeCaptures.isNotEmpty()) database.captureDao().upsertAll(safeCaptures)
+
+                val safeAttempts = attemptDtos.map { dto ->
                     AttemptEntity(
                         id = dto.id,
                         captureId = dto.captureId,
@@ -92,12 +115,14 @@ class CaptureRepository(
                         baseRevision = dto.revision,
                         syncPending = false,
                     )
+                }.filter { incoming ->
+                    val existing = database.attemptDao().getById(incoming.id)
+                    val isLocalDirty = existing?.syncPending == true || "attempt:${incoming.id}" in pendingKeys
+                    !isLocalDirty
                 }
-                if (list.isNotEmpty()) database.attemptDao().upsertAll(list)
-            }
-            val topicsRes = api.listTopics()
-            if (topicsRes.isSuccessful) {
-                val list = topicsRes.body()?.topics.orEmpty().map { dto ->
+                if (safeAttempts.isNotEmpty()) database.attemptDao().upsertAll(safeAttempts)
+
+                val safeTopics = topicDtos.map { dto ->
                     TopicEntity(
                         id = dto.id,
                         title = dto.title ?: dto.name ?: "未命名主题",
@@ -112,14 +137,18 @@ class CaptureRepository(
                         baseRevision = dto.revision,
                         syncPending = false,
                     )
+                }.filter { incoming ->
+                    val existing = database.topicDao().getById(incoming.id)
+                    val isLocalDirty = existing?.syncPending == true || "topic:${incoming.id}" in pendingKeys
+                    !isLocalDirty
                 }
-                if (list.isNotEmpty()) database.topicDao().upsertTopics(list)
+                if (safeTopics.isNotEmpty()) database.topicDao().upsertTopics(safeTopics)
             }
         }
     }
 
     /**
-     * 新建念头（支持附带主题关联；联机优先写服务端，离线或断网优雅降级写本地 Room 并入队）。
+     * 新建念头（支持附带主题关联；本地写入与待同步队列严格处于同一 Room 事务）。
      */
     suspend fun createCapture(rawText: String, topicId: String? = null): Result<CaptureEntity> {
         val text = rawText.trim()
@@ -127,15 +156,17 @@ class CaptureRepository(
         if (text.length > 4000) return Result.failure(IllegalArgumentException("念头正文不能超过 4000 字"))
 
         val now = System.currentTimeMillis()
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val remote = runCatching { api.createCapture(CreateCaptureRequest(text)) }.getOrNull()
             if (remote != null && remote.isSuccessful) {
                 val dto = remote.body()?.capture
                 if (dto != null) {
                     val entity = dto.toEntity()
-                    database.captureDao().upsert(entity)
-                    if (!topicId.isNullOrBlank()) {
-                        linkCaptureToTopicLocal(topicId, entity.id, now)
+                    database.withTransaction {
+                        database.captureDao().upsert(entity)
+                        if (!topicId.isNullOrBlank()) {
+                            linkCaptureToTopicLocal(topicId, entity.id, now)
+                        }
                     }
                     ShinianWidgetManager.refreshAll()
                     return Result.success(entity)
@@ -154,10 +185,12 @@ class CaptureRepository(
             baseRevision = null,
             syncPending = true,
         )
-        database.captureDao().upsert(local)
-        enqueueOutbox("capture", local.id, "upsert", null, 1, now)
-        if (!topicId.isNullOrBlank()) {
-            linkCaptureToTopicLocal(topicId, local.id, now)
+        database.withTransaction {
+            database.captureDao().upsert(local)
+            enqueueOutbox("capture", local.id, "upsert", null, 1, now, payloadSnapshot = text.take(200))
+            if (!topicId.isNullOrBlank()) {
+                linkCaptureToTopicLocal(topicId, local.id, now)
+            }
         }
         ShinianWidgetManager.refreshAll()
         return Result.success(local)
@@ -172,7 +205,7 @@ class CaptureRepository(
             ?: return Result.failure(IllegalStateException("念头不存在"))
         val now = System.currentTimeMillis()
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.updateCapture(id, UpdateCaptureRequest(rawText = text, revision = current.revision))
             }.getOrNull()
@@ -181,8 +214,10 @@ class CaptureRepository(
                     val dto = res.body()?.capture
                     if (dto != null) {
                         val updated = dto.toEntity()
-                        database.captureDao().upsert(updated)
-                        database.syncDao().removeOutbox("capture", id)
+                        database.withTransaction {
+                            database.captureDao().upsert(updated)
+                            database.syncDao().removeOutbox("capture", id)
+                        }
                         return Result.success(updated)
                     }
                 } else if (res.code() == 409) {
@@ -202,8 +237,10 @@ class CaptureRepository(
             updatedAt = now,
             syncPending = true,
         )
-        database.captureDao().upsert(updated)
-        enqueueOutbox("capture", updated.id, "upsert", current.baseRevision, updated.revision, now)
+        database.withTransaction {
+            database.captureDao().upsert(updated)
+            enqueueOutbox("capture", updated.id, "upsert", current.baseRevision, updated.revision, now, payloadSnapshot = text.take(200))
+        }
         return Result.success(updated)
     }
 
@@ -212,7 +249,7 @@ class CaptureRepository(
             ?: return Result.failure(IllegalStateException("念头不存在"))
         val now = System.currentTimeMillis()
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 if (archived) api.archiveCapture(id) else api.restoreCapture(id)
             }.getOrNull()
@@ -220,7 +257,10 @@ class CaptureRepository(
                 val dto = res.body()?.capture
                 if (dto != null) {
                     val updated = dto.toEntity()
-                    database.captureDao().upsert(updated)
+                    database.withTransaction {
+                        database.captureDao().upsert(updated)
+                        database.syncDao().removeOutbox("capture", id)
+                    }
                     return Result.success(updated)
                 }
             }
@@ -228,11 +268,14 @@ class CaptureRepository(
 
         val updated = current.copy(
             archivedAt = if (archived) now else null,
+            revision = current.revision + 1,
             updatedAt = now,
             syncPending = true,
         )
-        database.captureDao().upsert(updated)
-        enqueueOutbox("capture", updated.id, "upsert", current.baseRevision, updated.revision, now)
+        database.withTransaction {
+            database.captureDao().upsert(updated)
+            enqueueOutbox("capture", updated.id, "upsert", current.baseRevision, updated.revision, now, payloadSnapshot = current.rawText.take(200))
+        }
         return Result.success(updated)
     }
 
@@ -240,26 +283,43 @@ class CaptureRepository(
         val current = database.captureDao().getById(id) ?: return Result.success(Unit)
         val now = System.currentTimeMillis()
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching { api.deleteCapture(id) }.getOrNull()
             if (res != null && (res.isSuccessful || res.code() == 404)) {
-                database.scheduleDao().deleteByCaptureId(id)
-                database.attemptDao().deleteByCaptureId(id)
-                database.topicDao().deleteMembersByCaptureId(id)
-                database.captureDao().deleteById(id)
-                database.syncDao().removeOutbox("capture", id)
+                database.withTransaction {
+                    database.scheduleDao().deleteByCaptureId(id)
+                    database.attemptDao().deleteByCaptureId(id)
+                    database.topicDao().deleteMembersByCaptureId(id)
+                    database.captureDao().deleteById(id)
+                    database.syncDao().removeOutbox("capture", id)
+                    database.syncDao().deleteRemoteExtra("capture:$id")
+                }
                 return Result.success(Unit)
             }
         }
 
-        database.scheduleDao().deleteByCaptureId(id)
-        database.attemptDao().deleteByCaptureId(id)
-        database.topicDao().deleteMembersByCaptureId(id)
-        database.captureDao().deleteById(id)
-        if (current.baseRevision != null) {
-            enqueueOutbox("capture", id, "delete", current.baseRevision, current.revision, now)
-        } else {
-            database.syncDao().removeOutbox("capture", id)
+        database.withTransaction {
+            val childAttempts = database.attemptDao().getAllOnce().filter { it.captureId == id }
+            val childMembers = database.topicDao().getAllMembersOnce().filter { it.captureId == id }
+            database.scheduleDao().deleteByCaptureId(id)
+            database.attemptDao().deleteByCaptureId(id)
+            database.topicDao().deleteMembersByCaptureId(id)
+            database.captureDao().deleteById(id)
+            childAttempts.forEach { database.syncDao().removeOutbox("attempt", it.id) }
+            childMembers.forEach { database.syncDao().removeOutbox("topic_member", it.id) }
+            if (current.baseRevision != null) {
+                enqueueOutbox(
+                    "capture",
+                    id,
+                    "delete",
+                    current.baseRevision,
+                    current.revision,
+                    now,
+                    payloadSnapshot = current.rawText.take(200),
+                )
+            } else {
+                database.syncDao().removeOutbox("capture", id)
+            }
         }
         return Result.success(Unit)
     }
@@ -283,7 +343,7 @@ class CaptureRepository(
         val opId = "mob-att-${UUID.randomUUID()}"
         val now = System.currentTimeMillis()
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 if (!captureId.isNullOrBlank()) {
                     api.createCaptureAttempt(
@@ -356,8 +416,10 @@ class CaptureRepository(
             baseRevision = null,
             syncPending = true,
         )
-        database.attemptDao().upsert(local)
-        enqueueOutbox("attempt", local.id, "upsert", null, 1, now)
+        database.withTransaction {
+            database.attemptDao().upsert(local)
+            enqueueOutbox("attempt", local.id, "upsert", null, 1, now, payloadSnapshot = cleanStep.take(200))
+        }
         ShinianWidgetManager.refreshAll()
         return Result.success(local)
     }
@@ -375,7 +437,7 @@ class CaptureRepository(
         val nextResult = resultText ?: current.resultText
         val nextOutcome = outcome ?: current.outcome
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.updateAttempt(
                     id = id,
@@ -424,8 +486,10 @@ class CaptureRepository(
             updatedAt = now,
             syncPending = true,
         )
-        database.attemptDao().upsert(updated)
-        enqueueOutbox("attempt", updated.id, "upsert", current.baseRevision, updated.revision, now)
+        database.withTransaction {
+            database.attemptDao().upsert(updated)
+            enqueueOutbox("attempt", updated.id, "upsert", current.baseRevision, updated.revision, now, payloadSnapshot = updated.step.take(200))
+        }
         ShinianWidgetManager.refreshAll()
         return Result.success(updated)
     }
@@ -436,7 +500,7 @@ class CaptureRepository(
         val now = System.currentTimeMillis()
         val opId = "mob-top-${UUID.randomUUID()}"
 
-        if (canUseSessionApi()) {
+        if (canUseOnlineBusinessWrite()) {
             val res = runCatching {
                 api.createTopic(CreateTopicRequest(clean, description?.trim()?.ifBlank { null }, null, opId))
             }.getOrNull()
@@ -473,8 +537,10 @@ class CaptureRepository(
             updatedAt = now,
             syncPending = true,
         )
-        database.topicDao().upsertTopic(local)
-        enqueueOutbox("topic", local.id, "upsert", null, 1, now)
+        database.withTransaction {
+            database.topicDao().upsertTopic(local)
+            enqueueOutbox("topic", local.id, "upsert", null, 1, now, payloadSnapshot = clean.take(120))
+        }
         return Result.success(local)
     }
 
@@ -508,37 +574,87 @@ class CaptureRepository(
             baseRevision = null,
             syncPending = true,
         )
-        database.captureDao().upsert(entity)
-        enqueueOutbox("capture", entity.id, "upsert", null, 1, now)
-        if (!topicId.isNullOrBlank()) {
-            linkCaptureToTopic(topicId, entity.id)
+        database.withTransaction {
+            database.captureDao().upsert(entity)
+            enqueueOutbox("capture", entity.id, "upsert", null, 1, now, payloadSnapshot = fullText.take(200))
+            if (!topicId.isNullOrBlank()) {
+                linkCaptureToTopicLocal(topicId, entity.id, now)
+            }
         }
         return Result.success(entity)
     }
 
     /**
-     * 将念头或经验关联至某个主题，供原生知识星图实时呈现连边关系。
+     * 将念头或经验关联至某个主题，并在同一 Room 事务内写入 topic_member 待同步队列（绝不静默丢弃主题关联）。
      */
     suspend fun linkCaptureToTopic(topicId: String, captureId: String): Result<Unit> {
         val existing = database.topicDao().getAllMembersOnce()
             .firstOrNull { it.topicId == topicId && it.captureId == captureId }
         if (existing != null) return Result.success(Unit)
         val now = System.currentTimeMillis()
-        linkCaptureToTopicLocal(topicId, captureId, now)
+        database.withTransaction {
+            linkCaptureToTopicLocal(topicId, captureId, now)
+        }
+        return Result.success(Unit)
+    }
+
+    /**
+     * 在知识星图中手动建立任意两颗星体之间的持久化关联连线（规范化方向去重）。
+     */
+    suspend fun createKnowledgeLink(
+        nodeAId: String,
+        nodeBId: String,
+        label: String = "关联",
+    ): Result<KnowledgeLinkEntity> {
+        val a = nodeAId.trim()
+        val b = nodeBId.trim()
+        if (a.isEmpty() || b.isEmpty() || a == b) {
+            return Result.failure(IllegalArgumentException("请选择两个不同的星体节点"))
+        }
+        val (src, dst) = if (a < b) a to b else b to a
+        val existing = database.knowledgeLinkDao().getAllOnce()
+            .firstOrNull { (it.sourceId == src && it.targetId == dst) || (it.sourceId == dst && it.targetId == src) }
+        if (existing != null) return Result.success(existing)
+
+        val now = System.currentTimeMillis()
+        val entity = KnowledgeLinkEntity(
+            id = "kl-$now-${UUID.randomUUID().toString().replace("-", "").take(6)}",
+            sourceId = src,
+            targetId = dst,
+            label = label.trim().ifBlank { "关联" },
+            createdAt = now,
+        )
+        database.knowledgeLinkDao().upsert(entity)
+        return Result.success(entity)
+    }
+
+    suspend fun deleteKnowledgeLink(linkId: String): Result<Unit> {
+        database.knowledgeLinkDao().deleteById(linkId)
         return Result.success(Unit)
     }
 
     private suspend fun linkCaptureToTopicLocal(topicId: String, captureId: String, now: Long) {
+        val capture = database.captureDao().getById(captureId)
+        val memberKind = if (capture?.kind == "experience") "experience" else "thought"
         val id = "tm-$now-${UUID.randomUUID().toString().replace("-", "").take(6)}"
         database.topicDao().upsertMember(
             TopicMemberEntity(
                 id = id,
                 topicId = topicId,
                 captureId = captureId,
-                memberKind = "thought",
+                memberKind = memberKind,
                 createdAt = now,
                 syncPending = true,
             )
+        )
+        enqueueOutbox(
+            entityType = "topic_member",
+            entityId = id,
+            op = "upsert",
+            baseRevision = null,
+            revision = 1,
+            updatedAt = now,
+            payloadSnapshot = "$topicId->$captureId",
         )
     }
 
@@ -549,6 +665,7 @@ class CaptureRepository(
         baseRevision: Int?,
         revision: Int,
         updatedAt: Long,
+        payloadSnapshot: String? = null,
     ) {
         database.syncDao().enqueueOutbox(
             SyncOutboxEntity(
@@ -558,6 +675,12 @@ class CaptureRepository(
                 baseRevision = baseRevision,
                 revision = revision,
                 updatedAt = updatedAt,
+                status = "pending",
+                failureCode = null,
+                failureMessage = null,
+                attemptCount = 0,
+                lastAttemptAt = null,
+                payloadSnapshot = payloadSnapshot,
             )
         )
     }

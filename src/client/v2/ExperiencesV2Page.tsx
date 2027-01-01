@@ -22,6 +22,7 @@ function errText(e: unknown, fallback: string) {
 
 export default function ExperiencesV2Page() {
   const [timezone] = useDisplayTimezone();
+  const [total, setTotal] = useState(0);
   const [items, setItems] = useState<ExperienceListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +32,8 @@ export default function ExperiencesV2Page() {
     setError(null);
     try {
       const res = await api.listExperiences({ archived: 'exclude', limit: 50 });
-      setItems(res.experiences ?? []);
+      setItems(res.experiences);
+      setTotal(res.total ?? res.experiences.length);
     } catch (e) {
       setError(errText(e, '经验加载失败，请重试。'));
     } finally {
@@ -51,21 +53,21 @@ export default function ExperiencesV2Page() {
 
   return (
     <V2Shell
-      rightTitle="概览"
+      rightTitle={total > items.length ? `最近 ${items.length} 条概览` : '概览'}
       right={
         <>
           <div>
             <h3 className="v2-groupTitle">经验</h3>
             <div className="v2-groupItem">
-              共
-              <span>{items.length}</span>
+              全部未归档
+              <span>{total}</span>
             </div>
             <div className="v2-groupItem">
               待修订
               <span>{needRevision}</span>
             </div>
             <div className="v2-groupItem">
-              有实践结果
+              有行动结果
               <span>{withPractice}</span>
             </div>
             <div className="v2-groupItem">
@@ -79,7 +81,7 @@ export default function ExperiencesV2Page() {
           </div>
         </>
       }
-      statusLeft={`经验 ${items.length} · 待修订 ${needRevision}`}
+      statusLeft={`经验 ${total} · ${total > items.length ? '当前列表' : ''}待修订 ${needRevision}`}
       statusRight={<span>本地库</span>}
     >
       {isEmpty ? (
@@ -88,12 +90,15 @@ export default function ExperiencesV2Page() {
           <div className="v2-empty-mark" aria-hidden="true" />
           <h2 className="v2-empty-title">还没有经验</h2>
           <p className="v2-empty-text">
-            经验 = 一条有真实结果的观察，加上它的适用条件与限制。你可以在任意一条写好结果的尝试详情里手动点「整理成经验」（无需配置 AI），也可以从「问记录」的带引用观点整理而来。
+            在任意一条「行动」中记下结果，即可一键整理为经验（无需配置 AI），也可以从「问记录」的带引用观点整理而来。
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <Link className="v2-empty-cta" to="/search">
-              去查看记录与尝试
+              去查看念头与行动
               <span className="v2-empty-ctaArrow" aria-hidden="true">→</span>
+            </Link>
+            <Link className="v2-ghostLink" to="/" style={{ minHeight: 36, marginTop: 'var(--sp-2)' }}>
+              去主页记一条
             </Link>
             <Link className="v2-ghostLink" to="/ask" style={{ minHeight: 36, marginTop: 'var(--sp-2)' }}>
               去「问记录」看看
@@ -101,7 +106,12 @@ export default function ExperiencesV2Page() {
           </div>
         </div>
       ) : (
-        <Module title="我整理的经验" count={items.length}>
+        <Module title="我整理的经验" count={total}>
+          <p className="v2-groupNote" style={{ padding: '8px 16px', margin: 0, borderBottom: '1px solid var(--line)' }}>
+            {total > items.length ? `显示最近更新的 ${items.length} 条经验。` : '在任意一条「行动」中记下结果，即可一键整理为经验。'}
+            <Link to="/" className="v2-linkBtn" style={{ marginLeft: 8 }}>前往主页</Link>
+            <Link to="/search" className="v2-linkBtn" style={{ marginLeft: 8 }}>查找行动</Link>
+          </p>
           {loading && <p className="v2-state"><Spinner /></p>}
           {!loading && error && (
             <p className="v2-state">

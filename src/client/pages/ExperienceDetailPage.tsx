@@ -140,7 +140,7 @@ export default function ExperienceDetailPage() {
       });
       attemptOperationRef.current = newOperationId();
       setCreatedAttempt(res.attempt);
-      setNotice('已创建这次尝试。记录实际结果后，回到这里就能看到它并修订经验。');
+      setNotice('已创建这次行动。记录实际结果后，回到这里就能看到它并修订经验。');
       await load(true);
     } catch (e) {
       if (e instanceof ApiError && e.body?.error === 'experience_version_conflict') {
@@ -149,7 +149,7 @@ export default function ExperienceDetailPage() {
       } else if (e instanceof ApiError && e.status === 409 && e.body?.error === 'capture_unavailable') {
         setAttemptError('所属念头已不可用，请重新选择。');
       } else {
-        setAttemptError(errorText(e, '创建尝试失败，请稍后重试。'));
+        setAttemptError(errorText(e, '创建行动失败，请稍后重试。'));
       }
     } finally {
       setAttemptBusy(false);
@@ -220,7 +220,7 @@ export default function ExperienceDetailPage() {
     return (
       <div className="page">
         <div className="crumb">
-          <Link to="/experiences">← 我的经验</Link>
+          <Link to="/experiences">← 经验库</Link>
         </div>
         <p className="error-msg">{error || '这份经验已不存在。'}</p>
       </div>
@@ -234,7 +234,7 @@ export default function ExperienceDetailPage() {
   return (
     <div className="page experience-page">
       <div className="crumb">
-        <Link to="/experiences">← 我的经验</Link>
+        <Link to="/experiences">← 经验库</Link>
         {topicNav.returnTo && (
           <>
             {' · '}
@@ -269,7 +269,7 @@ export default function ExperienceDetailPage() {
                 <span className="badge">由你自己整理</span>
               )}
               {!experience.hasPracticeResult && (
-                <span className="badge warn">尚无实践结果支持</span>
+                <span className="badge warn">尚无行动结果支持</span>
               )}
               {experience.archived && <span className="badge">已归档</span>}
             </div>
@@ -336,7 +336,7 @@ export default function ExperienceDetailPage() {
       <section className="section experience-conditions" aria-label="条件与未验证部分">
         {experience.conditions && (
           <div>
-            <h4>实践背景与适用条件</h4>
+            <h4>行动背景与适用条件</h4>
             <p className="experience-body">{experience.conditions}</p>
           </div>
         )}
@@ -348,7 +348,7 @@ export default function ExperienceDetailPage() {
             <p className="muted">
               {experience.hasPracticeResult
                 ? '暂未写明限制边界；如在新的条件下复测有变化，可随时编辑补充。'
-                : '尚缺少真实实践结果验证，请谨慎参考并在实操后回填观察。'}
+                : '尚缺少真实行动结果验证，请谨慎参考并在实操后回填观察。'}
             </p>
           )}
         </div>
@@ -376,7 +376,7 @@ export default function ExperienceDetailPage() {
           </button>
         </div>
         <p className="hint">
-          依据可以随时增删：移除只解除这条依据关系，原始念头/尝试与结果都会保留；删除来源记录也不会删掉这份经验。
+          依据可以随时增删：移除只解除这条依据关系，原始念头/行动与结果都会保留；删除来源记录也不会删掉这份经验。
         </p>
         {(experience.changedSourceCount > 0 || experience.deletedSourceCount > 0) && (
           <p className="hint warn">
@@ -469,14 +469,14 @@ export default function ExperienceDetailPage() {
         )}
       </section>
 
-      <section className="section experience-attempts" aria-label="后续实践">
+      <section className="section experience-attempts" aria-label="后续行动">
         <div className="section-head">
-          <h3>参考这条经验的尝试</h3>
+          <h3>参考这条经验的行动</h3>
           <span className="muted">{experience.attempts.length} 次</span>
         </div>
         {experience.attempts.length === 0 ? (
           <p className="muted">
-            还没有人参考它试过。可以点「参考它，试一步」，用现有尝试流程记录一次真实结果。
+            还没有人参考它试过。可以点「参考它，试一步」，用现有行动流程记录一次真实结果。
           </p>
         ) : (
           <ul className="experience-attempt-list">
@@ -490,7 +490,7 @@ export default function ExperienceDetailPage() {
                       {OUTCOME_LABEL[attempt.outcome] ?? attempt.outcome}
                     </span>
                   )}
-                  {attempt.deleted && <span className="badge warn">尝试已删除</span>}
+                  {attempt.deleted && <span className="badge warn">行动已删除</span>}
                 </div>
                 {attempt.resultText && (
                   <p className="experience-source-result">{attempt.resultText}</p>
@@ -535,11 +535,11 @@ export default function ExperienceDetailPage() {
             </button>
           </div>
           <p className="hint">
-            会沿用现有尝试和结果表单；不自动创建日程，也不自动填写结果。
+            会沿用现有行动和结果表单；不自动创建日程，也不自动填写结果。
           </p>
           {createdAttempt ? (
             <div className="experience-created" role="status">
-              <p>已创建这次尝试。完成后记录实际结果，再回这里修订经验。</p>
+              <p>已创建这次行动。完成后记录实际结果，再回这里修订经验。</p>
               <Link className="btn small primary" to={`/attempt/${createdAttempt.id}`}>
                 去记录结果
               </Link>
@@ -597,7 +597,7 @@ export default function ExperienceDetailPage() {
                       <span>{source.title}</span>
                     </label>
                   ))}
-                  <p className="hint">只有勾选的原始尝试会进入既有引用关系。</p>
+                  <p className="hint">只有勾选的原始行动会进入既有引用关系。</p>
                 </fieldset>
               )}
               {attemptError && <p className="error-msg" role="alert">{attemptError}</p>}
@@ -645,7 +645,7 @@ export default function ExperienceDetailPage() {
           </button>
         </div>
         <p className="hint">
-          删除经验不会删除它的来源记录，也不会删除后续尝试已经产生的结果。归档只是移出默认列表。
+          删除经验不会删除它的来源记录，也不会删除后续行动已经产生的结果。归档只是移出默认列表。
         </p>
       </section>
 
@@ -669,7 +669,7 @@ export default function ExperienceDetailPage() {
                 来源记录 {deletePreview.sourceCount} 条：只解除依据关系，原记录保留。
               </li>
               <li>
-                参考它产生的尝试 {deletePreview.attemptCount} 次：尝试与结果保留，只清掉经验正文快照。
+                参考它产生的行动 {deletePreview.attemptCount} 次：行动与结果保留，只清掉经验正文快照。
               </li>
               <li>手动关联 {deletePreview.linkCount} 条：随经验一起解除。</li>
             </ul>
@@ -726,7 +726,7 @@ export default function ExperienceDetailPage() {
             setExperience(updated);
             setEditorOpen(false);
             setReviseAttempt(null);
-            setNotice('经验已更新。后续尝试仍保留各自采用时的版本。');
+            setNotice('经验已更新。后续行动仍保留各自采用时的版本。');
           }}
         />
       )}

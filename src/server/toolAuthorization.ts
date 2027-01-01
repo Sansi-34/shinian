@@ -48,7 +48,7 @@ import { randomUUID } from 'node:crypto';
 import { sqlite } from '../db/db';
 import { resolvePolicy, type Scene } from './contextPolicy';
 import { effectiveMemoryAllowed, longTermMemoryEnabled, LONG_TERM_MEMORY_KEY } from './workspaceSettings';
-import { availableTools } from './toolExecutor';
+import { toolCatalogEntries } from './ai/tools/toolCatalog';
 import type { DataCategory, RiskLevel } from './toolRegistry';
 
 /** 显式打开第三方 MCP 工具**执行**的环境变量；只有精确等于 1 才允许。 */
@@ -269,7 +269,9 @@ export function mcpAllowedForRound(useMcp: boolean | undefined): boolean {
  */
 export function defaultAllowedToolIds(input: { useMcp?: boolean; memoryAccess?: boolean }): string[] {
   const allowMcp = mcpAllowedForRound(input.useMcp);
-  const ids = availableTools()
+  // ARCH-001D：改读叶子目录（不再依赖 toolExecutor，运行时环已断开）。
+  // 「目录里有」≠「可执行」——可执行资格仍由 toolExecutor 侧判定，这里只决定授权名单。
+  const ids = toolCatalogEntries()
     .filter((tool) => (tool.source === 'internal' ? true : allowMcp))
     .filter((tool) => input.memoryAccess === true || !isMemoryTool(tool.id))
     // 风险上限仍然是硬过滤：本阶段注册表里只有 L0/L1，L2/L3 从不注册也不会被授权。

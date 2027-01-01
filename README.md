@@ -4,9 +4,7 @@
 
 拾念是一款连接**手机、电脑和自托管云端**的开源 AI 个人成长工作台。你可以随手记下一个问题，把想试的办法排进日程，做完后补上结果。下次再遇到同样的问题，你和 AI 伙伴都能从上次的记录说起。
 
-> 本页介绍的是 [0.1.5 预览版](https://github.com/Sansi-34/shinian/tree/codex/shinian-0.1.5)。当前 `main` 分支的代码仍为 0.1.0。要体验多端同步或按下文从源码构建，请使用预览分支。
-
-[快速上手](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/trial-guide.md) · [手机与电脑互联](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/deploy-docker-mcp.md#多端互联) · [Windows 安装与升级](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/WINDOWS-UPGRADE.md) · [产品愿景](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/SHINIAN-PRODUCT-VISION.md) · [更新日志](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/CHANGELOG.md)
+[快速上手](docs/trial-guide.md) · [手机与电脑互联](docs/deploy-docker-mcp.md#多端互联) · [Windows 安装与升级](docs/WINDOWS-UPGRADE.md) · [产品愿景](docs/SHINIAN-PRODUCT-VISION.md) · [更新日志](CHANGELOG.md)
 
 ## 一件事，换个设备接着做
 
@@ -24,7 +22,7 @@
 ## 手机、电脑和云端怎样连接
 
 - **用同一份在线记录。** 在自己的服务器或 NAS 上部署拾念。手机和电脑用浏览器登录同一工作空间，就能查看、编辑同一份记录。
-- **电脑离线工作，联网后再同步。** Windows 桌面版可以独立使用。若想和服务器交换记录，在「设置 → 多端同步」中配置服务器和已配对且具备同步和读写权限的[设备令牌](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/deploy-docker-mcp.md#独立桌面工作空间与云端交换记录)。你可以手动同步，也可以开启定时同步。
+- **电脑离线工作，联网后再同步。** Windows 桌面版可以独立使用。若想和服务器交换记录，在「设置 → 多端同步」中配置服务器和已配对且具备同步和读写权限的[设备令牌](docs/deploy-docker-mcp.md#独立桌面工作空间与云端交换记录)。你可以手动同步，也可以开启定时同步。
 - **手机现在就能用。** 可以把拾念网页添加到手机主屏幕。Android 原生客户端在单独开发，当前仓库分支未附原生安装包。纯静态体验页只在当前浏览器保存数据。
 
 桌面版与服务器可同步念头、主题、主题关联、经验笔记、实践、日程、成长日记和个人记忆。附件原件、模型密钥和登录会话不在这份清单里。要在换机前保留完整资料，请另做[停机备份](docs/backup-restore.md)。
@@ -35,7 +33,7 @@
 
 我们计划让你常用的 **Personal Agent（个人智能体）** 也能接着做这件事。比如，出门前按授权查找上次试拍的条件，准备一份清单，回家后把你补充的观察整理成待确认的日记草稿。
 
-拾念已经提供 [MCP 和 OpenAPI 接口](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/deploy-docker-mcp.md)，供兼容工具按权限调用。跨应用的主动跟进仍在规划中。设备同步和外部工具访问分别授权。
+拾念已经提供 [MCP 和 OpenAPI 接口](docs/deploy-docker-mcp.md)，供兼容工具按权限调用。跨应用的主动跟进仍在规划中。设备同步和外部工具访问分别授权。
 
 ## 功能与技术细节
 
@@ -95,9 +93,9 @@
 
 换机或更换 Windows 账户后，若启动提示密钥缺失或打不开，可直接点「导入恢复密钥」，选择此前导出的 JSON 文件并输入恢复口令。原有的加密密钥文件会另存一份。
 
-**从 0.1.0 至 0.1.4 升级时，请先做完整备份，另行导出恢复密钥，完全退出拾念后另存整个安装目录和外部工作空间，再运行 0.1.5 安装包，保留原路径。** 旧版在磁盘写入不完整时可能误报备份成功，0.1.4 候选版已撤回。升级后请核对记录和附件，重新生成完整备份。 0.1.0 卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/WINDOWS-UPGRADE.md)。
+**从 0.1.0 至 0.1.4 升级时，请先做完整备份，另行导出恢复密钥，完全退出拾念后另存整个安装目录和外部工作空间，再运行 0.1.5 安装包，保留原路径。** 旧版在磁盘写入不完整时可能误报备份成功，0.1.4 候选版已撤回。升级后请核对记录和附件，重新生成完整备份。 0.1.0 卸载器可能清除 `data` 和 `app-data` 之外的自放文件，请勿先卸载旧版。详见[安装、升级与数据恢复](docs/WINDOWS-UPGRADE.md)。
 
-> 说明：当前发行包尚未采购商业代码签名证书，Windows SmartScreen 首次运行可能出现未知发布者提示；请按 [真机冒烟验收清单](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/RELEASE-SMOKE-CHECKLIST.md) 核验后使用。
+> 说明：当前发行包尚未采购商业代码签名证书，Windows SmartScreen 首次运行可能出现未知发布者提示；请按 [真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md) 核验后使用。
 
 ### 从源码运行桌面端
 
@@ -122,7 +120,7 @@ npm run pack:desktop
 
 ### 为手机和电脑部署共同的 Web 服务
 
-[查看 Docker 部署、设备配对与外部工具接入指南](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/deploy-docker-mcp.md)。下面的命令用于先在本机启动服务。手机需要能访问部署地址，手机上的 `127.0.0.1` 指向手机自身。
+[查看 Docker 部署、设备配对与外部工具接入指南](docs/deploy-docker-mcp.md)。下面的命令用于先在本机启动服务。手机需要能访问部署地址，手机上的 `127.0.0.1` 指向手机自身。
 
 升级前请停机备份。默认监听 `127.0.0.1`，本机直接访问可免密使用。对外监听、配置外部域名或使用安全 Cookie 时需要登录。反向代理部署请显式设置 `SHINIAN_REQUIRE_LOGIN=1`，即使代理只转发到本机也需要设置。Docker Compose 必须设置 `SHINIAN_OWNER_PASSWORD`。升级后受保护实例需重新登录。
 
@@ -184,7 +182,7 @@ npm run test:search:fts # 本地 SQLite FTS5 中英分词、BM25 排序、10 触
 npm run build:release-candidate
 ```
 
-桌面端的交互验证步骤见[真机冒烟验收清单](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/RELEASE-SMOKE-CHECKLIST.md)。请使用空白临时工作区，保留当前安装目录和个人数据。
+桌面端的交互验证步骤见[真机冒烟验收清单](docs/RELEASE-SMOKE-CHECKLIST.md)。请使用空白临时工作区，保留当前安装目录和个人数据。
 
 旧版接口和浏览器脚本受[测试入口清单](scripts/test_whitelist.json)约束。`test:all` 仍待独立复审，`test:security`、`check:v2`、`test:e2e:v2` 和新增的 `test:e2e:schedule` 尚未获准直接运行。入口检查会在启动服务或浏览器前拒绝执行，返回码为 4。常规 CI 回归由上面的 `test:unit` 执行。
 
@@ -212,7 +210,7 @@ npm run build:release-candidate
 
 ## 项目文档
 
-[架构总览](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/architecture/OVERVIEW.md) · [桌面存储设计](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md) · [工作空间 API](docs/workspace-api-contract.md) · [备份与恢复](docs/backup-restore.md) · [真机验收清单](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/docs/RELEASE-SMOKE-CHECKLIST.md) · [贡献指南](https://github.com/Sansi-34/shinian/blob/f811550441ca561634665d43be6ba26c401e55cd/CONTRIBUTING.md)
+[架构总览](docs/architecture/OVERVIEW.md) · [桌面存储设计](docs/SHINIAN-LOCAL-FIRST-ARCHITECTURE.md) · [工作空间 API](docs/workspace-api-contract.md) · [备份与恢复](docs/backup-restore.md) · [真机验收清单](docs/RELEASE-SMOKE-CHECKLIST.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 开源协议
 

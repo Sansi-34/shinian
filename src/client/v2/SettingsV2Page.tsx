@@ -2,18 +2,18 @@
  * src/client/v2/SettingsV2Page.tsx
  * 桌面统一设置页（DESKTOP-001D §11）：
  * 严格按 9 大类别组织：
- *  1. 工作空间  2. 外观  3. AI 模型  4. 长期记忆  5. 隐私与数据授权
- *  6. 知识网络  7. 数据导入导出  8. 备份与恢复  9. 关于拾念
+ *  1. 工作空间  2. 外观  3. AI 模型  4. 个人记忆  5. 隐私与数据授权
+ *  6. 知识大脑  7. 数据导入导出  8. 备份与恢复  9. 关于拾念
  *
  * 纪律：
  *  - 明确区分本地存储、模型数据出站与应用隐私锁（绝不宣称数据库已加密）；
  *  - 主密钥保护降级/不可用时强制如实披露（修订 R2）；
  *  - 停机备份绑定真实 runOfflineBackup()，区分 dev-cli 与 packaged-unavailable，绝不伪装成功；
- *  - Personal Agent 与云同步明确标注暂不实现。
+ *  - 区分自托管同步、工具接口与计划中的 Personal Agent 协作。
  */
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import api, { ApiError } from '../api';
+import api, { ApiError, resolveApiTransportMode } from '../api';
 import type { AiSettings, AiTestResult } from '../types';
 import { useDisplayTimezone } from '../scheduleTime';
 import { useDesktop } from './desktop/DesktopContext';
@@ -32,16 +32,21 @@ import {
 import { useV2Theme } from './theme';
 import ToolsMcpSettingsSection from './companion/ToolsMcpSettingsSection';
 import BackupRecoverySection from './settings/BackupRecoverySection';
+import AgentMcpSection from './settings/AgentMcpSection';
+import SyncSettingsSection from './settings/SyncSettingsSection';
 import V2Shell from './V2Shell';
 import Button from './ui/Button';
 import Pill from './ui/Pill';
 import Segment from './ui/Segment';
+import MacSelect from './ui/MacSelect';
 import styles from './SettingsV2Page.module.css';
 
 type SectionKey =
   | 'workspace'
   | 'appearance'
   | 'ai'
+  | 'agent'
+  | 'sync'
   | 'memory'
   | 'privacy'
   | 'graph'
@@ -53,9 +58,11 @@ const SECTIONS: Array<{ key: SectionKey; label: string }> = [
   { key: 'workspace', label: '工作空间' },
   { key: 'appearance', label: '外观' },
   { key: 'ai', label: 'AI 模型' },
-  { key: 'memory', label: '长期记忆' },
+  { key: 'agent', label: '联网与 Agent 接入' },
+  { key: 'sync', label: '多端同步' },
+  { key: 'memory', label: '个人记忆' },
   { key: 'privacy', label: '隐私与数据授权' },
-  { key: 'graph', label: '知识网络' },
+  { key: 'graph', label: '知识大脑' },
   { key: 'io', label: '数据导入导出' },
   { key: 'backup', label: '备份与恢复' },
   { key: 'about', label: '关于拾念' },
@@ -90,6 +97,7 @@ const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     baseUrl: 'https://api.deepseek.com/v1',
     suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
     allowLocal: false,
+    hint: '推荐日常对话与时段规划使用 deepseek-chat，深度复杂推理可选 deepseek-reasoner（自动隐藏思考过程标签）。',
   },
   {
     id: 'openai',
@@ -104,7 +112,7 @@ const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     label: '智谱 GLM',
     name: '智谱 GLM',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    suggestedModels: ['glm-4.5-air', 'glm-4-flash', 'glm-4-plus'],
+    suggestedModels: ['glm-4.1-flash', 'glm-4.5-air', 'glm-4-flash', 'glm-4-plus'],
     allowLocal: false,
   },
   {
@@ -279,16 +287,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
   const [sampleBusy, setSampleBusy] = useState<'install' | 'clear' | null>(null);
 
   useEffect(() => {
-    if (activeSection !== 'workspace') return;
+    if (activeSection !== 'workspace' || resolveApiTransportMode() === 'standalone') return;
     let alive = true;
-    void api
-      .getSampleSeedStatus()
-      .then((res) => {
-        if (alive) setSampleStatus(res);
-      })
-      .catch(() => {
-        /* ignore */
-      });
+    void api.getSampleSeedStatus().then(
+      (res) => { if (alive) setSampleStatus(res); },
+      () => { if (alive) setSampleStatus(null); }
+    );
     return () => {
       alive = false;
     };
@@ -616,8 +620,8 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
       )}
 
       <div className={styles.inspectorBlock}>
-        <h3>规划边界说明</h3>
-        <p>Personal Agent 受控接入与可选云同步暂不实现，当前聚焦纯本地优先桌面体验。</p>
+        <h3>换个设备继续</h3>
+        <p>手机和电脑可以登录同一个拾念服务。要同步本机工作空间，请在「多端同步」中配置自托管服务和设备令牌。</p>
       </div>
     </div>
   );
@@ -637,7 +641,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           <section className={styles.section}>
             <h1>工作空间（Vault）</h1>
             <p className={styles.lead}>
-              你的个人知识、念头、主题、实践、经验与长期记忆默认保存在本机自选目录中，不强迫使用云端服务器或 Docker。
+              你的个人知识、念头、主题、实践、经验与个人记忆默认保存在本机自选目录中，不强迫使用云端服务器或 Docker。
             </p>
             {!isDesktop ? (
               <div className={styles.card}>
@@ -713,58 +717,60 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               </>
             )}
 
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>新手体验样本（随时可一键清除）</h2>
-                <Pill kind={sampleStatus?.installed ? 'active' : 'idle'}>
-                  {sampleStatus?.installed ? `已装载 ${sampleStatus.totalRecords} 条样本` : '未装载'}
-                </Pill>
+            {sampleStatus && (
+              <div className={styles.card}>
+                <div className={styles.rowBetween}>
+                  <h2>新手体验样本（随时可一键清除）</h2>
+                  <Pill kind={sampleStatus.installed ? 'active' : 'idle'}>
+                    {sampleStatus.installed ? `已装载 ${sampleStatus.totalRecords} 条样本` : '未装载'}
+                  </Pill>
+                </div>
+                <p className={styles.note}>
+                  体验样本完整串联了「主题 → 念头 → 实践 → 经验 → 成长日记 → 计划日程 → 待确认记忆候选」，全程本地写入且不调用模型。清除时严格按样本 ID 精确删除，绝不影响你自己写下的任何记录。
+                </p>
+                <div className={styles.actions}>
+                  {!sampleStatus.installed ? (
+                    <Button
+                      variant="primary"
+                      disabled={sampleBusy !== null}
+                      onClick={() => {
+                        if (sampleBusy) return;
+                        setSampleBusy('install');
+                        void api
+                          .installSampleSeed(tz)
+                          .then((res) => {
+                            setSampleStatus(res.status);
+                            pushNotice('ok', `已加载 ${res.status.totalRecords} 条成长体验样本，欢迎去首页、成长日记或知识大脑体验。`);
+                          })
+                          .catch((err) => pushNotice('error', errText(err, '加载体验样本失败。')))
+                          .finally(() => setSampleBusy(null));
+                      }}
+                    >
+                      {sampleBusy === 'install' ? '正在装载…' : '加载成长体验样本'}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      disabled={sampleBusy !== null}
+                      onClick={() => {
+                        if (sampleBusy) return;
+                        setSampleBusy('clear');
+                        void api
+                          .clearSampleSeed()
+                          .then((res) => {
+                            setSampleStatus(res.status);
+                            pushNotice('ok', `已彻底清除 ${res.deletedCount} 条体验样本记录，你的真实数据完好保留。`);
+                          })
+                          .catch((err) => pushNotice('error', errText(err, '清除体验样本失败。')))
+                          .finally(() => setSampleBusy(null));
+                      }}
+                    >
+                      {sampleBusy === 'clear' ? '正在清除…' : '一键彻底清除体验样本'}
+                    </Button>
+                  )}
+                </div>
               </div>
-              <p className={styles.note}>
-                体验样本完整串联了「主题 → 念头 → 实践 → 经验 → 成长日记 → 计划日程 → 待确认记忆候选」，全程本地写入且不调用模型。清除时严格按样本 ID 精确删除，绝不影响你自己写下的任何记录。
-              </p>
-              <div className={styles.actions}>
-                {!sampleStatus?.installed ? (
-                  <Button
-                    variant="primary"
-                    disabled={sampleBusy !== null}
-                    onClick={() => {
-                      if (sampleBusy) return;
-                      setSampleBusy('install');
-                      void api
-                        .installSampleSeed(tz)
-                        .then((res) => {
-                          setSampleStatus(res.status);
-                          pushNotice('ok', `已加载 ${res.status.totalRecords} 条成长体验样本，欢迎去首页、成长日记或知识大脑体验。`);
-                        })
-                        .catch((err) => pushNotice('error', errText(err, '加载体验样本失败。')))
-                        .finally(() => setSampleBusy(null));
-                    }}
-                  >
-                    {sampleBusy === 'install' ? '正在装载…' : '加载成长体验样本'}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    disabled={sampleBusy !== null}
-                    onClick={() => {
-                      if (sampleBusy) return;
-                      setSampleBusy('clear');
-                      void api
-                        .clearSampleSeed()
-                        .then((res) => {
-                          setSampleStatus(res.status);
-                          pushNotice('ok', `已彻底清除 ${res.deletedCount} 条体验样本记录，你的真实数据完好保留。`);
-                        })
-                        .catch((err) => pushNotice('error', errText(err, '清除体验样本失败。')))
-                        .finally(() => setSampleBusy(null));
-                    }}
-                  >
-                    {sampleBusy === 'clear' ? '正在清除…' : '一键彻底清除体验样本'}
-                  </Button>
-                )}
-              </div>
-            </div>
+            )}
           </section>
         )}
 
@@ -811,7 +817,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               <div className={styles.settingRow}>
                 <div>
                   <h3>动态效果（可访问性）</h3>
-                  <p>减少页面过渡、列表入场与知识网络缩放动画，降低视觉疲劳。</p>
+                  <p>减少页面过渡、列表入场与知识大脑缩放动画，降低视觉疲劳。</p>
                 </div>
                 <Segment
                   ariaLabel="动态效果设置"
@@ -861,18 +867,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                   <h3>日程与回顾显示时区</h3>
                   <p>决定「今天」、日程安排与阶段回顾按哪一时区划分日期。</p>
                 </div>
-                <select
-                  className={styles.select}
+                <MacSelect
                   value={tz}
-                  aria-label="显示时区"
-                  onChange={(e) => setTz(e.target.value)}
-                >
-                  {TIMEZONES.map((z) => (
-                    <option key={z} value={z}>
-                      {z}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="显示时区"
+                  onChange={(v) => setTz(v)}
+                  options={TIMEZONES.map((z) => ({ value: z, label: z }))}
+                />
               </div>
 
               <div className={styles.settingRowCol}>
@@ -898,12 +898,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
-        {/* 3. AI 模型 */}
+        {/* 3. AI 模型（macOS Tahoe 系统设置分组卡片 UI） */}
         {activeSection === 'ai' && (
-          <section className={styles.section}>
-            <h1>AI 模型（BYOK）</h1>
+          <section className={styles.section} data-testid="settings-ai-section">
+            <h1>AI 模型</h1>
             <p className={styles.lead}>
-              无模型配置时，所有本地记录、主题、实践、知识网络与回顾功能均完全离线可用。配置任意云端或本机模型后，仅在你主动触发 AI 时向该接口发送请求。
+              自带密钥（BYOK）：无模型时所有本地笔记、时段清单、图谱与早报均离线可用；接入云端或本机模型后，仅在你主动对话时发送授权上下文。
             </p>
 
             {appMeta?.offlineOnly && (
@@ -912,223 +912,307 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
               </div>
             )}
 
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>模型接口配置</h2>
-                <Pill kind={aiSettings?.configured && aiSettings.config?.enabled ? 'done' : 'idle'}>
-                  {aiLoading ? '读取中…' : aiSettings?.configured ? (aiSettings.config?.enabled ? '已启用' : '已停用') : '未配置'}
-                </Pill>
-              </div>
-
-              <div className={styles.field}>
-                <span>快速选择常用服务商（一键填入默认地址）</span>
-                <div className={styles.presetGrid}>
-                  {AI_PROVIDER_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`${styles.presetChip} ${matchedPreset?.id === preset.id ? styles.presetChipActive : ''}`}
-                      onClick={() => applyPreset(preset)}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+            {/* 顶部连接状态横幅卡 + 原生胶囊开关 */}
+            <div className={styles.macAiStatusCard}>
+              <div className={styles.macAiStatusLeft}>
+                <span
+                  className={`${styles.macStatusDot} ${
+                    aiSettings?.configured && aiEnabled ? styles.macStatusDotActive : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <div>
+                  <div className={styles.macAiStatusTitle}>
+                    {aiLoading
+                      ? '正在读取模型配置…'
+                      : aiSettings?.configured
+                        ? `${aiEnabled ? '已启用' : '已暂停'} · ${aiSettings.config?.name || '当前模型'}${
+                            aiSettings.config?.modelId ? ` (${aiSettings.config.modelId})` : ''
+                          }`
+                        : '尚未配置 AI 模型'}
+                  </div>
+                  <div className={styles.macAiStatusSub}>
+                    {aiTestRes
+                      ? `最近连接测试：${aiTestRes.status === 'success' ? '通过' : '未通过'}${
+                          aiTestRes.durationMs ? ` · ${aiTestRes.durationMs}ms` : ''
+                        }`
+                      : '支持 OpenAI 兼容云端接口与 Ollama / LM Studio 本机模型'}
+                  </div>
                 </div>
               </div>
-              {aiPresetHint && <p className={styles.note}>{aiPresetHint}</p>}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiEnabled}
+                aria-label="启用此模型配置"
+                className={`${styles.macSwitch} ${aiEnabled ? styles.macSwitchOn : ''}`}
+                onClick={() => setAiEnabled((v) => !v)}
+              >
+                <span className={styles.macSwitchThumb} />
+              </button>
+            </div>
 
-              <form className={styles.form} onSubmit={(e) => void saveAi(e)}>
-                <label className={styles.field}>
-                  <span>配置名称</span>
-                  <input value={aiName} onChange={(e) => setAiName(e.target.value)} placeholder="如：DeepSeek / 硅基流动 / Ollama 本机模型" maxLength={40} />
-                </label>
-                <label className={styles.field}>
-                  <span>Base URL（OpenAI 兼容接口，支持 /v1、/api/v3、/api/paas/v4 等任意路径）</span>
+            {/* 分组 1：服务商快选胶囊 */}
+            <div className={styles.card}>
+              <div className={styles.rowBetween}>
+                <h2>常用服务商预设</h2>
+                <span className={styles.mutedTag}>点击一键填入标准接口地址</span>
+              </div>
+              <div className={styles.presetGrid}>
+                {AI_PROVIDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`${styles.presetChip} ${matchedPreset?.id === preset.id ? styles.presetChipActive : ''}`}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              {aiPresetHint && <p className={styles.note}>{aiPresetHint}</p>}
+            </div>
+
+            {/* 分组 2：macOS Inset Grouped 键值配置表单 */}
+            <form className={styles.section} onSubmit={(e) => void saveAi(e)}>
+              <div className={styles.macFormGroup}>
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>配置名称</span>
+                    <span className={styles.macFormRowHint}>显示在输入舱右下角</span>
+                  </div>
                   <input
+                    className={styles.macInput}
+                    value={aiName}
+                    onChange={(e) => setAiName(e.target.value)}
+                    placeholder="如：DeepSeek / 硅基流动 / Ollama 本机"
+                    maxLength={40}
+                  />
+                </div>
+
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>接口地址</span>
+                    <span className={styles.macFormRowHint}>兼容 /v1、/api/v3 等</span>
+                  </div>
+                  <input
+                    className={styles.macInput}
                     value={aiBaseUrl}
                     onChange={(e) => handleBaseUrlChange(e.target.value)}
                     placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
                   />
-                </label>
-                <label className={styles.field}>
-                  <span>
-                    API Key（AES-256-GCM 加密保存
-                    {aiSettings?.config?.hasApiKey
-                      ? ' · 留空则保持原密钥'
-                      : aiAllowLocal || looksLikeLocalUrl(aiBaseUrl)
-                        ? ' · 本机模型可留空'
-                        : ''}
-                    ）
-                  </span>
+                </div>
+
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>API 密钥</span>
+                    <span className={styles.macFormRowHint}>AES-256-GCM 本地加密</span>
+                  </div>
                   <input
                     type="password"
+                    className={styles.macInput}
                     value={aiApiKey}
                     onChange={(e) => setAiApiKey(e.target.value)}
                     placeholder={
                       aiSettings?.config?.hasApiKey
-                        ? '已加密保存（留空则保持原密钥）'
+                        ? '已加密保存（留空保持原密钥）'
                         : aiAllowLocal || looksLikeLocalUrl(aiBaseUrl)
-                          ? '本机模型通常无需 Key，留空即可'
+                          ? '本机模型通常可留空'
                           : 'sk-...'
                     }
                     autoComplete="off"
                   />
-                </label>
+                </div>
 
-                <div className={styles.field}>
-                  <span>Model ID（可手动输入，或点击右侧自动拉取服务商可用模型）</span>
-                  <div className={styles.modelRow}>
+                <div className={styles.macFormRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>模型 ID</span>
+                    <span className={styles.macFormRowHint}>可手填或自动拉取</span>
+                  </div>
+                  <div className={styles.macModelInputWrap}>
                     <input
+                      className={styles.macInput}
                       value={aiModelId}
                       onChange={(e) => setAiModelId(e.target.value)}
-                      placeholder="如：deepseek-chat / gpt-4o-mini / qwen2.5:14b"
+                      placeholder="如：deepseek-chat / gpt-4.1-mini / qwen2.5:14b"
                       maxLength={120}
                     />
-                    <Button
-                      variant="ghost"
+                    <button
                       type="button"
+                      className={styles.macDiscoverBtn}
                       disabled={aiDiscovering || !aiBaseUrl.trim()}
                       onClick={() => void discoverModels()}
                     >
                       {aiDiscovering ? '拉取中…' : '获取模型列表'}
-                    </Button>
+                    </button>
                   </div>
                 </div>
 
                 {(aiDiscoveredModels.length > 0 || (matchedPreset && matchedPreset.suggestedModels.length > 0)) && (
-                  <div className={styles.modelPickerBox}>
-                    <div className={styles.modelPickerHead}>
-                      <span>
-                        {aiDiscoveredModels.length > 0
-                          ? `已从接口拉取 ${aiDiscoveredModels.length} 个模型（点击即选）`
-                          : `${matchedPreset?.label} 常用推荐模型（点击即选）`}
+                  <div className={styles.macFormRow}>
+                    <div className={styles.macFormRowLabel}>
+                      <span className={styles.macFormRowTitle}>
+                        {aiDiscoveredModels.length > 0 ? '可用模型' : '推荐模型'}
                       </span>
-                      {aiDiscoveredModels.length > 0 && (
-                        <button
-                          type="button"
-                          className={styles.modelChip}
-                          onClick={() => {
-                            setAiDiscoveredModels([]);
-                            setAiModelFilter('');
-                          }}
-                        >
-                          收起列表
-                        </button>
-                      )}
+                      <span className={styles.macFormRowHint}>点击即可填入</span>
                     </div>
-                    {aiDiscoveredModels.length > 10 && (
-                      <input
-                        className={styles.modelFilterInput}
-                        value={aiModelFilter}
-                        onChange={(e) => setAiModelFilter(e.target.value)}
-                        placeholder="输入关键词筛选模型（如 deepseek / gpt / qwen / claude）…"
-                      />
-                    )}
-                    <div className={styles.modelChips}>
-                      {(aiDiscoveredModels.length > 0
-                        ? aiDiscoveredModels
-                            .filter((m) =>
-                              !aiModelFilter.trim()
-                                ? true
-                                : m.id.toLowerCase().includes(aiModelFilter.trim().toLowerCase()) ||
-                                  (m.name ?? '').toLowerCase().includes(aiModelFilter.trim().toLowerCase())
-                            )
-                            .slice(0, 80)
-                            .map((m) => m.id)
-                        : (matchedPreset?.suggestedModels ?? [])
-                      ).map((modelId) => (
-                        <button
-                          key={modelId}
-                          type="button"
-                          className={`${styles.modelChip} ${aiModelId.trim() === modelId ? styles.modelChipActive : ''}`}
-                          onClick={() => setAiModelId(modelId)}
-                        >
-                          {modelId}
-                        </button>
-                      ))}
+                    <div className={styles.modelPickerBox}>
+                      <div className={styles.modelPickerHead}>
+                        <span>
+                          {aiDiscoveredModels.length > 0
+                            ? `已从接口发现 ${aiDiscoveredModels.length} 个模型`
+                            : `${matchedPreset?.label} 常用模型`}
+                        </span>
+                        {aiDiscoveredModels.length > 0 && (
+                          <button
+                            type="button"
+                            className={styles.modelChip}
+                            onClick={() => {
+                              setAiDiscoveredModels([]);
+                              setAiModelFilter('');
+                            }}
+                          >
+                            收起
+                          </button>
+                        )}
+                      </div>
+                      {aiDiscoveredModels.length > 10 && (
+                        <input
+                          className={`${styles.macInput} ${styles.modelFilterInput}`}
+                          value={aiModelFilter}
+                          onChange={(e) => setAiModelFilter(e.target.value)}
+                          placeholder="筛选模型（如 deepseek / gpt / qwen / claude）…"
+                        />
+                      )}
+                      <div className={styles.modelChips}>
+                        {(aiDiscoveredModels.length > 0
+                          ? aiDiscoveredModels
+                              .filter((m) =>
+                                !aiModelFilter.trim()
+                                  ? true
+                                  : m.id.toLowerCase().includes(aiModelFilter.trim().toLowerCase()) ||
+                                    (m.name ?? '').toLowerCase().includes(aiModelFilter.trim().toLowerCase())
+                              )
+                              .slice(0, 80)
+                              .map((m) => m.id)
+                          : (matchedPreset?.suggestedModels ?? [])
+                        ).map((modelId) => (
+                          <button
+                            key={modelId}
+                            type="button"
+                            className={`${styles.modelChip} ${aiModelId.trim() === modelId ? styles.modelChipActive : ''}`}
+                            onClick={() => setAiModelId(modelId)}
+                          >
+                            {modelId}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
 
-                <label className={styles.checkRow}>
-                  <input type="checkbox" checked={aiEnabled} onChange={(e) => setAiEnabled(e.target.checked)} />
-                  <span>启用此模型配置</span>
-                </label>
-                <label className={styles.checkRow}>
-                  <input type="checkbox" checked={aiAllowLocal} onChange={(e) => setAiAllowLocal(e.target.checked)} />
-                  <span>
-                    允许连接到本机/内网服务地址（如 Ollama `127.0.0.1:11434` / LM Studio）
-                  </span>
-                </label>
-
-                {aiError && <p className={styles.errBox}>{aiError}</p>}
-                {aiMessage && <p className={styles.okBox}>{aiMessage}</p>}
-                {aiTestRes && (
-                  <p className={styles.note}>
-                    最近测试：{aiTestRes.status === 'success' ? '通过' : '失败'}
-                    {aiTestRes.durationMs ? ` · ${aiTestRes.durationMs}ms` : ''}
-                  </p>
-                )}
-
-                <div className={styles.actions}>
-                  <Button variant="primary" type="submit" disabled={aiSaving}>
-                    {aiSaving ? '保存中…' : '保存配置'}
-                  </Button>
-                  <Button
-                    variant="ghost"
+                <div className={styles.macToggleRow}>
+                  <div className={styles.macFormRowLabel}>
+                    <span className={styles.macFormRowTitle}>允许连接本机 / 内网服务</span>
+                    <span className={styles.macFormRowHint}>
+                      连接 Ollama（127.0.0.1:11434）、LM Studio 或局域网自建推理网关时开启
+                    </span>
+                  </div>
+                  <button
                     type="button"
+                    role="switch"
+                    aria-checked={aiAllowLocal}
+                    aria-label="允许连接到本机或内网服务地址"
+                    className={`${styles.macSwitch} ${aiAllowLocal ? styles.macSwitchOn : ''}`}
+                    onClick={() => setAiAllowLocal((v) => !v)}
+                  >
+                    <span className={styles.macSwitchThumb} />
+                  </button>
+                </div>
+              </div>
+
+              {aiError && <p className={styles.errBox}>{aiError}</p>}
+              {aiMessage && <p className={styles.okBox}>{aiMessage}</p>}
+
+              <div className={styles.macActionBar}>
+                <div className={styles.macActionLeft}>
+                  <button type="submit" className={styles.macPrimaryBtn} disabled={aiSaving}>
+                    {aiSaving ? '保存中…' : '保存配置'}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.macSecondaryBtn}
                     disabled={aiTesting || aiSaving || (!aiBaseUrl.trim() && !aiSettings?.configured)}
                     onClick={() => void testAi()}
                   >
-                    {aiTesting ? '测试中…' : '保存并测试连接'}
-                  </Button>
-                  {aiSettings?.configured && (
-                    <Button variant="ghost" type="button" disabled={aiSaving} onClick={() => void clearAi()}>
-                      清除模型配置
-                    </Button>
-                  )}
+                    {aiTesting ? '正在测试…' : '保存并测试连接'}
+                  </button>
                 </div>
-              </form>
-            </div>
-
-            <div className={styles.card}>
-              <div className={styles.rowBetween}>
-                <h2>GitHub 公开仓库读取 Token（可选）</h2>
-                <Pill kind={github?.hasToken ? 'done' : 'idle'}>{github?.hasToken ? '已配置' : '匿名限额'}</Pill>
-              </div>
-              <p className={styles.note}>仅在主动发起开源项目研究时发往 GitHub API，不用于上传任何个人记录。</p>
-              <form className={styles.inlineForm} onSubmit={(e) => void saveGithubToken(e)}>
-                <input
-                  type="password"
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                  placeholder={github?.hasToken ? `已保存（${github.tokenFingerprint ?? ''}）` : '输入 github_pat_... 或 ghp_...'}
-                  autoComplete="off"
-                />
-                <Button variant="primary" type="submit" disabled={ghBusy || !ghToken.trim()}>
-                  保存 Token
-                </Button>
-                {github?.hasToken && (
-                  <Button variant="ghost" type="button" disabled={ghBusy} onClick={() => void clearGithubToken()}>
-                    清除
-                  </Button>
+                {aiSettings?.configured && (
+                  <button
+                    type="button"
+                    className={styles.macDangerTextBtn}
+                    disabled={aiSaving}
+                    onClick={() => void clearAi()}
+                  >
+                    清除模型配置
+                  </button>
                 )}
-              </form>
-              {ghNotice && <p className={styles.note}>{ghNotice}</p>}
+              </div>
+            </form>
+
+            {/* 分组 3：GitHub 公开仓库读取 Token（可选） */}
+            <div className={styles.macFormGroup}>
+              <div className={styles.macFormRow}>
+                <div className={styles.macFormRowLabel}>
+                  <span className={styles.macFormRowTitle}>GitHub Token</span>
+                  <span className={styles.macFormRowHint}>
+                    {github?.hasToken ? '已配置（提高开源检索限额）' : '可选，默认使用匿名公开限额'}
+                  </span>
+                </div>
+                <form className={styles.macModelInputWrap} onSubmit={(e) => void saveGithubToken(e)}>
+                  <input
+                    type="password"
+                    className={styles.macInput}
+                    value={ghToken}
+                    onChange={(e) => setGhToken(e.target.value)}
+                    placeholder={github?.hasToken ? `已保存（${github.tokenFingerprint ?? ''}）` : 'github_pat_... 或 ghp_...'}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="submit"
+                    className={styles.macDiscoverBtn}
+                    disabled={ghBusy || !ghToken.trim()}
+                  >
+                    保存
+                  </button>
+                  {github?.hasToken && (
+                    <button
+                      type="button"
+                      className={styles.macDangerTextBtn}
+                      disabled={ghBusy}
+                      onClick={() => void clearGithubToken()}
+                    >
+                      清除
+                    </button>
+                  )}
+                </form>
+              </div>
             </div>
+            {ghNotice && <p className={styles.note}>{ghNotice}</p>}
           </section>
         )}
 
-        {/* 4. 长期记忆 */}
+        {/* 4. 个人记忆 */}
         {activeSection === 'memory' && (
           <section className={styles.section}>
-            <h1>长期记忆</h1>
-            <p className={styles.lead}>长期记忆由你主动确认生效，绝不由 AI 静默写入或绕过全局开关私自发送。</p>
+            <h1>个人记忆</h1>
+            <p className={styles.lead}>个人记忆由你主动确认生效，绝不由 AI 静默写入或绕过全局开关私自发送。</p>
 
             <div className={styles.card}>
               <div className={styles.settingRow}>
                 <div>
-                  <h3>允许长期记忆参与 AI 成长伙伴对话</h3>
+                  <h3>允许个人记忆参与 AI 成长伙伴对话</h3>
                   <p>
                     服务端权威持久化开关（GET/PUT /api/settings/memory）。关闭后后续请求立即遵守，绝不虚构撤回已发送给模型的数据。
                   </p>
@@ -1146,12 +1230,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 {memoryMeta.confirmationState === 'pending_confirm'
                   ? '界面已更新，正在等待后端确认此次授权变更…'
                   : memoryMeta.confirmationState === 'confirmed'
-                    ? `后端已确认：当前${longTermMemoryEnabled ? '允许使用长期记忆' : '已关闭长期记忆'}。若存在进行中的多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮已发请求不会虚构撤回。`
+                    ? `后端已确认：当前${longTermMemoryEnabled ? '允许使用个人记忆' : '已关闭个人记忆'}。若存在进行中的多轮工具（Agent）请求，服务端会在下一轮发送前复检并阻断后续未授权出站；单轮已发请求不会虚构撤回。`
                     : memoryMeta.confirmationState === 'unverified'
-                      ? memoryMeta.syncError || '暂无法连接本地后端核实长期记忆设置。'
+                      ? memoryMeta.syncError || '暂无法连接本地后端核实个人记忆设置。'
                       : memoryMeta.confirmationState === 'failed'
                         ? '后端未确认上次更改，已保持原授权状态。'
-                        : '正在读取服务端长期记忆设置…'}
+                        : '正在读取服务端个人记忆设置…'}
               </p>
               {memoryMeta.error && <p className={styles.errBox}>{memoryMeta.error}</p>}
               <div className={styles.actions}>
@@ -1176,10 +1260,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
             <p className={styles.lead}>清晰界定本地静态存储、外部模型出站授权、密钥保护与受控工具边界。</p>
 
             <div className={styles.card}>
-              <h2>三层安全边界说明</h2>
+              <h2>记录存在哪里，谁能使用</h2>
               <ul className={styles.bulletList}>
                 <li>
-                  <strong>本地存储（明文 SQLite）</strong>：你的工作空间数据保存在本机 <code>.shinian/control.sqlite</code> 与 <code>tenant.sqlite</code>。
+                  <strong>存储位置</strong>　桌面版记录在本机，网页版记录在所连接的服务端，静态体验版仅保存在当前浏览器。桌面版与服务端使用明文 SQLite。
                   <strong>应用隐私锁不等于数据库静态加密</strong>，全盘静态加密请依赖操作系统磁盘加密（如 Windows BitLocker / macOS FileVault）。
                 </li>
                 <li>
@@ -1194,7 +1278,7 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                     : '仅用于加密保存 AI / GitHub / MCP 凭据，不加密业务数据库表。'}
                 </li>
                 <li>
-                  <strong>Personal Agent 与云同步</strong>：暂不实现，拾念不会在后台监控屏幕、记录键盘或静默同步你的 Vault。
+                  <strong>多端同步与外部工具</strong>　设备配对和工具访问分别授权。附件原件、模型密钥和登录会话不随记录同步。
                 </li>
               </ul>
 
@@ -1220,10 +1304,10 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
-        {/* 6. 知识网络 */}
+        {/* 6. 知识大脑 */}
         {activeSection === 'graph' && (
           <section className={styles.section}>
-            <h1>知识网络（知识大脑）</h1>
+            <h1>知识大脑</h1>
             <p className={styles.lead}>调整神经元式细小节点的默认视觉密度与缩放显现阈值；所有连线均来自真实记录关系。</p>
 
             <div className={styles.card}>
@@ -1307,15 +1391,15 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
                 </Link>
               </div>
               <p className={styles.note}>
-                说明：全库 Markdown Vault 导出为标准 UTF-8 文件夹树（含念头、实践、经验、主题双链、成长日记、长期记忆、计划、日程、资料索引与伙伴对话，可直接用 Obsidian / Typora / VS Code 打开）；两种开放格式导出均不含 PDF 附件原件、主密钥与凭据，不替代「停机完整灾备」。
+                说明：全库 Markdown Vault 导出为标准 UTF-8 文件夹树（含念头、实践、经验、主题双链、成长日记、个人记忆、计划、日程、资料索引与伙伴对话，可直接用 Obsidian / Typora / VS Code 打开）；两种开放格式导出均不含 PDF 附件原件、主密钥与凭据，不替代「停机完整灾备」。
               </p>
             </div>
 
             <div className={styles.card}>
-              <h2>本地资料导入</h2>
+              <h2>个人资料导入</h2>
               <div className={styles.actions}>
                 <Link to="/resources" className={styles.linkBtn}>
-                  打开个人资料库导入文本 / PDF / 网页 →
+                  打开个人资料导入文本 / PDF / 网页 →
                 </Link>
                 {isDesktop && (
                   <Button variant="ghost" onClick={() => void handlePickDesktopPdf()}>
@@ -1333,6 +1417,12 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           </section>
         )}
 
+        {/* 3.5 联网搜索与 Personal Agent / MCP 接入 */}
+        {activeSection === 'agent' && <AgentMcpSection />}
+
+        {/* 3.6 设备与自托管服务之间的同步 */}
+        {activeSection === 'sync' && <SyncSettingsSection />}
+
         {/* 8. 备份与恢复 */}
         {activeSection === 'backup' && <BackupRecoverySection />}
 
@@ -1341,33 +1431,33 @@ export default function SettingsV2Page({ defaultSection }: { defaultSection?: Se
           <section className={styles.section}>
             <h1>关于拾念 SHINIAN</h1>
             <div className={styles.card}>
-              <p className={styles.philosophy}>
-                「拾念不是管理人生的软件，而是帮助用户理解自己人生的软件。」
-              </p>
-              <p className={styles.lead}>
-                让想法自由生长，让行动自然发生，让成长有迹可循。
-              </p>
+              <p className={styles.philosophy}>手机上记下的念头，回到电脑接着做。</p>
+              <p className={styles.lead}>拾念是一款连接手机、电脑与自托管云端的开源 AI 个人成长工作台。</p>
+              <p className={styles.aboutDesc}>把想法排进日程，试过后随手记下结果，再和 AI 伙伴一起回顾。桌面版支持离线记录与按需同步。已授权的工具可通过 MCP 或 OpenAPI 访问记录。后续计划接入 Personal Agent，帮你跨应用跟进同一件事。</p>
+              <div className={styles.aboutFlow}>{['记下想法', '安排时间', '动手尝试', '记录结果', '回顾经验'].map((s, i) => <span key={s} className={styles.aboutFlowItem}>{i > 0 && <span className={styles.aboutFlowArrow}>→</span>}<span className={styles.aboutFlowChip}>{s}</span></span>)}</div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.rowBetween}><h2>开源仓库与作品</h2><Pill kind="done">MIT 开源</Pill></div>
               <dl className={styles.kv}>
-                <dt>运行模式</dt>
-                <dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 兼容模式'}</dd>
-                {appMeta && (
-                  <>
-                    <dt>应用版本</dt>
-                    <dd className={styles.mono}>{appMeta.appVersion}</dd>
-                    <dt>Electron</dt>
-                    <dd className={styles.mono}>{appMeta.electronVersion}</dd>
-                    <dt>系统平台</dt>
-                    <dd className={styles.mono}>{appMeta.platform}</dd>
-                    <dt>离线门禁</dt>
-                    <dd>{appMeta.offlineOnly ? '已强制离线（offlineOnly）' : '未强制离线'}</dd>
-                  </>
-                )}
+                <dt>代码仓库</dt><dd><a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian" target="_blank" rel="noreferrer">github.com/Sansi-34/shinian ↗</a></dd>
+                <dt>开源协议</dt><dd>MIT License（支持自托管与二次开发）</dd>
+                <dt>反馈与动态</dt><dd><a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/issues" target="_blank" rel="noreferrer">GitHub Issues ↗</a>{' · '}<a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/releases" target="_blank" rel="noreferrer">Releases ↗</a></dd>
               </dl>
-              <div className={styles.actions}>
-                <Link to="/settings/legacy" className={styles.linkBtn}>
-                  打开经典全量 AI 设置视图（兼容保留） →
-                </Link>
+            </div>
+            <div className={styles.card} data-testid="about-beta-group-card">
+              <div className={styles.rowBetween}><h2>内测反馈群</h2><Pill kind="partial">筹备中</Pill></div>
+              <div className={styles.aboutBetaBox}>
+                <span className={styles.aboutBetaBadge}>内测交流</span>
+                <p className={styles.aboutDesc}>内测反馈群正在筹备开放，后续将在此处提供群二维码与邀请入口，欢迎先通过 <a className={styles.linkBtn} href="https://github.com/Sansi-34/shinian/issues" target="_blank" rel="noreferrer">GitHub Issues ↗</a> 提交建议或反馈问题。</p>
               </div>
+            </div>
+            <div className={styles.card}>
+              <h2>运行环境</h2>
+              <dl className={styles.kv}>
+                <dt>运行模式</dt><dd>{isDesktop ? 'Electron 本地桌面客户端' : 'Web 版'}</dd>
+                {appMeta && (<><dt>应用版本</dt><dd className={styles.mono}>{appMeta.appVersion}</dd><dt>Electron</dt><dd className={styles.mono}>{appMeta.electronVersion}</dd><dt>系统平台</dt><dd className={styles.mono}>{appMeta.platform}</dd><dt>离线门禁</dt><dd>{appMeta.offlineOnly ? '已强制离线（offlineOnly）' : '未强制离线'}</dd></>)}
+              </dl>
+              <div className={styles.actions}><Link to="/settings/legacy" className={styles.linkBtn}>打开经典全量 AI 设置视图（兼容保留） →</Link></div>
             </div>
           </section>
         )}

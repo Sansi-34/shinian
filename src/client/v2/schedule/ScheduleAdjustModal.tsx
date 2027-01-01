@@ -9,7 +9,8 @@ import {
   formatScheduleFullRange,
   isValidDateKey,
   isValidTimeString,
-  minutesOfTime,
+  addDaysToDateKey,
+  dateKeyDiffDays,
   timeInTimezone,
 } from '../../scheduleTime';
 import Modal from '../ui/Modal';
@@ -28,6 +29,13 @@ export type ScheduleAdjustModalProps = {
   onCancelled: (scheduleId: string) => void;
 };
 
+// 普通安排由起止时间自动判断是否过夜。已有整天或多天安排保留原本跨越的日数。
+function preservedSpan(schedule: ScheduleBlock, tz: string) {
+  const days = dateKeyDiffDays(dateKeyInTimezone(schedule.startsAt, tz), dateKeyInTimezone(schedule.endsAt, tz));
+  const automatic = timeInTimezone(schedule.endsAt, tz) < timeInTimezone(schedule.startsAt, tz) ? 1 : 0;
+  return days === automatic ? null : days;
+}
+
 export default function ScheduleAdjustModal({
   schedule,
   allSchedules,
@@ -39,6 +47,7 @@ export default function ScheduleAdjustModal({
   const [date, setDate] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
+  const [span, setSpan] = useState<number | null>(null);
   const [reasonNote, setReasonNote] = useState('');
   const [baseRevision, setBaseRevision] = useState(1);
 
@@ -55,6 +64,7 @@ export default function ScheduleAdjustModal({
     setDate(dateKeyInTimezone(schedule.startsAt, tz));
     setStartTime(timeInTimezone(schedule.startsAt, tz));
     setEndTime(timeInTimezone(schedule.endsAt, tz));
+    setSpan(preservedSpan(schedule, tz));
     setReasonNote(schedule.note ?? '');
     setBaseRevision(schedule.revision);
     setSaving(false);
@@ -65,19 +75,21 @@ export default function ScheduleAdjustModal({
     setConflictToken(null);
   }, [schedule, timezone]);
 
+  const tz = schedule?.timezone || timezone;
+  const endDate = addDaysToDateKey(date, span ?? (endTime < startTime ? 1 : 0));
   const localImpacts = useMemo(() => {
     if (!schedule || !date || !startTime || !endTime) return [];
-    return findLocalOverlaps({ date, startTime, endTime }, allSchedules, timezone, schedule.id);
-  }, [schedule, date, startTime, endTime, allSchedules, timezone]);
+    return findLocalOverlaps({ date, endDate, startTime, endTime }, allSchedules, tz, schedule.id);
+  }, [schedule, date, endDate, startTime, endTime, allSchedules, tz]);
 
   if (!schedule) return null;
 
-  const tz = schedule.timezone || timezone;
   const origDate = dateKeyInTimezone(schedule.startsAt, tz);
+  const origEndDate = dateKeyInTimezone(schedule.endsAt, tz);
   const origStart = timeInTimezone(schedule.startsAt, tz);
   const origEnd = timeInTimezone(schedule.endsAt, tz);
   const hasChanged =
-    date !== origDate ||
+    date !== origDate || endDate !== origEndDate ||
     startTime !== origStart ||
     endTime !== origEnd ||
     (reasonNote.trim() || null) !== (schedule.note ?? null);
@@ -88,7 +100,7 @@ export default function ScheduleAdjustModal({
       setError('请选择有效的日期与时间。');
       return;
     }
-    if (minutesOfTime(endTime) <= minutesOfTime(startTime)) {
+    if (date === endDate && endTime <= startTime) {
       setError('结束时间需要晚于开始时间。');
       return;
     }
@@ -98,7 +110,7 @@ export default function ScheduleAdjustModal({
     try {
       const res = await api.updateSchedule(schedule.id, {
         date,
-        endDate: date,
+        endDate,
         startTime,
         endTime,
         timezone: tz,
@@ -247,7 +259,7 @@ export default function ScheduleAdjustModal({
           >
             <div style={{ color: 'var(--ink-3)', marginBottom: 4 }}>原来的安排</div>
             <div style={{ fontFamily: 'var(--mono)', color: 'var(--ink)' }}>
-              {origDate} {origStart}–{origEnd}
+              {origDate} {origStart}–{origEndDate !== origDate && origEndDate + ' '}{origEnd}
             </div>
             <div style={{ color: 'var(--ink-2)', marginTop: 2 }}>
               {schedule.note ? `备注：${schedule.note}` : '无备注'}
@@ -268,7 +280,7 @@ export default function ScheduleAdjustModal({
               调整后的安排（未确认前不生效）
             </div>
             <div style={{ fontFamily: 'var(--mono)', color: 'var(--ink)' }}>
-              {date} {startTime}–{endTime}
+              {date} {startTime}–{endDate !== date && endDate + ' '}{endTime}
             </div>
             <div style={{ color: 'var(--ink-2)', marginTop: 2 }}>
               {reasonNote.trim() ? `备注 / 原因：${reasonNote.trim()}` : '无备注'}
@@ -337,7 +349,11 @@ export default function ScheduleAdjustModal({
             disabled={saving}
             maxLength={300}
             placeholder="例如：周四下午临时加课，顺延到晚间"
-            onChange={(e) => setReasonNote(e.target.value)}
+            onChange={(e) => {
+              setReasonNote(e.target.value);
+              setServerConflicts(null);
+              setConflictToken(null);
+            }}
             data-testid="schedule-adjust-reason"
           />
         </div>
@@ -377,6 +393,9 @@ export default function ScheduleAdjustModal({
                 setDate(dateKeyInTimezone(revisionCurrent.startsAt, tz));
                 setStartTime(timeInTimezone(revisionCurrent.startsAt, tz));
                 setEndTime(timeInTimezone(revisionCurrent.endsAt, tz));
+                setSpan(preservedSpan(revisionCurrent, tz));
+                setServerConflicts(null);
+                setConflictToken(null);
                 setReasonNote(revisionCurrent.note ?? '');
                 setRevisionCurrent(null);
                 setError('已载入服务端最新版本，请确认后再保存。');
