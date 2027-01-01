@@ -2,8 +2,11 @@ package com.shinian.app.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -28,9 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NoteAlt
@@ -66,7 +72,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -75,6 +83,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shinian.app.AppContainer
 import com.shinian.app.core.time.DateTimeUtils
+import com.shinian.app.core.vision.VisionExtractMode
 import com.shinian.app.core.voice.VoicePhase
 import com.shinian.app.core.voice.VoiceUiState
 import com.shinian.app.data.repository.RecurrenceType
@@ -97,6 +106,7 @@ enum class QuickCaptureMode(val label: String, val icon: ImageVector) {
 fun QuickCaptureSheet(
     container: AppContainer,
     initialSharedText: String? = null,
+    initialSharedImageUri: Uri? = null,
     autoStartVoice: Boolean = false,
     onDismiss: () -> Unit,
     onSaved: (String) -> Unit,
@@ -161,6 +171,89 @@ fun QuickCaptureSheet(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var overlapWarning by remember { mutableStateOf<ScheduleConflictException?>(null) }
+
+    // 2B 视觉速记：拍照 / 相册选图 / 系统分享图片状态
+    var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isAnalyzingImage by remember { mutableStateOf(false) }
+    var visionStatusHint by remember { mutableStateOf<String?>(null) }
+
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bmp ->
+        if (bmp != null) {
+            attachedBitmap = bmp
+            visionStatusHint = "已拍摄图片，点击下方按钮即可提炼为念头或识别日程"
+            errorMsg = null
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                container.visionCaptureEngine.loadBitmapFromUri(uri)
+                    .onSuccess { bmp ->
+                        attachedBitmap = bmp
+                        visionStatusHint = "已载入图片，可一键提炼文字要点或识别课表/活动日程"
+                        errorMsg = null
+                    }
+                    .onFailure { err -> errorMsg = err.message ?: "读取图片失败" }
+            }
+        }
+    }
+
+    LaunchedEffect(initialSharedImageUri) {
+        if (initialSharedImageUri != null) {
+            container.visionCaptureEngine.loadBitmapFromUri(initialSharedImageUri)
+                .onSuccess { bmp ->
+                    attachedBitmap = bmp
+                    visionStatusHint = "已接收系统分享图片，点击下方按钮即可识别"
+                }
+                .onFailure { err -> errorMsg = err.message ?: "读取分享图片失败" }
+        }
+    }
+
+    fun runVisionExtract(extractMode: VisionExtractMode) {
+        val bmp = attachedBitmap ?: return
+        if (isAnalyzingImage) return
+        scope.launch {
+            isAnalyzingImage = true
+            errorMsg = null
+            visionStatusHint = if (extractMode == VisionExtractMode.SCHEDULE_EVENT) {
+                "正在识别图片中的日程时间与地点…"
+            } else {
+                "正在提炼图片中的文字与核心要点…"
+            }
+            val res = container.visionCaptureEngine.extractFromBitmap(
+                bitmap = bmp,
+                mode = extractMode,
+                extraHint = mainText,
+            )
+            isAnalyzingImage = false
+            res.onSuccess { extracted ->
+                val sch = extracted.schedule
+                if (extractMode == VisionExtractMode.SCHEDULE_EVENT && sch != null) {
+                    mode = QuickCaptureMode.SCHEDULE
+                    mainText = sch.title
+                    scheduleDate = sch.dateKey
+                    startHm = sch.startHm
+                    endHm = sch.endHm
+                    scheduleCategory = sch.category
+                    secondaryText = sch.note
+                    visionStatusHint = "已识别日程并预填下方表单，核对无误即可保存"
+                } else {
+                    if (mode == QuickCaptureMode.SCHEDULE) mode = QuickCaptureMode.THOUGHT
+                    mainText = if (mainText.isBlank()) extracted.summaryText else "$mainText\n\n${extracted.summaryText}"
+                    visionStatusHint = "已提炼图片要点并填入正文，可编辑后保存"
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }.onFailure { err ->
+                visionStatusHint = null
+                errorMsg = err.message ?: "图片识别失败"
+            }
+        }
+    }
 
     fun startVoiceFlow() {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -331,6 +424,38 @@ fun QuickCaptureSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    // 拍照速记按钮
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceSecondary)
+                            .clickable(enabled = !isAnalyzingImage) { cameraPreviewLauncher.launch(null) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = "拍照速记",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    // 相册选图识图按钮
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceSecondary)
+                            .clickable(enabled = !isAnalyzingImage) { imagePickerLauncher.launch("image/*") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = "选图识图",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                     // 原生三层语音速记按钮（液态玻璃胶囊 + 录音中高亮切换为停止钮）
                     val voiceBtnInteraction = remember { MutableInteractionSource() }
                     val (voiceScale, voiceBoost) = rememberLiquidPressScale(voiceBtnInteraction, pressedScale = 0.92f)
@@ -385,6 +510,98 @@ fun QuickCaptureSheet(
                         onOpenVoiceSettings()
                     },
                 )
+            }
+
+            // 视觉速记缩略图与一键识别区（拍照 / 选图 / 系统分享图片后出现）
+            attachedBitmap?.let { bmp ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surfaceSecondary)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "待识别图片",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "视觉速记图片",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = visionStatusHint ?: "支持白板、书页、PPT 或课表活动截图识别",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isAnalyzingImage) colors.accent else colors.inkTertiary,
+                                maxLines = 2,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                attachedBitmap = null
+                                visionStatusHint = null
+                            },
+                            enabled = !isAnalyzingImage,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "移除图片", tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.accentSoft)
+                                .clickable(enabled = !isAnalyzingImage) {
+                                    runVisionExtract(VisionExtractMode.THOUGHT_NOTES)
+                                }
+                                .padding(vertical = 9.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isAnalyzingImage) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = colors.accent)
+                            } else {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
+                            }
+                            Spacer(Modifier.width(5.dp))
+                            Text("提炼为念头", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface)
+                                .clickable(enabled = !isAnalyzingImage) {
+                                    runVisionExtract(VisionExtractMode.SCHEDULE_EVENT)
+                                }
+                                .padding(vertical = 9.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Event, contentDescription = null, tint = colors.toneSage, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("识别为日程", style = MaterialTheme.typography.labelMedium, color = colors.ink)
+                        }
+                    }
+                }
             }
 
             // 模式切换胶囊条

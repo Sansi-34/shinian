@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.shinian.app.core.focus.FocusTimerService
 import com.shinian.app.core.notification.ScheduleReminderScheduler
 import com.shinian.app.core.preferences.AppPreferences
+import com.shinian.app.core.vision.VisionCaptureEngine
 import com.shinian.app.core.voice.VoiceCaptureEngine
 import com.shinian.app.data.local.ShinianDatabase
 import com.shinian.app.data.remote.ApiClientFactory
@@ -103,6 +105,12 @@ class AppContainer(application: Application) {
         preferences = preferences,
         directHttpClient = directAiHttpClient,
     )
+
+    val visionCaptureEngine = VisionCaptureEngine(
+        context = application,
+        preferences = preferences,
+        directAiHttpClient = directAiHttpClient,
+    )
 }
 
 class ShinianApp : Application() {
@@ -114,6 +122,7 @@ class ShinianApp : Application() {
         ShinianWidgetManager.init(this)
         container = AppContainer(this)
         ScheduleReminderScheduler.ensureChannel(this)
+        FocusTimerService.ensureChannels(this)
         registerDynamicAppShortcuts()
     }
 

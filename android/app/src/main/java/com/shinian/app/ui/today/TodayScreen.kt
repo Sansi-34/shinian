@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WbTwilight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +93,7 @@ fun TodayScreen(
     onOpenCaptureDetail: (String) -> Unit,
     onOpenServerConfig: () -> Unit,
     onOpenQuickCapture: () -> Unit,
+    onOpenFocusTimer: (title: String, attemptId: String?) -> Unit = { _, _ -> },
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -181,15 +183,27 @@ fun TodayScreen(
                 }
             }
 
-            // 2. 单行轻盈快捷胶囊条（早报 / 晚间复盘 / 7 日节奏，按需浮层打开，绝不霸占首页）
+            // 2. 单行轻盈快捷胶囊条（心流专注 / 早报 / 晚间复盘 / 7 日节奏，按需浮层打开，绝不霸占首页）
             item(key = "today_quick_strip") {
                 val weekDone = snapshot?.weekDoneCount ?: 0
+                val focusCandidateTask = snapshot?.focusTasks?.firstOrNull { it.attempt.state != "done" }
+                val defaultFocusTitle = snapshot?.nextSchedule?.schedule?.title
+                    ?: focusCandidateTask?.cleanTitle
+                    ?: "深度专注"
+                val defaultAttemptId = if (snapshot?.nextSchedule == null) focusCandidateTask?.attempt?.id else null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    TodayQuickChip(
+                        icon = Icons.Outlined.Timer,
+                        label = "专注 ${persona.focusDurationMinutes}m",
+                        tint = colors.accent,
+                        highlighted = true,
+                        onClick = { onOpenFocusTimer(defaultFocusTitle, defaultAttemptId) },
+                    )
                     TodayQuickChip(
                         icon = Icons.Outlined.WbTwilight,
                         label = "每日早报",
@@ -205,7 +219,7 @@ fun TodayScreen(
                     TodayQuickChip(
                         icon = Icons.AutoMirrored.Outlined.TrendingUp,
                         label = "近 7 日 · $weekDone 项",
-                        tint = colors.accent,
+                        tint = colors.toneSage,
                         onClick = { showRhythmSheet = true },
                     )
                 }
@@ -609,20 +623,26 @@ private fun TodayQuickChip(
     icon: ImageVector,
     label: String,
     tint: Color,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = ShinianTheme.colors
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(colors.surface)
+            .background(if (highlighted) tint.copy(alpha = if (colors.isDark) 0.22f else 0.13f) else colors.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (highlighted) tint else colors.inkSecondary,
+        )
     }
 }
 
